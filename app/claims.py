@@ -11,7 +11,8 @@ from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app import fmt, ledger
+from app import access, fmt, ledger
+from app.access import Scope
 from app.estate import Invalid
 
 KINDS = {"miete": "Mietrückstand", "nebenkosten": "Nebenkosten-Nachzahlung", "verfahren": "Verfahrenskosten",
@@ -23,32 +24,41 @@ BOOK_AS = {"nebenkosten": "nk_nachzahlung", "miete": "sonstige_einnahme", "verfa
            "schaden": "sonstige_einnahme", "sonstiges": "sonstige_einnahme"}
 
 COLUMNS = ("c.*, c.amount - c.paid AS rest, h.name AS house_name, u.label AS unit_label, d.name AS document_name")
-FROM = ("FROM claims c JOIN houses h ON h.id = c.house_id LEFT JOIN units u ON u.id = c.unit_id "
-        "LEFT JOIN documents d ON d.id = c.document_id")
 
 
-async def listing(conn: AsyncConnection, *, closed: bool = False, house_id: int | None = None, limit: int = 300) -> list:
+def _from(scope: Scope, params: dict) -> str:
+    """Nur Forderungen der Häuser des Benutzers; der Name des Dokuments nur, wenn er es sehen darf."""
+    return ("FROM claims c JOIN houses h ON h.id = c.house_id LEFT JOIN units u ON u.id = c.unit_id "
+            f"LEFT JOIN documents d ON d.id = c.document_id AND {scope.where('d.house_id', params)} "
+            f"WHERE {scope.where('c.house_id', params)}")
+
+
+async def listing(conn: AsyncConnection, *, scope: Scope, closed: bool = False, house_id: int | None = None,
+                  limit: int = 300) -> list:
     """Offene Forderungen, die älteste Fälligkeit zuerst; closed: die erledigten, die jüngste zuerst."""
     where = "c.closed_on IS NOT NULL" if closed else "c.closed_on IS NULL"
     order = "c.closed_on DESC, c.id DESC" if closed else "c.due_on NULLS LAST, c.id"
+    params = {"h": house_id, "limit": limit}
     return (await conn.execute(text(
-        f"SELECT {COLUMNS} {FROM} WHERE {where} AND (CAST(:h AS bigint) IS NULL OR c.house_id = :h) "
-        f"ORDER BY {order} LIMIT :limit"), {"h": house_id, "limit": limit})).all()
+        f"SELECT {COLUMNS} {_from(scope, params)} AND {where} AND (CAST(:h AS bigint) IS NULL OR c.house_id = :h) "
+        f"ORDER BY {order} LIMIT :limit"), params)).all()
 
 
-async def get(conn: AsyncConnection, claim_id: int):
-    return (await conn.execute(text(f"SELECT {COLUMNS} {FROM} WHERE c.id = :id"), {"id": claim_id})).one_or_none()
+async def get(conn: AsyncConnection, claim_id: int, *, scope: Scope):
+    params = {"id": claim_id}
+    return (await conn.execute(text(f"SELECT {COLUMNS} {_from(scope, params)} AND c.id = :id"), params)).one_or_none()
 
 
-async def summary(conn: AsyncConnection, today: date):
+async def summary(conn: AsyncConnection, today: date, *, scope: Scope):
     """Zahl und Summe der offenen Forderungen, dazu die überfälligen."""
+    params = {"today": today}
     return (await conn.execute(text(
         "SELECT count(*) AS n, coalesce(sum(amount - paid), 0) AS rest, "
-        "count(*) FILTER (WHERE due_on < :today) AS overdue FROM claims WHERE closed_on IS NULL"),
-        {"today": today})).one()
+        "count(*) FILTER (WHERE due_on < :today) AS overdue FROM claims WHERE closed_on IS NULL "
+        f"AND {scope.where('house_id', params)}"), params)).one()
 
 
-async def save(conn: AsyncConnection, claim_id: int | None, *, house_id: int | None, unit_id: int | None,
+async def save(conn: AsyncConnection, claim_id: int | None, *, scope: Scope, house_id: int | None, unit_id: int | None,
                lease_id: int | None, debtor: str, kind: str, label: str, amount: Decimal | None, due_on: date | None,
                level: int, reference: str, note: str, user_id: int | None = None) -> int:
     """Forderung anlegen oder ändern. Ein Mietverhältnis bestimmt Wohnung, Haus und – wenn leer – den Schuldner."""
@@ -63,12 +73,18 @@ async def save(conn: AsyncConnection, claim_id: int | None, *, house_id: int | N
             "SELECT l.unit_id, l.tenant, u.house_id FROM leases l JOIN units u ON u.id = l.unit_id WHERE l.id = :l"),
             {"l": lease_id})).one_or_none()
         if lease is None:
-            raise Invalid("Dieses Mietverhältnis gibt es nicht.")
+            raise scope.unknown(Invalid("Dieses Mietverhältnis gibt es nicht."))
         unit_id, house_id, debtor = lease.unit_id, lease.house_id, debtor.strip() or lease.tenant
     elif unit_id is not None:
         house_id = (await conn.execute(text("SELECT house_id FROM units WHERE id = :u"), {"u": unit_id})).scalar_one_or_none()
+        if house_id is None and scope.limited:
+            raise access.Denied
+    if house_id is not None:
+        scope.check(house_id)
     if house_id is None or not (await conn.execute(text("SELECT 1 FROM houses WHERE id = :h"), {"h": house_id})).first():
         raise Invalid("Bitte ein Haus, eine Wohnung oder ein Mietverhältnis wählen.")
+    if claim_id is not None:
+        await access.require(conn, scope, "claim", claim_id)
     if not debtor.strip():
         raise Invalid("Bitte den Schuldner angeben.")
     values = {"h": house_id, "u": unit_id, "l": lease_id, "debtor": debtor.strip()[:160], "kind": kind,
@@ -94,10 +110,10 @@ async def _settle(conn: AsyncConnection, claim_id: int, when: date | None = None
         "WHEN written_off THEN closed_on ELSE NULL END WHERE id = :id"), {"id": claim_id, "d": when or date.today()})
 
 
-async def pay(conn: AsyncConnection, claim_id: int, amount: Decimal | None, paid_on: date | None, *, book: bool,
-              user_id: int | None = None) -> Decimal:
+async def pay(conn: AsyncConnection, claim_id: int, amount: Decimal | None, paid_on: date | None, *, scope: Scope,
+              book: bool, user_id: int | None = None) -> Decimal:
     """Eine Zahlung auf die Forderung; book: zugleich als Einnahme buchen. Liefert den Rest."""
-    row = await get(conn, claim_id)
+    row = await get(conn, claim_id, scope=scope)
     if row is None:
         raise Invalid("Diese Forderung gibt es nicht.")
     if amount is None or amount <= 0:
@@ -110,9 +126,10 @@ async def pay(conn: AsyncConnection, claim_id: int, amount: Decimal | None, paid
                        {"a": amount, "id": claim_id})
     await _settle(conn, claim_id, paid_on)
     if book:
-        await ledger.save(conn, None, booked_on=paid_on, house_id=row.house_id, unit_id=row.unit_id,
+        visible = await access.document_visible(conn, scope, row.document_id)
+        await ledger.save(conn, None, scope=scope, booked_on=paid_on, house_id=row.house_id, unit_id=row.unit_id,
                           category=BOOK_AS[row.kind], amount=amount, label=row.label or KINDS[row.kind],
-                          party=row.debtor, document_id=row.document_id, user_id=user_id)
+                          party=row.debtor, document_id=row.document_id if visible else None, user_id=user_id)
     return row.rest - amount
 
 
@@ -164,7 +181,7 @@ async def sync_statement(conn: AsyncConnection, statement_id: int) -> int:
     return len(wanted)
 
 
-async def rent_arrears(conn: AsyncConnection, today: date) -> list:
+async def rent_arrears(conn: AsyncConnection, today: date, *, scope: Scope) -> list:
     """Offene Mieten (nicht gezahlt oder nur teilweise: row.rest ist offen von row.total) mit Mahnstufe und Notiz,
     je Mieter zusammen, die älteste zuerst."""
     from app import rents
@@ -172,7 +189,7 @@ async def rent_arrears(conn: AsyncConnection, today: date) -> list:
     marks = {(row.lease_id, row.month): row for row in await conn.execute(text(
         "SELECT lease_id, month, level, note FROM rent_unpaid"))}
     rows = []
-    for row in await rents.unpaid(conn, today):
+    for row in await rents.unpaid(conn, today, scope=scope):
         mark = marks.get((row.lease_id, row.month))
         rows.append({"row": row, "level": mark.level if mark else 0, "note": mark.note if mark else ""})
     rows.sort(key=lambda item: (item["row"].house_name, item["row"].unit_label, item["row"].lease_id, item["row"].month))

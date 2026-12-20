@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app import fmt, rents
+from app.access import Scope
 
 RENT_TYPES = {"standard": "Standardmiete", "index": "Indexmiete", "staffel": "Staffelmiete"}
 
@@ -50,8 +51,9 @@ class Invalid(ValueError):
     """Eingabe passt nicht; die Meldung geht an die Oberfläche."""
 
 
-async def houses(conn: AsyncConnection, today: date) -> list:
-    """Alle Häuser mit Zahl und Fläche der Wohnungen, Belegung und Soll-Kaltmiete im Monat."""
+async def houses(conn: AsyncConnection, today: date, *, scope: Scope) -> list:
+    """Die Häuser des Benutzers mit Zahl und Fläche der Wohnungen, Belegung und Soll-Kaltmiete im Monat."""
+    params = {"today": today}
     return (await conn.execute(text(f"""
         SELECT h.*, coalesce(s.units, 0) AS units, coalesce(s.area, 0) AS area, coalesce(s.occupied, 0) AS occupied,
                coalesce(s.cold, 0) AS cold
@@ -62,7 +64,8 @@ async def houses(conn: AsyncConnection, today: date) -> list:
           LEFT JOIN LATERAL (SELECT l.id, t.cold FROM leases l, {TERMS} WHERE l.unit_id = u.id AND {ACTIVE}
                              ORDER BY l.start_on DESC LIMIT 1) c ON true
           WHERE u.house_id = h.id) s ON true
-        ORDER BY h.name"""), {"today": today})).all()
+        WHERE {scope.where("h.id", params)}
+        ORDER BY h.name"""), params)).all()
 
 
 async def house(conn: AsyncConnection, house_id: int):
@@ -79,9 +82,11 @@ UNIT_COLUMNS = ("u.id, u.house_id, u.label, u.position, u.area, u.rooms, u.featu
                 "(l.id IS NOT NULL AND l.start_on <= :today) AS occupied")
 
 
-async def units(conn: AsyncConnection, today: date, *, house_id: int | None = None, query: str = "") -> list:
+async def units(conn: AsyncConnection, today: date, *, scope: Scope, house_id: int | None = None,
+                query: str = "") -> list:
     """Wohnungen mit ihrem laufenden (oder nächsten) Vertrag, geordnet nach Haus und Reihenfolge."""
-    where, params = ["true"], {"today": today}
+    params = {"today": today}
+    where = [scope.where("u.house_id", params)]
     if house_id is not None:
         where.append("u.house_id = :house")
         params["house"] = house_id
@@ -514,23 +519,27 @@ async def terms_at(conn: AsyncConnection, lease_id: int, when: date):
         {"l": lease_id, "d": when})).one_or_none()
 
 
-async def counts(conn: AsyncConnection, today: date):
-    """Zahlen für Seitenleiste und Kopf der Übersicht."""
+async def counts(conn: AsyncConnection, today: date, *, scope: Scope):
+    """Zahlen für den Kopf der Übersicht."""
+    params = {"today": today}
     return (await conn.execute(text(f"""
-        SELECT (SELECT count(*) FROM houses) AS houses, (SELECT count(*) FROM units) AS units,
-               (SELECT count(DISTINCT l.unit_id) FROM leases l WHERE {ACTIVE}) AS occupied"""),
-        {"today": today})).one()
+        SELECT (SELECT count(*) FROM houses h WHERE {scope.where("h.id", params)}) AS houses,
+               (SELECT count(*) FROM units u WHERE {scope.where("u.house_id", params)}) AS units,
+               (SELECT count(DISTINCT l.unit_id) FROM leases l JOIN units u ON u.id = l.unit_id
+                WHERE {ACTIVE} AND {scope.where("u.house_id", params)}) AS occupied"""), params)).one()
 
 
-async def vacancies(conn: AsyncConnection, today: date) -> list:
+async def vacancies(conn: AsyncConnection, today: date, *, scope: Scope) -> list:
     """Wohnungen ohne laufenden Vertrag, mit dem Tag, seit dem sie leer stehen."""
+    params = {"today": today}
     return (await conn.execute(text(f"""
         SELECT u.id, u.label, h.name AS house_name,
                (SELECT max(p.end_on) FROM leases p WHERE p.unit_id = u.id AND p.end_on < :today) AS last_end,
                (SELECT min(n.start_on) FROM leases n WHERE n.unit_id = u.id AND n.start_on > :today) AS next_start
         FROM units u JOIN houses h ON h.id = u.house_id
         WHERE NOT EXISTS (SELECT 1 FROM leases l WHERE l.unit_id = u.id AND {ACTIVE})
-        ORDER BY h.name, u.sort, u.label"""), {"today": today})).all()
+          AND {scope.where("u.house_id", params)}
+        ORDER BY h.name, u.sort, u.label"""), params)).all()
 
 
 def vacant_since(row) -> date | None:

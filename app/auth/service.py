@@ -17,6 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.access import Scope
 from app.config import Settings
 
 log = logging.getLogger("ic.auth")
@@ -43,9 +44,19 @@ class User:
     role: str
     must_change_password: bool = False
     theme: str = ""  # gewählter Farbmodus: system, light, dark; leer: noch nichts gewählt (gilt wie system)
+    houses: frozenset[int] | None = None  # None: alle Häuser; sonst nur diese (leer: keins). Admin: immer None
 
     def has(self, role: str) -> bool:
         return ROLES.index(self.role) >= ROLES.index(role)
+
+    @property
+    def scope(self) -> Scope:
+        return Scope(self.houses)
+
+    @property
+    def limited(self) -> bool:
+        """Auf einzelne Häuser beschränkt (Vorlagen blenden dann aus, was allen Häusern gilt)."""
+        return self.houses is not None
 
 
 @dataclass(frozen=True)
@@ -151,11 +162,15 @@ class LoginThrottle:
         self._known[username] = time.monotonic()
 
 
-_USER_COLUMNS = "u.id, u.username, u.display_name, u.role, u.must_change_password, u.theme"
+# houses: NULL für alle Häuser (Administratoren immer), sonst die Häuser aus user_houses
+_USER_COLUMNS = ("u.id, u.username, u.display_name, u.role, u.must_change_password, u.theme, "
+                 "CASE WHEN u.role = 'admin' OR u.all_houses THEN NULL "
+                 "ELSE ARRAY(SELECT h.house_id FROM user_houses h WHERE h.user_id = u.id) END AS houses")
 
 
 def user_from_row(row) -> User:
-    return User(row.id, row.username, row.display_name, row.role, row.must_change_password, row.theme or "")
+    return User(row.id, row.username, row.display_name, row.role, row.must_change_password, row.theme or "",
+                None if row.houses is None else frozenset(row.houses))
 
 
 async def authenticate(conn: AsyncConnection, username: str, password: str) -> User | None:

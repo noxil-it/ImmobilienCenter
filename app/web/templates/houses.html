@@ -9,7 +9,7 @@
   </div>
   <div class="flex flex-wrap items-center gap-3">
     {{ period_switch(period) }}
-    {% if user.has("verwalter") %}<a class="btn btn-primary" href="/haeuser/neu">{{ icon("plus", "h-4 w-4") }}Haus anlegen</a>{% endif %}
+    {% if user.has("verwalter") and not user.limited %}<a class="btn btn-primary" href="/haeuser/neu">{{ icon("plus", "h-4 w-4") }}Haus anlegen</a>{% endif %}
   </div>
 </header>
 {% if houses %}

@@ -90,6 +90,7 @@ ACTIONS = _table(
     (r"/instandhaltung/\d+", "Arbeit geändert"),
     (r"/instandhaltung", "Arbeit eingetragen"),
     (r"/einstellungen/arbeiten", "Stundensatz der Eigenleistung geändert"),
+    (r"/einstellungen/benutzer/\d+/haeuser", "Häuser eines Benutzers geändert"),
     (r"/einstellungen/stammdaten", "Stammdaten geändert"),
     (r"/speicherorte/test", "Speicherort geprüft"),
     (r"/speicherorte/ordner/\d+", "Ordner eines Speicherorts zugeordnet"),

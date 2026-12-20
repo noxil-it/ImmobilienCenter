@@ -24,6 +24,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app import fmt, ledger
+from app.access import Scope
 from app.estate import Invalid
 from shared import match
 
@@ -604,20 +605,26 @@ def from_form(form) -> list[Row]:
 
 # --- Datenbank -------------------------------------------------------------------------------------------------------
 
-async def catalog(conn: AsyncConnection) -> Catalog:
+async def catalog(conn: AsyncConnection, *, scope: Scope) -> Catalog:
+    """Was sich Zeilen zuordnen lässt: Häuser, Wohnungen, Mietverhältnisse und bekannte Empfänger, nur aus den
+    Häusern des Benutzers."""
     found = Catalog()
-    found.houses = [(row.id, row.name, row.street)
-                    for row in await conn.execute(text("SELECT id, name, street FROM houses ORDER BY name"))]
-    found.units = [(row.id, row.house_id, row.label)
-                   for row in await conn.execute(text("SELECT id, house_id, label FROM units"))]
+    params: dict = {}
+    own = {alias: scope.where(f"{alias}.{'id' if alias == 'h' else 'house_id'}", params) for alias in ("h", "u", "b")}
+    found.houses = [(row.id, row.name, row.street) for row in await conn.execute(text(
+        f"SELECT h.id, h.name, h.street FROM houses h WHERE {own['h']} ORDER BY h.name"), params)]
+    found.units = [(row.id, row.house_id, row.label) for row in await conn.execute(text(
+        f"SELECT u.id, u.house_id, u.label FROM units u WHERE {own['u']}"), params)]
     found.cost_types = [(row.id, row.name) for row in await conn.execute(text(
         "SELECT id, name FROM cost_types WHERE active AND allocable ORDER BY sort, name"))]
     people = defaultdict(list)  # weitere Personen des Mietverhältnisses
-    for row in await conn.execute(text("SELECT lease_id, name FROM tenants")):
+    for row in await conn.execute(text(
+            "SELECT t.lease_id, t.name FROM tenants t JOIN leases l ON l.id = t.lease_id "
+            f"JOIN units u ON u.id = l.unit_id WHERE {own['u']}"), params):
         people[row.lease_id].append(row.name)
     for row in await conn.execute(text(
             "SELECT l.id, l.unit_id, u.house_id, l.tenant, l.iban, l.start_on, l.end_on "
-            "FROM leases l JOIN units u ON u.id = l.unit_id")):
+            f"FROM leases l JOIN units u ON u.id = l.unit_id WHERE {own['u']}"), params):
         keys = [key for name in (row.tenant, *people[row.id]) for key in name_keys(name)]
         found.leases.append(Lease(row.id, row.unit_id, row.house_id, row.tenant, _iban(row.iban), row.start_on,
                                   row.end_on, keys))
@@ -625,7 +632,7 @@ async def catalog(conn: AsyncConnection) -> Catalog:
     for row in await conn.execute(text(
             "SELECT DISTINCT ON (lower(btrim(b.party)), (b.amount > 0)) b.party, (b.amount > 0) AS positive, b.house_id, "
             "b.unit_id, b.category, b.cost_type_id, b.booked_on, b.id FROM bookings b WHERE btrim(b.party) <> '' "
-            "ORDER BY lower(btrim(b.party)), (b.amount > 0), b.booked_on DESC, b.id DESC")):
+            f"AND {own['b']} ORDER BY lower(btrim(b.party)), (b.amount > 0), b.booked_on DESC, b.id DESC"), params):
         known = Known(_plain(row.party), row.positive, row.house_id, row.unit_id, row.category, row.cost_type_id,
                       row.booked_on, row.id)
         before = latest.get((known.key, known.positive))
@@ -635,7 +642,7 @@ async def catalog(conn: AsyncConnection) -> Catalog:
     return found
 
 
-async def assess(conn: AsyncConnection, rows: list[Row], known: Catalog, *, pick: bool = True) -> None:
+async def assess(conn: AsyncConnection, rows: list[Row], known: Catalog, *, scope: Scope, pick: bool = True) -> None:
     """Den Stand jeder Zeile bestimmen: bereit, unvollständig, schon vorhanden, Miete schon gebucht oder Fehler.
 
     „Schon vorhanden“: Es gibt eine Buchung mit gleichem Datum, Haus und Betrag und gleicher Bezeichnung oder gleichem
@@ -645,15 +652,17 @@ async def assess(conn: AsyncConnection, rows: list[Row], known: Catalog, *, pick
     existing = defaultdict(list)
     rents: set = set()
     if days:
+        params = {"first": min(days), "last": max(days)}
         for booking in await conn.execute(text(
-                "SELECT booked_on, house_id, amount, label, party FROM bookings WHERE booked_on BETWEEN :first AND :last"),
-                {"first": min(days), "last": max(days)}):
+                "SELECT b.booked_on, b.house_id, b.amount, b.label, b.party FROM bookings b "
+                f"WHERE b.booked_on BETWEEN :first AND :last AND {scope.where('b.house_id', params)}"), params):
             existing[booking.booked_on, booking.house_id, booking.amount].append(
                 (_plain(booking.label), _plain(booking.party)))
     if months:
+        params = {"first": min(months), "last": max(months)}
         rents = {(booking.lease_id, booking.rent_month) for booking in await conn.execute(text(
-            "SELECT lease_id, rent_month FROM bookings WHERE category = 'miete' AND lease_id IS NOT NULL "
-            "AND rent_month BETWEEN :first AND :last"), {"first": min(months), "last": max(months)})}
+            "SELECT b.lease_id, b.rent_month FROM bookings b WHERE b.category = 'miete' AND b.lease_id IS NOT NULL "
+            f"AND b.rent_month BETWEEN :first AND :last AND {scope.where('b.house_id', params)}"), params)}
     for row in rows:
         row.state = _state(row, known, existing, rents)
         if pick:
@@ -684,7 +693,7 @@ def _state(row: Row, known: Catalog, existing: dict, rents: set) -> str:
     return "bereit"
 
 
-async def book(conn: AsyncConnection, row: Row, known: Catalog, user_id: int | None) -> int:
+async def book(conn: AsyncConnection, row: Row, known: Catalog, user_id: int | None, *, scope: Scope) -> int:
     """Eine Zeile buchen. Was nicht passt, kommt als Invalid."""
     if row.error:
         raise Invalid(row.error)
@@ -697,7 +706,7 @@ async def book(conn: AsyncConnection, row: Row, known: Catalog, user_id: int | N
     if row.category == "miete" and any(part is not None for part in (row.rent_cold, row.rent_nk, row.rent_heat)):
         parts = {"rent_cold": row.rent_cold, "rent_nk": row.rent_nk, "rent_heat": row.rent_heat}
     return await ledger.save(
-        conn, None, booked_on=row.booked_on, house_id=row.house_id, unit_id=row.unit_id, category=row.category,
+        conn, None, scope=scope, booked_on=row.booked_on, house_id=row.house_id, unit_id=row.unit_id, category=row.category,
         amount=row.amount, label=row.label[:200], party=row.party[:200], cost_type_id=row.cost_type_id if costs else None,
         user_id=user_id, rent_month=row.rent_month if row.category == "miete" else None, credit=row.booked_credit,
         cost_year=row.cost_year if costs else None, **parts)

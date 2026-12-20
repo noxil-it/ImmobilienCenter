@@ -1,9 +1,9 @@
 """Einstellungen: Stammdaten der Verwaltung und Benutzer."""
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import text
 
-from app import fmt, stammdaten, works
+from app import audit, fmt, stammdaten, works
 from app.auth.deps import csrf_protect
 from app.auth.service import (
     LAST_ADMIN_MESSAGE,
@@ -27,10 +27,13 @@ async def page(request: Request, session: Admin, tab: str = "stammdaten"):
         sender = await stammdaten.sender(conn)
         work_rate = await works.default_rate(conn)
         users = (await conn.execute(text(
-            "SELECT id, username, display_name, email, role, active, last_login_at FROM users ORDER BY username"))).all()
+            "SELECT u.id, u.username, u.display_name, u.email, u.role, u.active, u.last_login_at, u.all_houses, "
+            "ARRAY(SELECT h.house_id FROM user_houses h WHERE h.user_id = u.id) AS houses "
+            "FROM users u ORDER BY u.username"))).all()
+        houses = (await conn.execute(text("SELECT id, name FROM houses ORDER BY name, id"))).all()
     return await render(request, "settings.html", {
         "tab": tab, "tabs": TABS, "sender": sender, "sender_fields": stammdaten.SENDER_FIELDS, "users": users,
-        "work_rate": work_rate,
+        "work_rate": work_rate, "houses": houses,
         "min_length": request.app.state.settings.password_min_length}, session=session, active="settings")
 
 
@@ -95,6 +98,29 @@ async def user_update(request: Request, session: Admin, user_id: int):
         if password or not active:
             await delete_user_sessions(conn, user_id, keep=session.token_hash if user_id == session.user.id else None)
     return redirect("/einstellungen?tab=benutzer", ok="Der Benutzer ist gespeichert.")
+
+
+@router.post("/einstellungen/benutzer/{user_id}/haeuser", dependencies=[Depends(csrf_protect)])
+async def user_houses(request: Request, session: Admin, user_id: int):
+    """Auf welche Häuser der Benutzer zugreift: alle oder nur die angekreuzten (ohne Kreuz: keins). Die Kreuze
+    bleiben auch bei „alle Häuser“ gespeichert. Für Administratoren ohne Wirkung, sie sehen immer alles."""
+    form = await request.form()
+    everything = bool(form.get("all_houses"))
+    wanted = sorted({int(value) for value in form.getlist("house") if isinstance(value, str) and value.isdigit()})
+    async with request.app.state.engine.begin() as conn:
+        username = (await conn.execute(text("UPDATE users SET all_houses = :all WHERE id = :id RETURNING username"),
+                                       {"all": everything, "id": user_id})).scalar_one_or_none()
+        if username is None:
+            raise HTTPException(404, "Diesen Benutzer gibt es nicht.")
+        await conn.execute(text("DELETE FROM user_houses WHERE user_id = :id"), {"id": user_id})
+        names = (await conn.execute(text(
+            "WITH added AS (INSERT INTO user_houses (user_id, house_id) SELECT :id, h.id FROM houses h "
+            "WHERE h.id = ANY(:houses) RETURNING house_id) "
+            "SELECT h.name FROM houses h JOIN added a ON a.house_id = h.id ORDER BY h.name"),
+            {"id": user_id, "houses": wanted})).scalars().all()
+    request.state.audit_details = audit.field_details(
+        [("Benutzer", username), ("Häuser", "alle" if everything else (", ".join(names) or "keins"))])
+    return redirect("/einstellungen?tab=benutzer", ok="Die Häuser des Benutzers sind gespeichert.")
 
 
 @router.post("/einstellungen/benutzer/{user_id}/loeschen", dependencies=[Depends(csrf_protect)])

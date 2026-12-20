@@ -26,6 +26,7 @@
   {%- elif name == "plus" %}<path d="M12 5v14M5 12h14"/>
   {%- elif name == "logout" %}<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>
   {%- elif name == "more" %}<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>
+  {%- elif name == "printer" %}<path d="M7 9V4h10v5M7 17H5a1 1 0 0 1-1-1v-5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v5a1 1 0 0 1-1 1h-2M7 14h10v6H7z"/>
   {%- elif name == "download" %}<path d="M12 4v11M7 11l5 5 5-5M4 20h16"/>
   {%- elif name == "upload" %}<path d="M12 16V5M7 9l5-5 5 5M4 20h16"/>
   {%- elif name == "open" %}<path d="M14 4h6v6M20 4l-9 9"/><path d="M19 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4"/>
@@ -140,7 +141,7 @@
 {# Blättern: base = laufende Filter #}
 {% macro pager(page, pages, base) %}
 {% if pages > 1 %}
-<nav aria-label="Seiten" class="mt-5 flex items-center justify-between gap-3 text-sm text-muted">
+<nav aria-label="Seiten" data-pager class="mt-5 flex items-center justify-between gap-3 text-sm text-muted">
   {% if page > 1 %}<a class="btn btn-quiet btn-small" href="{{ query(base, seite=page - 1) }}">Zurück</a>{% else %}<span></span>{% endif %}
   <span>Seite {{ page }} von {{ pages }}</span>
   {% if page < pages %}<a class="btn btn-quiet btn-small" href="{{ query(base, seite=page + 1) }}">Weiter</a>{% else %}<span></span>{% endif %}

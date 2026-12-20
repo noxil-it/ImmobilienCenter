@@ -29,6 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app import fmt
+from app.access import Scope
 
 # Was laut Vertrag fällig ist: je Vertrag und Monat bis :until. first/last sind die Tage des Monats, an denen der
 # Vertrag läuft; jeder Mietstand zählt mit den Tagen, an denen er darin gilt (der erste auch vor seinem Datum).
@@ -131,9 +132,11 @@ async def sync(conn: AsyncConnection, today: date | None = None) -> None:
         {**params, "names": list(fmt.MONTHS)})
 
 
-async def month(conn: AsyncConnection, month_start: date, today: date) -> list:
+async def month(conn: AsyncConnection, month_start: date, today: date, *, scope: Scope) -> list:
     """Die Mieten eines Monats: was laut Vertrag fällig ist, dazu die Buchung und der Stand (state): booked – gebucht,
-    partial – teilweise beglichen (rest ist offen), unpaid – nicht gezahlt, due – Buchungstag noch nicht erreicht."""
+    partial – teilweise beglichen (rest ist offen), unpaid – nicht gezahlt, due – Buchungstag noch nicht erreicht.
+    EXPECTED selbst bleibt ungefiltert (rents.sync braucht alle Häuser); der Filter steht außen."""
+    params = {"until": max(today, fmt.month_end(month_start)), "month": month_start}
     return list((await conn.execute(text(f"""
         WITH e AS ({EXPECTED})
         SELECT e.lease_id, e.unit_id, e.tenant, e.month, e.due_on, e.cold, e.nk, e.heat, e.total,
@@ -146,13 +149,14 @@ async def month(conn: AsyncConnection, month_start: date, today: date) -> list:
         FROM e JOIN units u ON u.id = e.unit_id JOIN houses h ON h.id = e.house_id
         LEFT JOIN bookings b ON {BOOKING}
         LEFT JOIN rent_unpaid n ON {MARK}
-        WHERE e.month = :month ORDER BY h.name, u.sort, u.label, e.due_on"""),
-        {"until": max(today, fmt.month_end(month_start)), "month": month_start})).all())
+        WHERE e.month = :month AND {scope.where("e.house_id", params)}
+        ORDER BY h.name, u.sort, u.label, e.due_on"""), params)).all())
 
 
-async def unpaid(conn: AsyncConnection, today: date) -> list:
+async def unpaid(conn: AsyncConnection, today: date, *, scope: Scope) -> list:
     """Alle offenen Mieten, die älteste zuerst: total ist die Miete laut Vertrag, paid das bisher Beglichene (bei
     einer Teilzahlung), rest das Offene."""
+    params = {"until": today}
     return list((await conn.execute(text(f"""
         WITH e AS ({EXPECTED})
         SELECT e.lease_id, e.unit_id, e.tenant, e.month, e.total, coalesce(b.amount, 0) AS paid,
@@ -160,16 +164,18 @@ async def unpaid(conn: AsyncConnection, today: date) -> list:
         FROM rent_unpaid n JOIN e ON {MARK}
         JOIN units u ON u.id = e.unit_id JOIN houses h ON h.id = e.house_id
         LEFT JOIN bookings b ON {BOOKING}
-        WHERE e.total > coalesce(b.amount, 0)
-        ORDER BY e.month, h.name, u.sort, u.label"""), {"until": today})).all())
+        WHERE e.total > coalesce(b.amount, 0) AND {scope.where("e.house_id", params)}
+        ORDER BY e.month, h.name, u.sort, u.label"""), params)).all())
 
 
-async def unpaid_count(conn: AsyncConnection) -> int:
+async def unpaid_count(conn: AsyncConnection, *, scope: Scope) -> int:
     """Zahl der offenen Monate, ganz oder zum Teil (ohne die vor „Auswertung ab“ des Hauses)."""
+    params: dict = {}
     return (await conn.execute(text(
         "SELECT count(*) FROM rent_unpaid n JOIN leases l ON l.id = n.lease_id JOIN units u ON u.id = l.unit_id "
         "JOIN houses h ON h.id = u.house_id "
-        "WHERE h.stats_from IS NULL OR n.month >= date_trunc('month', h.stats_from::timestamp)::date"))).scalar_one()
+        "WHERE (h.stats_from IS NULL OR n.month >= date_trunc('month', h.stats_from::timestamp)::date) "
+        f"AND {scope.where('u.house_id', params)}"), params)).scalar_one()
 
 
 async def _due(conn: AsyncConnection, lease_id: int, first: date, last: date, today: date) -> list:

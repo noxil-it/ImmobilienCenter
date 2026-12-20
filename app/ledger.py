@@ -15,7 +15,8 @@ from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app import estate, fmt, rents
+from app import access, estate, fmt, rents
+from app.access import Scope
 
 ZERO = Decimal(0)
 
@@ -98,8 +99,8 @@ def change(now: Decimal, before: Decimal) -> Decimal | None:
     return (now - before) / abs(before) * 100 if before else None
 
 
-def _scope(house_id: int | None, unit_id: int | None, params: dict) -> str:
-    where = ""
+def _scope(scope: Scope, house_id: int | None, unit_id: int | None, params: dict) -> str:
+    where = f" AND {scope.where('b.house_id', params)}"
     if house_id is not None:
         where += " AND b.house_id = :house"
         params["house"] = house_id
@@ -109,20 +110,20 @@ def _scope(house_id: int | None, unit_id: int | None, params: dict) -> str:
     return where
 
 
-async def totals(conn: AsyncConnection, start: date, end: date, *, house_id: int | None = None,
+async def totals(conn: AsyncConnection, start: date, end: date, *, scope: Scope, house_id: int | None = None,
                  unit_id: int | None = None) -> Totals:
     params = {"start": start, "end": end}
-    where = _scope(house_id, unit_id, params)
+    where = _scope(scope, house_id, unit_id, params)
     row = (await conn.execute(text(
         f"SELECT {SUMS} FROM bookings b WHERE b.booked_on BETWEEN :start AND :end{where}"), params)).one()
     return Totals.of(row)
 
 
-async def by_month(conn: AsyncConnection, start: date, end: date, *, house_id: int | None = None,
+async def by_month(conn: AsyncConnection, start: date, end: date, *, scope: Scope, house_id: int | None = None,
                    unit_id: int | None = None) -> list[tuple[date, Totals]]:
     """Je Monat des Zeitraums eine Zeile, auch für Monate ohne Buchung."""
     params = {"start": start, "end": end}
-    where = _scope(house_id, unit_id, params)
+    where = _scope(scope, house_id, unit_id, params)
     rows = await conn.execute(text(
         f"SELECT date_trunc('month', b.booked_on)::date AS month, {SUMS} FROM bookings b "
         f"WHERE b.booked_on BETWEEN :start AND :end{where} GROUP BY 1"), params)
@@ -130,11 +131,11 @@ async def by_month(conn: AsyncConnection, start: date, end: date, *, house_id: i
     return [(month, found.get(month, Totals())) for month in fmt.months_in(start, end)]
 
 
-async def by_year(conn: AsyncConnection, *, house_id: int | None = None, unit_id: int | None = None,
+async def by_year(conn: AsyncConnection, *, scope: Scope, house_id: int | None = None, unit_id: int | None = None,
                   first: int | None = None, last: int | None = None) -> list[tuple[int, Totals]]:
     """Je Jahr eine Zeile, lückenlos vom ersten Jahr mit Buchung (oder first) bis last."""
     params: dict = {}
-    where = _scope(house_id, unit_id, params)
+    where = _scope(scope, house_id, unit_id, params)
     rows = await conn.execute(text(
         f"SELECT extract(year FROM b.booked_on)::int AS year, {SUMS} FROM bookings b WHERE true{where} GROUP BY 1"),
         params)
@@ -146,18 +147,20 @@ async def by_year(conn: AsyncConnection, *, house_id: int | None = None, unit_id
     return [(year, found.get(year, Totals())) for year in range(begin, finish + 1)]
 
 
-async def by_house(conn: AsyncConnection, start: date, end: date) -> dict[int, Totals]:
+async def by_house(conn: AsyncConnection, start: date, end: date, *, scope: Scope) -> dict[int, Totals]:
+    params = {"start": start, "end": end}
     rows = await conn.execute(text(
-        f"SELECT b.house_id, {SUMS} FROM bookings b WHERE b.booked_on BETWEEN :start AND :end GROUP BY 1"),
-        {"start": start, "end": end})
+        f"SELECT b.house_id, {SUMS} FROM bookings b WHERE b.booked_on BETWEEN :start AND :end "
+        f"AND {scope.where('b.house_id', params)} GROUP BY 1"), params)
     return {row.house_id: Totals.of(row) for row in rows}
 
 
-async def by_house_year(conn: AsyncConnection, first: int, last: int) -> dict[tuple[int, int], Totals]:
+async def by_house_year(conn: AsyncConnection, first: int, last: int, *,
+                        scope: Scope) -> dict[tuple[int, int], Totals]:
+    params = {"start": date(first, 1, 1), "end": date(last, 12, 31)}
     rows = await conn.execute(text(
         f"SELECT b.house_id, extract(year FROM b.booked_on)::int AS year, {SUMS} FROM bookings b "
-        "WHERE b.booked_on BETWEEN :start AND :end GROUP BY 1, 2"),
-        {"start": date(first, 1, 1), "end": date(last, 12, 31)})
+        f"WHERE b.booked_on BETWEEN :start AND :end AND {scope.where('b.house_id', params)} GROUP BY 1, 2"), params)
     return {(row.house_id, row.year): Totals.of(row) for row in rows}
 
 
@@ -169,10 +172,10 @@ async def by_unit(conn: AsyncConnection, house_id: int, start: date, end: date) 
     return {row.unit_id: Totals.of(row) for row in rows}
 
 
-async def largest_expenses(conn: AsyncConnection, start: date, end: date, *, house_id: int | None = None,
-                           limit: int = 3) -> list:
+async def largest_expenses(conn: AsyncConnection, start: date, end: date, *, scope: Scope,
+                           house_id: int | None = None, limit: int = 3) -> list:
     params = {"start": start, "end": end, "limit": limit}
-    where = _scope(house_id, None, params)
+    where = _scope(scope, house_id, None, params)
     return (await conn.execute(text(
         "SELECT b.id, b.booked_on, b.label, b.amount, b.category, h.name AS house_name, u.label AS unit_label "
         "FROM bookings b JOIN houses h ON h.id = b.house_id LEFT JOIN units u ON u.id = b.unit_id "
@@ -185,16 +188,21 @@ LIST_COLUMNS = ("b.id, b.booked_on, b.house_id, b.unit_id, b.lease_id, b.categor
                 "b.document_page, (SELECT count(*) FROM booking_documents x WHERE x.booking_id = b.id) AS more_documents, "
                 "h.name AS house_name, "
                 "u.label AS unit_label, c.name AS cost_type, d.name AS document_name")
-LIST_FROM = ("FROM bookings b JOIN houses h ON h.id = b.house_id LEFT JOIN units u ON u.id = b.unit_id "
-             "LEFT JOIN cost_types c ON c.id = b.cost_type_id LEFT JOIN documents d ON d.id = b.document_id")
 
 
-async def listing(conn: AsyncConnection, *, house_id: int | None = None, unit_id: int | None = None,
+def _list_from(scope: Scope, params: dict) -> str:
+    """Der Name des Belegs kommt nur mit, wenn der Benutzer das Dokument sehen darf."""
+    return ("FROM bookings b JOIN houses h ON h.id = b.house_id LEFT JOIN units u ON u.id = b.unit_id "
+            "LEFT JOIN cost_types c ON c.id = b.cost_type_id "
+            f"LEFT JOIN documents d ON d.id = b.document_id AND {scope.where('d.house_id', params)}")
+
+
+async def listing(conn: AsyncConnection, *, scope: Scope, house_id: int | None = None, unit_id: int | None = None,
                   category: str = "", year: int | None = None, query: str = "", limit: int = 100,
                   offset: int = 0, since: date | None = None, until: date | None = None) -> tuple[list, int, Decimal]:
     """Buchungen nach Filter, neueste zuerst; dazu ihre Zahl und Summe über alle Seiten."""
     params: dict = {"limit": limit, "offset": offset}
-    where = "true" + _scope(house_id, unit_id, params)
+    where = "true" + _scope(scope, house_id, unit_id, params)
     if category in CATEGORIES:
         where += " AND b.category = :category"
         params["category"] = category
@@ -212,26 +220,32 @@ async def listing(conn: AsyncConnection, *, house_id: int | None = None, unit_id
         where += " AND (b.label ILIKE :q OR b.party ILIKE :q)"
         params["q"] = f"%{query.strip()}%"
     rows = (await conn.execute(text(
-        f"SELECT {LIST_COLUMNS} {LIST_FROM} WHERE {where} ORDER BY b.booked_on DESC, b.id DESC "
+        f"SELECT {LIST_COLUMNS} {_list_from(scope, params)} WHERE {where} ORDER BY b.booked_on DESC, b.id DESC "
         "LIMIT :limit OFFSET :offset"), params)).all()
     summary = (await conn.execute(text(
         f"SELECT count(*) AS n, coalesce(sum(b.amount), 0) AS total FROM bookings b WHERE {where}"), params)).one()
     return rows, summary.n, fmt.dec(summary.total)
 
 
-async def booking(conn: AsyncConnection, booking_id: int):
-    return (await conn.execute(text(f"SELECT {LIST_COLUMNS} {LIST_FROM} WHERE b.id = :id"),
-                               {"id": booking_id})).one_or_none()
+async def booking(conn: AsyncConnection, booking_id: int, *, scope: Scope):
+    """Eine Buchung; None auch, wenn sie zu einem Haus gehört, das der Benutzer nicht hat."""
+    params = {"id": booking_id}
+    return (await conn.execute(text(
+        f"SELECT {LIST_COLUMNS} {_list_from(scope, params)} WHERE b.id = :id AND {scope.where('b.house_id', params)}"),
+        params)).one_or_none()
 
 
-async def years(conn: AsyncConnection) -> list[int]:
+async def years(conn: AsyncConnection, *, scope: Scope) -> list[int]:
     """Jahre, in denen es Buchungen gibt, absteigend; mindestens das laufende."""
-    found = {row[0] for row in await conn.execute(text("SELECT DISTINCT extract(year FROM booked_on)::int FROM bookings"))}
+    params: dict = {}
+    found = {row[0] for row in await conn.execute(text(
+        "SELECT DISTINCT extract(year FROM b.booked_on)::int FROM bookings b "
+        f"WHERE {scope.where('b.house_id', params)}"), params)}
     return sorted(found | {date.today().year}, reverse=True)
 
 
-async def save(conn: AsyncConnection, booking_id: int | None, *, booked_on: date | None, house_id: int | None,
-               unit_id: int | None, category: str, amount: Decimal | None, label: str, party: str,
+async def save(conn: AsyncConnection, booking_id: int | None, *, scope: Scope, booked_on: date | None,
+               house_id: int | None, unit_id: int | None, category: str, amount: Decimal | None, label: str, party: str,
                cost_type_id: int | None = None, document_id: int | None = None, user_id: int | None = None,
                rent_cold: Decimal | None = None, rent_nk: Decimal | None = None, rent_heat: Decimal | None = None,
                rent_month: date | None = None, credit: bool = False, cost_year: int | None = None,
@@ -251,10 +265,21 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, booked_on: date
     if unit_id is not None:
         found = (await conn.execute(text("SELECT house_id FROM units WHERE id = :id"), {"id": unit_id})).scalar_one_or_none()
         if found is None:
-            raise estate.Invalid("Diese Wohnung gibt es nicht.")
+            raise scope.unknown(estate.Invalid("Diese Wohnung gibt es nicht."))
         house_id = found
+    if house_id is not None:
+        scope.check(house_id)
     if house_id is None or not (await conn.execute(text("SELECT 1 FROM houses WHERE id = :id"), {"id": house_id})).first():
         raise estate.Invalid("Bitte ein Haus wählen.")
+    if scope.limited:  # das Haus steht fest und ist seins; die Buchung (beim Ändern) und der Beleg gehören dazu
+        current = None
+        if booking_id is not None:
+            await access.require(conn, scope, "booking", booking_id)
+            current = (await conn.execute(text("SELECT document_id FROM bookings WHERE id = :id"),
+                                          {"id": booking_id})).scalar_one_or_none()
+        kept = await access.kept_document(conn, scope, document_id, current)
+        if kept != document_id:
+            document_id, document_page = kept, None
     income = CATEGORIES[category][1]
     if category == "miete":
         if unit_id is None:
@@ -335,11 +360,12 @@ async def parts(conn: AsyncConnection, row) -> list:
         "ORDER BY b.id"), {"head": head, "id": row.id})).all()
 
 
-async def documents(conn: AsyncConnection, booking_id: int) -> list:
+async def documents(conn: AsyncConnection, booking_id: int, *, scope: Scope) -> list:
     """Weitere Belege einer Buchung (Korrekturrechnung, Änderungsbescheid)."""
+    params = {"b": booking_id}
     return (await conn.execute(text(
         "SELECT d.id, d.name, d.ext, x.page FROM booking_documents x JOIN documents d ON d.id = x.document_id "
-        "WHERE x.booking_id = :b ORDER BY d.name"), {"b": booking_id})).all()
+        f"WHERE x.booking_id = :b AND {scope.where('d.house_id', params)} ORDER BY d.name"), params)).all()
 
 
 async def add_document(conn: AsyncConnection, booking_id: int, document_id: int, page: int | None) -> None:
@@ -438,12 +464,13 @@ def period(key: str, today: date, earliest: date | None) -> Period:
                   (fmt.add_months(start, -12), start - timedelta(days=1)), options, years)
 
 
-async def earliest(conn: AsyncConnection, house_id: int | None = None) -> date | None:
+async def earliest(conn: AsyncConnection, house_id: int | None = None, *, scope: Scope) -> date | None:
     """Beginn des Zeitraums „Gesamt“: je Haus „Auswertung ab“, sonst der früheste Tag, zu dem es etwas gibt (Kauf,
-    Mietbeginn oder Buchung); über alle Häuser der früheste davon."""
+    Mietbeginn oder Buchung); über alle Häuser des Benutzers der früheste davon."""
+    params = {"h": house_id}
     return (await conn.execute(text(
         "SELECT min(coalesce(h.stats_from, least(h.purchased_on, "
         "(SELECT min(b.booked_on) FROM bookings b WHERE b.house_id = h.id), "
         "(SELECT min(l.start_on) FROM leases l JOIN units u ON u.id = l.unit_id WHERE u.house_id = h.id "
-        "AND NOT l.start_unknown)))) FROM houses h WHERE CAST(:h AS bigint) IS NULL OR h.id = :h"),
-        {"h": house_id})).scalar_one()
+        "AND NOT l.start_unknown)))) FROM houses h WHERE (CAST(:h AS bigint) IS NULL OR h.id = :h) "
+        f"AND {scope.where('h.id', params)}"), params)).scalar_one()

@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from app import claims, docs, estate, fmt, meters, nk, nkpdf, shares, stammdaten
+from app import access, claims, docs, estate, fmt, meters, nk, nkpdf, shares, stammdaten
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
 from app.web.common import Manager, OptInt, Reader, redirect, render
@@ -51,8 +51,8 @@ def _preview(result: nk.Result, positions: list) -> dict:
 async def statements(request: Request, session: Reader, haus: OptInt = None, jahr: OptInt = None):
     today = date.today()
     async with request.app.state.engine.connect() as conn:
-        rows = await nk.statements(conn)
-        houses = await estate.houses(conn, today)
+        rows = await nk.statements(conn, scope=session.user.scope)
+        houses = await estate.houses(conn, today, scope=session.user.scope)
     year = jahr if jahr and 1990 <= jahr <= today.year + 1 else today.year - 1
     return await render(request, "nk_list.html", {
         "statements": [(row, nk.deadline(row.period_end)) for row in rows], "houses": houses,
@@ -68,10 +68,11 @@ async def statement_create(request: Request, session: Manager):
         if house_id is None:
             raise Invalid("Bitte ein Haus wählen.")
         async with request.app.state.engine.begin() as conn:
+            await access.require(conn, session.user.scope, "house", house_id)
             if await estate.house(conn, house_id) is None:
                 raise Invalid("Dieses Haus gibt es nicht.")
             manual = bool(form.get("manual"))
-            statement_id = await nk.create(conn, house_id=house_id, start=fmt.parse_date(form.get("start")),
+            statement_id = await nk.create(conn, scope=session.user.scope, house_id=house_id, start=fmt.parse_date(form.get("start")),
                                            end=fmt.parse_date(form.get("end")), user_id=session.user.id, manual=manual)
     except (Invalid, ValueError) as exc:
         return redirect("/nebenkosten", error=str(exc) if isinstance(exc, Invalid) else "Der Zeitraum ist nicht lesbar.")
@@ -88,7 +89,7 @@ async def cost_types(request: Request, session: Reader, haus: OptInt = None):
         rows = (await conn.execute(text(
             "SELECT c.*, (SELECT count(*) FROM nk_positions p WHERE p.cost_type_id = c.id) AS used "
             "FROM cost_types c ORDER BY c.sort, c.name"))).all()
-        houses = await estate.houses(conn, date.today())
+        houses = await estate.houses(conn, date.today(), scope=session.user.scope)
         house = next((item for item in houses if item.id == haus), None)
         keys = await nk.house_keys(conn, house.id) if house else {}
     return await render(request, "cost_types.html", {"cost_types": rows, "houses": houses, "house": house,
@@ -110,6 +111,7 @@ async def house_keys_save(request: Request, session: Manager, house_id: int):
 
 @router.post("/nebenkosten/kostenarten", dependencies=[Depends(csrf_protect)])
 async def cost_type_save(request: Request, session: Manager):
+    access.unlimited(session.user.scope)  # der Katalog gilt für alle Häuser
     form = await request.form()
     name = str(form.get("name") or "").strip()[:120]
     key = str(form.get("dist_key") or "")
@@ -135,6 +137,7 @@ async def cost_type_save(request: Request, session: Manager):
 
 @router.post("/nebenkosten/kostenarten/{cost_type_id}/loeschen", dependencies=[Depends(csrf_protect)])
 async def cost_type_delete(request: Request, session: Manager, cost_type_id: int):
+    access.unlimited(session.user.scope)
     async with request.app.state.engine.begin() as conn:
         await conn.execute(text("DELETE FROM cost_types WHERE id = :id"), {"id": cost_type_id})
     return redirect("/nebenkosten/kostenarten", ok="Die Kostenart ist gelöscht.")
@@ -150,7 +153,7 @@ async def wizard(request: Request, session: Reader, statement_id: int, schritt: 
         if row.manual:
             return await _manual_page(request, session, conn, row)
         step = 4 if closed else (schritt if schritt in (1, 2, 3, 4) else row.step)
-        positions = await nk.positions(conn, statement_id)
+        positions = await nk.positions(conn, statement_id, scope=session.user.scope)
         result = await nk.compute(conn, row)
         context: dict = {"statement": row, "step": step, "steps": STEPS, "closed": closed, "positions": positions,
                          "result": result, "preview": _preview(result, positions), "deadline": nk.deadline(row.period_end),
@@ -165,7 +168,9 @@ async def wizard(request: Request, session: Reader, statement_id: int, schritt: 
             context["heating"] = await nk.booked_heating(conn, row.house_id, row.period_start, row.period_end)
             context["items"] = [{
                 "id": p.id, "name": p.name, "key": p.dist_key, "amount": fmt.number(p.amount, 2) if p.amount else "",
-                "allocable": p.allocable, "document_id": p.document_id, "document_name": p.document_name or "",
+                # ein Beleg, den der Benutzer nicht sehen darf, steht nicht in der Zeile; nk.save_positions behält ihn
+                "allocable": p.allocable, "document_id": p.document_id if p.document_name is not None else None,
+                "document_name": p.document_name or "",
                 "cost_type_id": p.cost_type_id,
                 "booked": fmt.number(booked[p.cost_type_id]["total"], 2) if p.cost_type_id in booked else "",
             } for p in positions]
@@ -312,6 +317,8 @@ async def manual_save(request: Request, session: Manager, statement_id: int):
             if not entries:
                 return redirect(f"/nebenkosten/{statement_id}",
                                 error="Bitte für mindestens ein Mietverhältnis Beträge eintragen.")
+            await access.require_documents(conn, session.user.scope,
+                                           [entry.document_id for entry in entries if entry.document_id is not None])
             claims_open = await nk.save_manual(conn, statement_id, entries, issued_on=issued)
         except ValueError:
             return redirect(f"/nebenkosten/{statement_id}", error="Bitte die Beträge und Daten prüfen.")
@@ -333,9 +340,9 @@ async def positions_save(request: Request, session: Manager, statement_id: int):
         row = await _statement(conn, statement_id)
         if row.status != "entwurf":
             return JSONResponse({"detail": "Die Abrechnung ist abgeschlossen."}, status_code=409)
-        await nk.save_positions(conn, statement_id, items)
+        await nk.save_positions(conn, statement_id, items, scope=session.user.scope)
         await conn.execute(text("UPDATE nk_statements SET step = greatest(step, 2) WHERE id = :id"), {"id": statement_id})
-        positions = await nk.positions(conn, statement_id)
+        positions = await nk.positions(conn, statement_id, scope=session.user.scope)
         result = await nk.compute(conn, row)
     return JSONResponse({"ids": [item.get("id") for item in items if str(item.get("name") or "").strip()],
                          "preview": _preview(result, positions),
@@ -351,7 +358,7 @@ async def take_booked(request: Request, session: Manager, statement_id: int):
             return redirect(f"/nebenkosten/{statement_id}")
         booked = await nk.booked(conn, row.house_id, row.period_start, row.period_end)
         count = 0
-        for position in await nk.positions(conn, statement_id):
+        for position in await nk.positions(conn, statement_id, scope=access.ALL):
             found = booked.get(position.cost_type_id)
             if found:
                 await conn.execute(text(
@@ -366,7 +373,7 @@ async def take_booked(request: Request, session: Manager, statement_id: int):
 async def receipts(request: Request, session: Reader, statement_id: int, q: str = ""):
     async with request.app.state.engine.connect() as conn:
         row = await _statement(conn, statement_id)
-        found = await docs.pick_list(conn, row.house_id, q[:100])
+        found = await docs.pick_list(conn, row.house_id, q[:100], scope=session.user.scope)
     return JSONResponse({"items": [{"id": doc.id, "name": doc.name,
                                     "sub": " · ".join(part for part in (doc.unit_label, fmt.day(doc.doc_date) if doc.doc_date else "") if part)}
                                    for doc in found]})
@@ -461,7 +468,7 @@ async def _from_meters(conn, row) -> str:
     filled, notes, scaled, reduced = 0, [], [], []
     deducts = await nk.unit_deducts(conn, row.id)
     labels = {share.unit_id: share.unit_label for share in result.shares}
-    for position in await nk.positions(conn, row.id):
+    for position in await nk.positions(conn, row.id, scope=access.ALL):
         if position.dist_key != "verbrauch" or not position.meter_kind:
             continue
         found, missing = await meters.consumption(conn, row.house_id, position.meter_kind, row.period_start,
@@ -538,8 +545,10 @@ async def _store_target(conn, house_id: int):
         "AND s.writable AND s.purpose = 'haeuser' ORDER BY s.id LIMIT 1"), {"h": house_id})).one_or_none()
 
 
-async def _receipt_list(conn, row) -> list | None:
-    return await nk.positions(conn, row.id) if row.opt_receipts else None
+async def _receipt_list(conn, row, scope) -> list | None:
+    """Belegübersicht im Schreiben an den Mieter. Einen Beleg, den der Benutzer nicht sehen darf (ein Dokument eines
+    fremden Hauses an einer Position), nennt auch das Schreiben nicht."""
+    return await nk.positions(conn, row.id, scope=scope) if row.opt_receipts else None
 
 
 @router.get("/nebenkosten/{statement_id}/pdf/{lease_id}")
@@ -553,7 +562,7 @@ async def pdf(request: Request, session: Reader, statement_id: int, lease_id: in
             raise HTTPException(404, "Dieses Mietverhältnis gehört nicht zur Abrechnung.")
         sender = await stammdaten.sender(conn, row.house_id, row.issued_on)
         share.address = await _address(conn, share.lease_id)
-        listing = await _receipt_list(conn, row)
+        listing = await _receipt_list(conn, row, session.user.scope)
     data = await asyncio.to_thread(nkpdf.render, row, share, result, sender, receipts=listing)
     return Response(data, media_type="application/pdf",
                     headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(docs.safe_name(nkpdf.file_name(row, share)))}"})
@@ -600,7 +609,7 @@ async def finalize(request: Request, session: Manager, statement_id: int):
         sender = await stammdaten.sender(conn, row.house_id, row.issued_on)
         for share in result.tenants:
             share.address = await _address(conn, share.lease_id)
-        listing = await _receipt_list(conn, row)
+        listing = await _receipt_list(conn, row, session.user.scope)
         target = await _store_target(conn, row.house_id) if row.opt_store else None
         year = str(row.period_end.year)
         for share in result.tenants:
@@ -608,7 +617,8 @@ async def finalize(request: Request, session: Manager, statement_id: int):
             if row.opt_pdf:
                 data = await asyncio.to_thread(nkpdf.render, row, share, result, sender, receipts=listing)
                 name = nkpdf.file_name(row, share)
-                document_id = await docs.store(conn, state.settings.upload_dir, name=name, data=data,
+                document_id = await docs.store(conn, state.settings.upload_dir, scope=session.user.scope,
+                                               name=name, data=data,
                                                house_id=row.house_id, unit_id=share.unit_id, category="abrechnung",
                                                doc_date=row.issued_on or date.today(), user_id=session.user.id)
                 if target is not None and not failed:

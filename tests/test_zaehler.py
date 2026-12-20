@@ -9,7 +9,7 @@ from decimal import Decimal as D
 import pytest
 from sqlalchemy import text
 
-from app import estate, meters
+from app import access, estate, meters
 from tests.conftest import add_user, make_client
 from tools import beispieldaten
 
@@ -28,7 +28,7 @@ async def house(conn, name: str = "Testhaus") -> tuple[int, int, int]:
 
 async def meter(conn, house_id: int, unit_id: int | None = None, label: str = "Küche", kind: str = "wasser_kalt",
                 **more) -> int:
-    return await meters.save(conn, None, house_id=house_id, unit_id=unit_id, kind=kind, label=label, **more)
+    return await meters.save(conn, None, scope=access.ALL, house_id=house_id, unit_id=unit_id, kind=kind, label=label, **more)
 
 
 async def read(conn, meter_id: int, *pairs: tuple[str, str]) -> None:
@@ -140,7 +140,7 @@ async def test_ablesungen_speichern(engine):
         a, b = await meter(conn, house_id, we1), await meter(conn, house_id, we2)
         foreign = await meter(conn, other_house)
         await read(conn, a, ("2023-12-31", "100"), ("2023-12-31", "101.2345"))  # derselbe Tag überschreibt
-        rows = await meters.readings(conn, a)
+        rows = await meters.readings(conn, a, scope=access.ALL)
         assert [(row.read_on, row.value) for row in rows] == [(date(2023, 12, 31), D("101.235"))]
         with pytest.raises(estate.Invalid, match="kleiner als der vorige"):
             await read(conn, a, ("2024-12-31", "99"))
@@ -152,7 +152,7 @@ async def test_ablesungen_speichern(engine):
         assert await meters.save_reading(conn, a, date(2023, 1, 2), D(81), reading_id=first) == first
         with pytest.raises(estate.Invalid, match="schon eine Ablesung"):
             await meters.save_reading(conn, a, date(2023, 12, 31), D(81), reading_id=first)
-        rows = await meters.readings(conn, a)  # die neueste zuerst, mit Verbrauch und Tagen seit der vorigen
+        rows = await meters.readings(conn, a, scope=access.ALL)  # die neueste zuerst, mit Verbrauch und Tagen seit der vorigen
         assert [(row.read_on.year, row.value, row.used, row.days) for row in rows] == [
             (2024, D(4), D("-97.235"), 366), (2023, D("101.235"), D("20.235"), 363), (2023, D(81), None, None)]
         # Sammelerfassung: leere und unveränderte Felder zählen nicht, fremde Zähler gehen nicht
@@ -163,9 +163,9 @@ async def test_ablesungen_speichern(engine):
         with pytest.raises(meters.Rejected) as caught:
             await meters.save_readings(conn, house_id, date(2025, 12, 31), {a: D(31), b: D(2)}, None)
         assert list(caught.value.by_meter) == [b] and str(caught.value).startswith("WE 2 · Kaltwasser Küche: Der Stand 2 ")
-        assert len(await meters.readings(conn, a)) == 4  # auch der passende Stand ist nicht gespeichert
+        assert len(await meters.readings(conn, a, scope=access.ALL)) == 4  # auch der passende Stand ist nicht gespeichert
         await meters.delete_reading(conn, a, first)
-        assert len(await meters.readings(conn, a)) == 3
+        assert len(await meters.readings(conn, a, scope=access.ALL)) == 3
 
 
 async def test_zaehler_anlegen_aendern_loeschen(engine, tmp_path):
@@ -380,7 +380,7 @@ async def test_eichfrist(engine):
         await meter(conn, house_id, we1, "alt", calibrated_until=today - timedelta(days=400),
                     removed_on=today - timedelta(days=30))
         await meter(conn, house_id, we1, "ohne Frist")
-        rows = await meters.due(conn, today)
+        rows = await meters.due(conn, today, scope=access.ALL)
         assert [row.id for row in rows] == [over, soon]
         assert (rows[1].house_name, rows[1].unit_label, meters.name(rows[1])) == ("Testhaus", "WE 1", "WE 1 · Kaltwasser Küche")
 
@@ -404,7 +404,7 @@ async def test_beispieldaten_haben_zaehler(engine, tmp_path):
         warm, more = await meters.consumption(conn, 1, "wasser_warm", *year)
         assert hints + more == [] and len(cold) == counts[0].units + 1 and all(value > 0 for value in cold.values())
         assert cold[None] > sum(value for unit, value in cold.items() if unit) + sum(warm.values())
-        assert len(await meters.due(conn, today)) == 1
+        assert len(await meters.due(conn, today, scope=access.ALL)) == 1
     async with make_client(engine, tmp_path) as client:
         await client.login("chefin")
         for path in ("/zaehler", "/zaehler?haus=1", "/zaehler?haus=2&jahre=10", "/zaehler/1", "/zaehler/1/bearbeiten",
@@ -506,7 +506,7 @@ async def test_zaehlerwechsel_ohne_ausbaustand(engine):
     async with engine.begin() as conn:
         house_id, we1, old, new = await swapped(conn, 2025, final=None)
         assert (await meters.get(conn, old)).removed_on == date(2025, 5, 14)
-        assert [row.read_on for row in await meters.readings(conn, old)][0] == date(2025, 3, 31)
+        assert [row.read_on for row in await meters.readings(conn, old, scope=access.ALL)][0] == date(2025, 3, 31)
         # die Zwischenablesung vom März ist kein Ausbaustand: Die Reihe zählt nicht, der Hinweis sagt, warum
         result, hints = await meters.consumption(conn, house_id, "wasser_kalt", *YEAR)
         assert result == {} and hints == ["WE 1 · Kaltwasser Küche: Zählerwechsel am 14.05.2025, Ausbaustand fehlt"]
@@ -551,8 +551,8 @@ async def test_zaehlerwechsel_wird_abgelehnt(engine):
         # eine Ablesung vom Tag des Wechsels wird durch den Ausbaustand ersetzt; ohne Ausbaustand gilt sie
         await read(conn, first, ("2025-05-14", "925"))
         new = await meters.replace(conn, first, **ok)
-        assert [(row.read_on, row.value) for row in await meters.readings(conn, first)][0] == (date(2025, 5, 14), D(930))
-        assert [(row.value, row.note) for row in await meters.readings(conn, new)] == [(D(0), "Einbaustand")]
+        assert [(row.read_on, row.value) for row in await meters.readings(conn, first, scope=access.ALL)][0] == (date(2025, 5, 14), D(930))
+        assert [(row.value, row.note) for row in await meters.readings(conn, new, scope=access.ALL)] == [(D(0), "Einbaustand")]
         with pytest.raises(estate.Invalid, match="schon gewechselt"):
             await meters.replace(conn, first, **ok)
         await read(conn, fresh, ("2025-05-14", "12"))
@@ -698,7 +698,7 @@ async def test_vorgaenger_nachtraeglich_zuweisen(engine):
                 (new, {"installed_on": date(2025, 5, 1)}, r"vor dem Ausbau des Vorgängers \(am 12.05.2025\)"),
                 (old, {"removed_on": date(2025, 6, 1)}, r"nach dem Einbau des Nachfolgers \(am 14.05.2025\)")):
             with pytest.raises(estate.Invalid, match=message):
-                await meters.save(conn, meter_id, **{**same, **change})
+                await meters.save(conn, meter_id, scope=access.ALL, **{**same, **change})
         # lösen: wieder zwei Zähler, jeder mit seinen Daten und Ablesungen
         assert await meters.unlink(conn, new) == old
         assert (await meters.get(conn, new)).replaces_id is None and (await meters.get(conn, old)).replaced_by is None
@@ -727,7 +727,7 @@ async def test_zaehlerwechsel_ohne_datum(engine):
         new = await meters.replace(conn, old, number="PV-2")  # Tag und Ausbaustand sind nicht bekannt
         before, after = await meters.get(conn, old), await meters.get(conn, new)
         assert (before.removed_on, before.replaced_by, after.installed_on, after.replaces_id) == (None, new, None, old)
-        assert (after.swap_final, after.swap_initial) == (None, D(0)) and await meters.readings(conn, new) == []
+        assert (after.swap_final, after.swap_initial) == (None, D(0)) and await meters.readings(conn, new, scope=access.ALL) == []
         await read(conn, new, ("2025-12-31", "3000"), ("2026-12-31", "9000"))
         name = "Haus · Einspeisung/Erzeugung PV-Anlage"
         # der Wechsel fällt zwischen die letzte Ablesung des alten und die erste des neuen Zählers: Die Jahre davor
@@ -765,7 +765,7 @@ async def test_zaehlerwechsel_ohne_datum(engine):
         # Sammelerfassung und Zahl der Zähler: der alte bis zu seiner letzten Ablesung, danach der neue
         assert [[entry.meter.id for entry in await meters.sheet(conn, house_id, date.fromisoformat(day))]
                 for day in ("2024-12-31", "2025-06-30", "2025-12-31")] == [[old], [new], [new]]
-        assert (await meters.summary(conn))[0].meters == 1
+        assert (await meters.summary(conn, scope=access.ALL))[0].meters == 1
         # Ablesungen bleiben in der Reihenfolge der Reihe
         with pytest.raises(estate.Invalid, match="Der Nachfolger hat schon eine Ablesung vom 31.12.2025"):
             await read(conn, old, ("2026-01-15", "53000"))
@@ -774,9 +774,9 @@ async def test_zaehlerwechsel_ohne_datum(engine):
         # wird der Tag bekannt, kommen Datum und Stände dazu wie bei jedem Wechsel
         await read(conn, old, ("2025-06-30", "52000"))
         await read(conn, new, ("2025-06-30", "0"))
-        await meters.save(conn, old, house_id=house_id, kind="einspeisung", label="PV-Anlage", number="PV-1",
+        await meters.save(conn, old, scope=access.ALL, house_id=house_id, kind="einspeisung", label="PV-Anlage", number="PV-1",
                           removed_on=date(2025, 6, 30))
-        await meters.save(conn, new, house_id=house_id, kind="einspeisung", label="PV-Anlage", number="PV-2",
+        await meters.save(conn, new, scope=access.ALL, house_id=house_id, kind="einspeisung", label="PV-Anlage", number="PV-2",
                           installed_on=date(2025, 6, 30))
         assert await meters.consumption(conn, house_id, "einspeisung", date(2025, 1, 1), date(2025, 6, 30)) == (
             {None: D(2000)}, [])
@@ -1057,10 +1057,10 @@ async def test_import_bewertet_jede_zelle(engine):
         values = {(cell.meter.id, cell.day): cell.value for row in rows if row.meter
                   for cell in row.cells.values() if cell.state in ("neu", "geaendert")}
         assert await meters.import_save(conn, house_id, values, None) == {"neu": 9, "geaendert": 1, "gleich": 0, "abgelehnt": 0}
-        assert [(row.read_on.year, row.value, row.note) for row in await meters.readings(conn, main)] == [
+        assert [(row.read_on.year, row.value, row.note) for row in await meters.readings(conn, main, scope=access.ALL)] == [
             (2025, D(1250), "Import"), (2024, D(1200), "Import"), (2023, D(1150), "Import"), (2022, D(1000), ""),
             (2021, D(900), "Import"), (2020, D(800), "Import")]
-        assert [row.value for row in await meters.readings(conn, kitchen)] == [D(150), D(130), D(100), D(50)]
+        assert [row.value for row in await meters.readings(conn, kitchen, scope=access.ALL)] == [D(150), D(130), D(100), D(50)]
         assert await meters.import_save(conn, house_id, values, None) == {"neu": 0, "geaendert": 0, "gleich": 10, "abgelehnt": 0}
         # ein Stand, der inzwischen nicht mehr passt, bleibt weg; fremde Zähler gehen nicht
         counts = await meters.import_save(conn, house_id, {(main, date(2024, 6, 30)): D(1500), (bath, date(2026, 6, 30)): D(10)})
@@ -1096,7 +1096,7 @@ async def test_import_rechnet_ueber_die_ganze_reihe(engine):
             "2050-12-31": "abgelehnt: Das Datum liegt zu weit in der Zukunft"}
         values = {(meter_id, day): cell.value for day, cell in grid.rows[0].cells.items()}
         assert (await meters.import_save(conn, house_id, values))["abgelehnt"] == 5
-        assert [(row.read_on.year, row.value, row.note) for row in await meters.readings(conn, meter_id)] == [
+        assert [(row.read_on.year, row.value, row.note) for row in await meters.readings(conn, meter_id, scope=access.ALL)] == [
             (2024, D(40), "Import"), (2022, D(25), "Zählerwechsel"), (2021, D(150), ""), (2020, D(100), "")]
 
 
@@ -1430,12 +1430,12 @@ async def test_import_gesamt_meint_den_zaehler_des_hauses(engine):
         assert [row.meter.id if row.meter else row.error for row in grid.rows][:6] == [
             unsure, unsure, unsure, none, unsure, power]
         # heißt einer von ihnen selbst so, ist er gemeint; ein Zähler namens „Gesamt“ geht als genauer Treffer vor
-        await meters.save(conn, main, house_id=house_id, kind="wasser_kalt", label="Hauptzähler", number="2001",
+        await meters.save(conn, main, scope=access.ALL, house_id=house_id, kind="wasser_kalt", label="Hauptzähler", number="2001",
                           installed_on=date(2024, 5, 14))
         grid = meters.import_read(data)
         await meters.import_check(conn, house_id, grid)
         assert [row.meter.id if row.meter else row.error for row in grid.rows][:5] == [main, main, main, none, main]
-        await meters.save(conn, garden, house_id=house_id, unit_id=we1, kind="wasser_kalt", label="Gesamt")
+        await meters.save(conn, garden, scope=access.ALL, house_id=house_id, unit_id=we1, kind="wasser_kalt", label="Gesamt")
         grid = meters.import_read(data)
         await meters.import_check(conn, house_id, grid)
         assert [row.meter.id if row.meter else row.error for row in grid.rows[:5]] == [garden, garden, main, none, main]
@@ -1498,9 +1498,9 @@ async def test_import_zwei_staende_bei_einem_wechsel_mit_datum(engine):
         assert finals == {(new, day): D(1002)}
         assert await meters.import_save(conn, house_id, values, None, finals) == {"neu": 3, "geaendert": 0, "gleich": 0,
                                                                                  "abgelehnt": 0}
-        assert [(item.read_on.isoformat(), item.value, item.note) for item in await meters.readings(conn, old)] == [
+        assert [(item.read_on.isoformat(), item.value, item.note) for item in await meters.readings(conn, old, scope=access.ALL)] == [
             ("2024-05-14", D(1002), "Ausbaustand"), ("2023-12-31", D(950), "Import"), ("2022-12-31", D(900), "")]
-        assert [(item.read_on.isoformat(), item.value, item.note) for item in await meters.readings(conn, new)] == [
+        assert [(item.read_on.isoformat(), item.value, item.note) for item in await meters.readings(conn, new, scope=access.ALL)] == [
             ("2025-12-31", D(80), "Import"), ("2024-12-31", D(38), "Import"), ("2024-05-14", D(0), "Einbaustand")]
         assert await meters.swap_open(conn, await meters.get(conn, new)) == (False, False, False)
         assert await meters.consumption(conn, house_id, "wasser_kalt", date(2024, 1, 1), day) == ({None: D(90)}, [])
@@ -1518,8 +1518,8 @@ async def test_import_zwei_staende_bei_einem_wechsel_mit_datum(engine):
         assert states(grid.rows[0]) == {2024: "abgelehnt: anderer Ausbaustand erfasst (1.002)"}
         assert await meters.import_save(conn, house_id, {(new, day): D(39)}, None, {(new, day): D(1005)}) == {
             "neu": 0, "geaendert": 0, "gleich": 0, "abgelehnt": 1}
-        assert [item.value for item in await meters.readings(conn, old)][0] == D(1002)
-        assert [item.value for item in await meters.readings(conn, new)][1] == D(38)
+        assert [item.value for item in await meters.readings(conn, old, scope=access.ALL)][0] == D(1002)
+        assert [item.value for item in await meters.readings(conn, new, scope=access.ALL)][1] == D(38)
         # zwei Stände in einer späteren Spalte: Seit dem vorigen Stand gab es keinen Wechsel
         grid = meters.import_read("Zähler;2025\nKaltwasser Gesamt;120/neu 5\n".encode())
         await meters.import_check(conn, house_id, grid)
@@ -1557,8 +1557,8 @@ async def test_import_zwei_staende_bei_einem_wechsel_ohne_datum(engine, tmp_path
         async with engine.connect() as conn:
             after = await meters.get(conn, new)
             assert (after.swap_final, after.swap_initial) == (D(1002), D(0))  # der Ausbaustand steht beim neuen Zähler
-            assert [(item.read_on.year, item.value) for item in await meters.readings(conn, old)] == [(2022, D(950)), (2021, D(900))]
-            assert [(item.read_on.year, item.value) for item in await meters.readings(conn, new)] == [(2024, D(80)), (2023, D(38))]
+            assert [(item.read_on.year, item.value) for item in await meters.readings(conn, old, scope=access.ALL)] == [(2022, D(950)), (2021, D(900))]
+            assert [(item.read_on.year, item.value) for item in await meters.readings(conn, new, scope=access.ALL)] == [(2024, D(80)), (2023, D(38))]
             assert await meters.consumption(conn, house_id, "wasser_kalt", date(2023, 1, 1), date(2023, 12, 31)) == (
                 {None: D(90)}, [])
         same = await upload(client, house_id, data)
@@ -1585,7 +1585,7 @@ async def test_import_zwei_staende_bei_einem_wechsel_ohne_datum(engine, tmp_path
         assert states(grid.rows[0]) == {2023: "neu"}
         assert (await meters.import_save(conn, house_id, {key: D(38)}, None, {key: D(1002)}))["neu"] == 1
         assert (await meters.get(conn, new)).swap_final == D(1002)
-        assert [item.note for item in await meters.readings(conn, new)] == ["Import", "Import"]
+        assert [item.note for item in await meters.readings(conn, new, scope=access.ALL)] == ["Import", "Import"]
 
 
 async def test_import_zwei_staende_ohne_passenden_wechsel(engine):
@@ -1620,5 +1620,5 @@ async def test_import_zwei_staende_ohne_passenden_wechsel(engine):
         assert (await meters.swap_open(conn, await meters.get(conn, new)))[2]  # der Ausbaustand fehlt weiter
         # mit einem passenden Stand geht beides
         assert (await meters.import_save(conn, house_id, {key: D(20)}, None, {key: D(1002)}))["neu"] == 1
-        assert [(item.read_on.isoformat(), item.value, item.note) for item in await meters.readings(conn, old)][0] == (
+        assert [(item.read_on.isoformat(), item.value, item.note) for item in await meters.readings(conn, old, scope=access.ALL)][0] == (
             "2025-03-01", D(1002), "Ausbaustand")

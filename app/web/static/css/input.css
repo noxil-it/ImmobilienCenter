@@ -1548,3 +1548,114 @@
 ::view-transition-old(ic-tabs) {
   display: none;
 }
+
+/* Druck: Jede Seite ist ein Bericht. Querformat, damit die Tabellen mit allen Spalten stehen wie am Schreibtisch
+   (die Regeln für schmale Bildschirme greifen sonst auf dem Hochformat). Außerhalb der Ebenen, schlägt die Hilfsklassen. */
+@page {
+  size: A4 landscape;
+  margin: 11mm 11mm 14mm;
+  @bottom-right {
+    content: "Seite " counter(page) " von " counter(pages);
+    font-size: 8pt;
+    color: #63636b;
+  }
+}
+.print-head,
+.print-filter {
+  display: none;
+}
+@media print {
+  :root {
+    --ic-bg: #ffffff;
+    --ic-line: #d4d4d8;
+  }
+  html {
+    font-size: 11.5px;
+  }
+  body {
+    background: #ffffff;
+  }
+  #inhalt {
+    padding: 0;
+  }
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+  .print-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1.25rem;
+    border-bottom: 1px solid var(--ic-fg);
+    padding-bottom: 0.5rem;
+    color: var(--ic-muted);
+  }
+  .print-head strong {
+    font-family: var(--ic-font-heading);
+    font-size: 1.15rem;
+    color: var(--ic-fg);
+  }
+  .print-filter:not([hidden]) {
+    display: block;
+    margin: -0.5rem 0 1.25rem;
+    color: var(--ic-muted);
+  }
+  /* was nur bedient, fehlt */
+  #inhalt :is(.btn, .icon-btn, .menu, .glide-pill, .file-input, input[type="file"], [data-pager], [data-flash], [data-print-skip]),
+  #inhalt form[method="get" i],
+  #inhalt details:not([open]),
+  #inhalt .chip:not(.chip-on) {
+    display: none !important;
+  }
+  /* die Wahl (Zeitraum, Ansicht) bleibt als Text stehen */
+  #inhalt .chip-on {
+    min-height: 0;
+    border: 0;
+    background: none;
+    padding: 0;
+    font-weight: 600;
+  }
+  /* das Blatt ist so breit wie ein großer Bildschirm: Raster wie dort */
+  .xl\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .xl\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .xl\:grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .xl\:grid-cols-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .xl\:grid-cols-12 { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .xl\:col-span-1 { grid-column: span 1 / span 1; }
+  .xl\:col-span-2 { grid-column: span 2 / span 2; }
+  .xl\:col-span-3 { grid-column: span 3 / span 3; }
+  .xl\:col-span-4 { grid-column: span 4 / span 4; }
+  .xl\:col-span-full { grid-column: 1 / -1; }
+  .card {
+    border-radius: 0.5rem;
+  }
+  /* Kennzahlen und einzelne Zeilen reißen nicht am Blattende, Überschriften bleiben bei ihrem Inhalt */
+  :is(.kpi, .card li, .card dl > div) {
+    break-inside: avoid;
+  }
+  :is(h1, h2, h3, .heading, .page-head) {
+    break-after: avoid;
+  }
+  .table-wrap {
+    overflow: visible;
+  }
+  .data-table :is(th, td) {
+    padding: 0.4rem 0.6rem;
+  }
+  #inhalt :is(.truncate, [class*="line-clamp-"]) {
+    display: block;
+    overflow: visible;
+    white-space: normal;
+    -webkit-line-clamp: unset;
+  }
+  #inhalt a {
+    text-decoration: none;
+  }
+  /* Farbflächen, die etwas bedeuten, auch ohne „Hintergrundgrafiken“ im Druckdialog */
+  :is(.badge, .month-cell, svg) {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

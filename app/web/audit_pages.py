@@ -5,7 +5,7 @@ from datetime import date
 from fastapi import APIRouter, Request
 
 from app import audit, fmt
-from app.web.common import Admin, OptInt, csv_response, render
+from app.web.common import Admin, OptInt, csv_response, page_window, render
 
 router = APIRouter(include_in_schema=False)
 PAGE = 50
@@ -25,18 +25,18 @@ def _csv_text(value: str) -> str:
 
 @router.get("/einstellungen/protokoll")
 async def audit_page(request: Request, session: Admin, benutzer: OptInt = None, von: str = "", bis: str = "",
-                     q: str = "", seite: int = 1):
-    page = max(1, seite)
+                     q: str = "", seite: int = 1, druck: str = ""):
+    page, size, offset = page_window(seite, PAGE, druck)
     day_from, day_to = _day(von), _day(bis)
     async with request.app.state.engine.connect() as conn:
         rows, count = await audit.listing(conn, user_id=benutzer, query=q, day_from=day_from, day_to=day_to,
-                                          offset=(page - 1) * PAGE, limit=PAGE)
+                                          offset=offset, limit=size)
         names = await audit.users(conn)
     filters = {"benutzer": benutzer, "von": day_from.isoformat() if day_from else "",
                "bis": day_to.isoformat() if day_to else "", "q": q.strip()}
     return await render(request, "audit.html", {
         "rows": rows, "count": count, "names": names, "filters": filters, "filtered": any(filters.values()),
-        "page": page, "pages": max(1, -(-count // PAGE))}, session=session, active="settings")
+        "page": page, "pages": max(1, -(-count // size))}, session=session, active="settings")
 
 
 @router.get("/einstellungen/protokoll/export")

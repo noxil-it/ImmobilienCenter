@@ -11,7 +11,7 @@ from sqlalchemy import text
 from app import docs, estate, fmt, shares
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
-from app.web.common import Manager, OptInt, Reader, local_target, redirect, render
+from app.web.common import Manager, OptInt, Reader, local_target, page_window, redirect, render
 from shared import smb
 
 router = APIRouter(include_in_schema=False)
@@ -27,17 +27,17 @@ def _filters(q, haus, art, jahr, ocr, ohne, sort, offen=False) -> dict:
 async def documents(request: Request, session: Reader, q: str = "", haus: list[int] = Query(default=[]),
                     art: list[str] = Query(default=[]), jahr: list[int] = Query(default=[]), ocr: str = "1",
                     ohne: str = "", sort: str = "", seite: int = 1, d: OptInt = None, wohnung: OptInt = None,
-                    ort: str = "", pfad: str = "", offen: str = ""):
+                    ort: str = "", pfad: str = "", offen: str = "", druck: str = ""):
     """Ohne Suche und Filter die Ordner der Speicherorte zum Durchblättern, sonst die Treffer."""
     today = date.today()
-    page = max(1, seite)
     filters = _filters(q[:200], haus, art, jahr, ocr != "0", bool(ohne), sort, bool(offen))
     browsing = not (filters["q"].strip() or haus or filters["art"] or jahr or ohne or wohnung or offen)
-    browse = None
+    page, size, offset = page_window(seite, docs.FOLDER_PAGE if browsing else docs.PAGE_SIZE, druck)
+    browse, scope = None, session.user.scope
     async with request.app.state.engine.connect() as conn:
-        selected = await docs.get(conn, d) if d else None
+        selected = await docs.get(conn, d, scope=scope) if d else None
         if browsing:
-            roots = await docs.roots(conn)
+            roots = await docs.roots(conn, scope=scope)
             root, folder = ort, pfad.strip("/")
             if root not in {entry["key"] for entry in roots}:
                 if selected:  # Verweis auf ein Dokument: seinen Ordner zeigen
@@ -46,26 +46,25 @@ async def documents(request: Request, session: Reader, q: str = "", haus: list[i
                     root, folder = (roots[0]["key"] if len(roots) == 1 else ""), ""
             nodes, below, rows, total = [], [], [], 0
             if root:
-                nodes, below, folder = docs.tree(await docs.folders(conn, root), folder)
-                rows, total = await docs.folder_files(conn, root, folder, offset=(page - 1) * docs.FOLDER_PAGE)
+                nodes, below, folder = docs.tree(await docs.folders(conn, root, scope=scope), folder)
+                rows, total = await docs.folder_files(conn, root, folder, scope=scope, offset=offset, limit=size)
             parts = folder.split("/") if folder else []
             browse = {"roots": roots, "root": root, "folder": folder, "nodes": nodes, "below": below,
                       "root_name": next((entry["name"] for entry in roots if entry["key"] == root), ""),
                       "crumbs": [(part, "/".join(parts[:index + 1])) for index, part in enumerate(parts)],
                       "nav": {"ort": root, "pfad": folder}}
             result = {"rows": rows, "total": total, "searched": False, "facets": {"category": {}, "house": {}, "year": {}}}
-            size = docs.FOLDER_PAGE
         else:
-            result = await docs.search(conn, filters["q"], houses=haus, unit_id=wohnung, categories=filters["art"],
+            result = await docs.search(conn, filters["q"], scope=scope, houses=haus, unit_id=wohnung,
+                                       categories=filters["art"],
                                        years=jahr, ocr=ocr != "0", unassigned=bool(ohne), unbooked=bool(offen),
-                                       sort=filters["sort"] or "relevanz", offset=(page - 1) * docs.PAGE_SIZE)
-            size = docs.PAGE_SIZE
+                                       sort=filters["sort"] or "relevanz", offset=offset, limit=size)
             if selected is None and result["rows"] and not d:
-                selected = await docs.get(conn, result["rows"][0].id)
-        houses = await estate.houses(conn, today)
-        counts = await docs.counts(conn)
-        bookings = await docs.linked_bookings(conn, selected.id) if selected else []
-        units = await estate.units(conn, today) if session.user.has("verwalter") else []
+                selected = await docs.get(conn, result["rows"][0].id, scope=scope)
+        houses = await estate.houses(conn, today, scope=scope)
+        counts = await docs.counts(conn, scope=scope)
+        bookings = await docs.linked_bookings(conn, selected.id, scope=scope) if selected else []
+        units = await estate.units(conn, today, scope=scope) if session.user.has("verwalter") else []
         leases = (await conn.execute(text(
             "SELECT l.id, l.tenant, l.start_on, l.end_on, l.start_unknown, u.label FROM leases l "
             "JOIN units u ON u.id = l.unit_id WHERE u.house_id = :h ORDER BY u.sort, u.label, l.start_on DESC"),
@@ -82,9 +81,9 @@ async def documents(request: Request, session: Reader, q: str = "", haus: list[i
     }, session=session, active="documents")
 
 
-async def _document(request: Request, document_id: int):
+async def _document(request: Request, session, document_id: int):
     async with request.app.state.engine.connect() as conn:
-        row = await docs.get(conn, document_id)
+        row = await docs.get(conn, document_id, scope=session.user.scope)
         share = await shares.get(conn, row.share_id) if row is not None and row.share_id else None
     if row is None:
         raise HTTPException(404, "Dieses Dokument gibt es nicht.")
@@ -94,7 +93,7 @@ async def _document(request: Request, document_id: int):
 @router.get("/dokumente/{document_id}/datei")
 async def document_file(request: Request, session: Reader, document_id: int, laden: str = ""):
     """Die Datei selbst: PDF, Bilder und Text zeigt der Browser, alles andere lädt er herunter."""
-    row, share = await _document(request, document_id)
+    row, share = await _document(request, session, document_id)
     state = request.app.state
     if row.share_id is None and not docs.local_path(state.settings.upload_dir, row).is_file():
         raise HTTPException(404, "Die Datei liegt nicht mehr in der Ablage.")
@@ -120,9 +119,12 @@ async def document_file(request: Request, session: Reader, document_id: int, lad
 
 @router.get("/dokumente/{document_id}/vorschau.jpg")
 async def document_thumb(request: Request, session: Reader, document_id: int):
+    params = {"id": document_id}
     async with request.app.state.engine.connect() as conn:
-        image = (await conn.execute(text("SELECT image FROM document_thumbs WHERE document_id = :id"),
-                                    {"id": document_id})).scalar_one_or_none()
+        image = (await conn.execute(text(
+            "SELECT t.image FROM document_thumbs t JOIN documents d ON d.id = t.document_id "
+            f"WHERE t.document_id = :id AND {session.user.scope.where('d.house_id', params)}"),
+            params)).scalar_one_or_none()
     if image is None:
         raise HTTPException(404, "Keine Vorschau")
     return Response(bytes(image), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
@@ -136,7 +138,7 @@ async def document_assign(request: Request, session: Manager, document_id: int):
     try:
         value = fmt.parse_int(number)
         async with request.app.state.engine.begin() as conn:
-            await docs.assign(conn, document_id, house_id=value if kind == "h" else None,
+            await docs.assign(conn, document_id, scope=session.user.scope, house_id=value if kind == "h" else None,
                               unit_id=value if kind == "u" else None, category=str(form.get("category") or ""),
                               doc_date=fmt.parse_date(form.get("doc_date")),
                               lease_id=fmt.parse_int(form.get("lease_id")))
@@ -191,15 +193,19 @@ async def document_upload(request: Request, session: Manager):
         return redirect(back, error="Bitte mindestens eine Datei wählen.")
     limit = state.settings.upload_max_mb << 20
     stored = 0
-    async with state.engine.begin() as conn:
-        for upload in files:
-            data = await upload.read(limit + 1)
-            if len(data) > limit:
-                return redirect(back, error=f"„{upload.filename}“ ist größer als {state.settings.upload_max_mb} MB.")
-            if not data:
-                continue
-            await docs.store(conn, state.settings.upload_dir, name=upload.filename, data=data,
-                             house_id=value if kind == "h" else None, unit_id=value if kind == "u" else None,
-                             category=str(form.get("category") or "") or None, user_id=session.user.id)
-            stored += 1
+    try:
+        async with state.engine.begin() as conn:
+            for upload in files:
+                data = await upload.read(limit + 1)
+                if len(data) > limit:
+                    return redirect(back, error=f"„{upload.filename}“ ist größer als {state.settings.upload_max_mb} MB.")
+                if not data:
+                    continue
+                await docs.store(conn, state.settings.upload_dir, scope=session.user.scope, name=upload.filename,
+                                 data=data, house_id=value if kind == "h" else None,
+                                 unit_id=value if kind == "u" else None,
+                                 category=str(form.get("category") or "") or None, user_id=session.user.id)
+                stored += 1
+    except Invalid as exc:  # wer nur einzelne Häuser hat, muss eins davon wählen
+        return redirect(back, error=str(exc))
     return redirect(back, ok=f"{stored} {'Datei' if stored == 1 else 'Dateien'} hochgeladen. Der Text wird gleich gelesen.")

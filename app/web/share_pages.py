@@ -20,7 +20,7 @@ async def page(request: Request, session: Admin, bearbeiten: OptInt = None):
     async with state.engine.connect() as conn:
         rows = await shares.listing(conn)
         folders = await shares.folders(conn)
-        houses = await estate.houses(conn, date.today())
+        houses = await estate.houses(conn, date.today(), scope=session.user.scope)
         summary = await shares.summary(conn)
     editing = next((row for row in rows if row.id == bearbeiten), None)
     values = {"purpose": "haeuser", "access": "ro", "fulltext": True, "ocr": True, "auto_assign": True,
@@ -50,7 +50,7 @@ async def test(request: Request, session: Admin):
     password = str(form.get("password") or "")
     share_id = int(form["id"]) if str(form.get("id") or "").isdigit() else None
     async with state.engine.connect() as conn:
-        houses = [(row.id, row.name, row.street) for row in await estate.houses(conn, date.today())]
+        houses = [(row.id, row.name, row.street) for row in await estate.houses(conn, date.today(), scope=session.user.scope)]
         stored = await shares.get(conn, share_id) if share_id and not password else None
     try:
         if stored is not None:

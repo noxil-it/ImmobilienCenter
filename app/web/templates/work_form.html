@@ -15,7 +15,7 @@
     <div class="sm:col-span-2" @change="target = $event.target.value"><label class="field-label" for="target">Objekt</label>{{ target_select(houses, units_by_house, f.target | string, blank="Haus oder Wohnung wählen") }}</div>
     <div><label class="field-label" for="done_on">Datum</label><input class="input" id="done_on" name="done_on" type="date" value="{{ f.done_on }}" required></div>
     <div><label class="field-label" for="kind">Art</label><select class="input" id="kind" name="kind">{% for key, label in work_kinds.items() %}<option value="{{ key }}" {{ "selected" if f.kind == key }}>{{ label }}</option>{% endfor %}</select></div>
-    <div class="sm:col-span-2"><label class="field-label" for="title">Was wurde gemacht</label><input class="input" id="title" name="title" value="{{ f.title }}" maxlength="200" placeholder="Wartung Heizung" required></div>
+    <div class="sm:col-span-2"><label class="field-label" for="title">Arbeit</label><input class="input" id="title" name="title" value="{{ f.title }}" maxlength="200" placeholder="Wartung Heizung" required></div>
     <div class="sm:col-span-2"><label class="field-label" for="note">Notiz</label><input class="input" id="note" name="note" value="{{ f.note }}" maxlength="2000"></div>
   </div>
 
@@ -24,7 +24,7 @@
     <button type="button" role="radio" class="chip {{ 'chip-on' if f.external }}" :class="{ 'chip-on': external }" aria-checked="{{ 'true' if f.external else 'false' }}" :aria-checked="external.toString()" @click="external = true">Fremdleistung</button>
   </div>
   <div class="form-grid mt-4">
-    <div class="sm:col-span-2"><label class="field-label" for="party" x-text="external ? 'Firma' : 'Wer'">{{ "Firma" if f.external else "Wer" }}</label><input class="input" id="party" name="party" value="{{ f.party }}" maxlength="200"></div>
+    <div class="sm:col-span-2"><label class="field-label" for="party" x-text="external ? 'Firma' : 'Ausgeführt von'">{{ "Firma" if f.external else "Ausgeführt von" }}</label><input class="input" id="party" name="party" value="{{ f.party }}" maxlength="200"></div>
     <div x-show="!external" {{ "x-cloak" if f.external }}><label class="field-label" for="hours">Dauer in Stunden</label><input class="input" id="hours" name="hours" value="{{ f.hours }}" placeholder="1,5 oder 1:30" maxlength="12"></div>
     <div x-show="!external" {{ "x-cloak" if f.external }}><label class="field-label" for="rate">Stundensatz in €</label><input class="input" id="rate" name="rate" value="{{ f.rate }}" inputmode="decimal"></div>
     <div x-show="external" {{ "x-cloak" if not f.external }}><label class="field-label" for="amount">Rechnungsbetrag in €</label><input class="input" id="amount" name="amount" value="{{ f.amount }}" inputmode="decimal"></div>

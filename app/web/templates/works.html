@@ -22,7 +22,7 @@
 </section>
 {% endif %}
 <form method="get" class="mt-5 flex flex-wrap items-end gap-3">
-  <div class="min-w-56 flex-1"><label class="field-label" for="q">Suche</label><input class="input" id="q" name="q" value="{{ filters.q }}" placeholder="Was, wer" type="search"></div>
+  <div class="min-w-56 flex-1"><label class="field-label" for="q">Suche</label><input class="input" id="q" name="q" value="{{ filters.q }}" placeholder="Arbeit, Notiz, Firma" type="search"></div>
   <div class="min-w-44"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" onchange="this.form.submit()"><option value="">Alle Häuser</option>{% for house in houses %}<option value="{{ house.id }}" {{ "selected" if filters.haus == house.id }}>{{ house.name }}</option>{% endfor %}</select></div>
   {% if maintenance %}
   <div class="min-w-44"><label class="field-label" for="art">Art</label><select class="input" id="art" name="art" onchange="this.form.submit()"><option value="">Alle Arten</option>{% for key in building %}<option value="{{ key }}" {{ "selected" if filters.art == key }}>{{ work_kinds[key] }}</option>{% endfor %}</select></div>
@@ -38,7 +38,7 @@
   <div class="table-wrap">
     <table class="data-table">
       {% if maintenance %}
-      <thead><tr><th>Datum</th><th>Objekt</th><th class="min-w-56">Was</th><th>Art</th><th>Wer</th><th class="num">Kosten</th><th class="min-w-48">Unterlagen</th><th></th></tr></thead>
+      <thead><tr><th>Datum</th><th>Objekt</th><th class="min-w-56">Arbeit</th><th>Art</th><th>Ausgeführt von</th><th class="num">Kosten</th><th class="min-w-48">Unterlagen</th><th></th></tr></thead>
       <tbody>
         {% for w in rows %}
         <tr>
@@ -64,7 +64,7 @@
         {% endfor %}
       </tbody>
       {% else %}
-      <thead><tr><th>Datum</th><th class="min-w-56">Was</th><th>Objekt</th><th>Wer</th><th class="num">Dauer</th><th class="num">Stundensatz</th><th class="num">Betrag</th><th></th></tr></thead>
+      <thead><tr><th>Datum</th><th class="min-w-56">Arbeit</th><th>Objekt</th><th>Ausgeführt von</th><th class="num">Dauer</th><th class="num">Stundensatz</th><th class="num">Betrag</th><th></th></tr></thead>
       <tbody>
         {% for w in rows %}
         <tr>

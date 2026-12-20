@@ -7,7 +7,7 @@ from decimal import Decimal as D
 import pytest
 from sqlalchemy import text
 
-from app import audit, estate, works
+from app import access, audit, estate, works
 from tests.conftest import add_user, make_client
 from tests.test_ausbau import flash, house_with_units
 
@@ -87,34 +87,34 @@ async def test_speichern_rechnet_und_prueft(engine):
     async with engine.begin() as conn:
         house_id = await house(conn)
         unit_id = await unit(conn, house_id)
-        own = await works.save(conn, None, house_id=None, unit_id=unit_id, done_on=date(2025, 3, 4), kind="wartung",
+        own = await works.save(conn, None, scope=access.ALL, house_id=None, unit_id=unit_id, done_on=date(2025, 3, 4), kind="wartung",
                                title="  Heizung   entlüftet ", note="alle Wohnungen", party="Robert",
                                hours=works.parse_hours("1:20"), rate=D("45"), amount=D("999"), invoice_id=None)
-        row = await works.get(conn, own)
+        row = await works.get(conn, own, scope=access.ALL)
         # die Wohnung bestimmt das Haus; was zur Fremdleistung gehört, bleibt leer
         assert (row.house_id, row.unit_id, row.title, row.hours, row.rate, row.amount, row.cost) == (
             house_id, unit_id, "Heizung entlüftet", D("1.33"), D("45.00"), None, D("59.85"))
         assert row.house_name == "Testhaus" and row.unit_label == "WE 1"
-        firm = await works.save(conn, None, house_id=house_id, done_on=date(2025, 6, 1), kind="reparatur",
+        firm = await works.save(conn, None, scope=access.ALL, house_id=house_id, done_on=date(2025, 6, 1), kind="reparatur",
                                 title="Dachrinne", external=True, party="Dachdecker Franke", amount=D("1250"),
                                 hours=D(3), rate=D(45))
-        row = await works.get(conn, firm)
+        row = await works.get(conn, firm, scope=access.ALL)
         assert (row.external, row.hours, row.rate, row.amount, row.cost) == (True, None, None, D("1250.00"), D("1250.00"))
-        open_end = await works.save(conn, None, house_id=house_id, done_on=date(2025, 6, 2), kind="pflege",
+        open_end = await works.save(conn, None, scope=access.ALL, house_id=house_id, done_on=date(2025, 6, 2), kind="pflege",
                                     title="Hof gekehrt")
-        assert (await works.get(conn, open_end)).cost is None  # ohne Dauer und Satz keine Kosten
+        assert (await works.get(conn, open_end, scope=access.ALL)).cost is None  # ohne Dauer und Satz keine Kosten
         # ändern: aus der Fremd- wird eine Eigenleistung
-        await works.save(conn, firm, house_id=house_id, done_on=date(2025, 6, 1), kind="reparatur", title="Dachrinne",
+        await works.save(conn, firm, scope=access.ALL, house_id=house_id, done_on=date(2025, 6, 1), kind="reparatur", title="Dachrinne",
                          external=False, hours=D("0.33"), rate=D("19.99"))
-        assert (await works.get(conn, firm)).cost == D("6.60")
+        assert (await works.get(conn, firm, scope=access.ALL)).cost == D("6.60")
         for wrong in ({"kind": "unbekannt"}, {"title": "   "}, {"done_on": None}, {"house_id": 99},
                       {"house_id": None}, {"unit_id": 99}, {"hours": D(-1)}, {"rate": D(-1)},
                       {"external": True, "amount": D(-5)}, {"external": True, "invoice_id": 99}):
             with pytest.raises(estate.Invalid):
-                await works.save(conn, None, **{"house_id": house_id, "done_on": date(2025, 1, 1), "kind": "wartung",
+                await works.save(conn, None, scope=access.ALL, **{"house_id": house_id, "done_on": date(2025, 1, 1), "kind": "wartung",
                                                 "title": "X", **wrong})
         with pytest.raises(estate.Invalid):
-            await works.save(conn, 999, house_id=house_id, done_on=date(2025, 1, 1), kind="wartung", title="X")
+            await works.save(conn, 999, scope=access.ALL, house_id=house_id, done_on=date(2025, 1, 1), kind="wartung", title="X")
 
 
 async def test_filter_und_summen(engine):
@@ -130,12 +130,12 @@ async def test_filter_und_summen(engine):
             (second, None, date(2025, 9, 1), "pflege", "Rasen gemäht", "", False, "Robert", None, None, None),
         )
         for house_id, unit_id, on, kind, title, note, external, party, hours, rate, amount in entries:
-            await works.save(conn, None, house_id=house_id, unit_id=unit_id, done_on=on, kind=kind, title=title,
+            await works.save(conn, None, scope=access.ALL, house_id=house_id, unit_id=unit_id, done_on=on, kind=kind, title=title,
                              note=note, external=external, party=party, hours=works.parse_hours(hours),
                              rate=D(rate) if rate else None, amount=D(amount.replace(",", ".")) if amount else None)
 
         async def titles(**where) -> list[str]:
-            rows, count = await works.listing(conn, **where)
+            rows, count = await works.listing(conn, scope=access.ALL, **where)
             assert count == len(rows)
             return [row.title for row in rows]
 
@@ -155,20 +155,20 @@ async def test_filter_und_summen(engine):
         assert await titles(query="dusche") == ["Silikonfugen im Bad"]  # Notiz
         assert await titles(query="DACH") == ["Dachrinnen gereinigt"]
         assert await titles(house_id=second, year=2025, external=False, query="robert") == ["Rasen gemäht", "Belege sortiert"]
-        rows, count = await works.listing(conn, limit=2, offset=2)
+        rows, count = await works.listing(conn, scope=access.ALL, limit=2, offset=2)
         assert count == 6 and [row.title for row in rows] == ["Heizung auf Brennwert", "Belege sortiert"]
 
-        total = await works.summary(conn)
+        total = await works.summary(conn, scope=access.ALL)
         assert (total.n, total.n_own, total.n_external, total.missing) == (6, 4, 2, 2)
         assert total.hours == D("8.00")  # 2,5 + 1,5 + 4
         assert total.own == D("347.50")  # 100,00 + 67,50 + 180,00
         assert total.external == D("29790.50") and total.total == D("30138.00")
-        part = await works.summary(conn, house_id=first, year=2025)
+        part = await works.summary(conn, scope=access.ALL, house_id=first, year=2025)
         assert (part.n, part.hours, part.own, part.external) == (2, D("1.50"), D("67.50"), D("1290.00"))
-        empty = await works.summary(conn, year=1999)
+        empty = await works.summary(conn, scope=access.ALL, year=1999)
         assert (empty.n, empty.hours, empty.own, empty.external, empty.total) == (0, 0, 0, 0, 0)
-        assert await works.years(conn) == sorted({2024, 2025, date.today().year}, reverse=True)
-        recent, count = await works.recent(conn, second)
+        assert await works.years(conn, scope=access.ALL) == sorted({2024, 2025, date.today().year}, reverse=True)
+        recent, count = await works.recent(conn, second, scope=access.ALL)
         assert count == 2 and [row.title for row in recent] == ["Rasen gemäht", "Heizung auf Brennwert"]
 
 
@@ -178,11 +178,11 @@ async def test_stundensatz_steht_am_eintrag(engine):
         assert await works.default_rate(conn) is None
         await works.save_default_rate(conn, D("45"))
         assert await works.default_rate(conn) == D("45.00")
-        work_id = await works.save(conn, None, house_id=house_id, done_on=date(2025, 1, 10), kind="pflege",
+        work_id = await works.save(conn, None, scope=access.ALL, house_id=house_id, done_on=date(2025, 1, 10), kind="pflege",
                                    title="Schnee geräumt", hours=D(2), rate=await works.default_rate(conn))
         await works.save_default_rate(conn, D("52.5"))
         assert await works.default_rate(conn) == D("52.50")
-        row = await works.get(conn, work_id)
+        row = await works.get(conn, work_id, scope=access.ALL)
         assert (row.rate, row.cost) == (D("45.00"), D("90.00"))  # die neue Vorgabe ändert alte Einträge nicht
         await works.save_default_rate(conn, None)
         assert await works.default_rate(conn) is None
@@ -194,48 +194,48 @@ async def test_buchen_dokumente_und_ordner_ohne_oberflaeche(engine):
     share_id, ids = await share_with_files(engine, house_id=None)
     async with engine.begin() as conn:
         house_id = await house(conn, "Testweg 1")
-        own = await works.save(conn, None, house_id=house_id, done_on=date(2025, 1, 1), kind="pflege", title="Hof", hours=D(1))
+        own = await works.save(conn, None, scope=access.ALL, house_id=house_id, done_on=date(2025, 1, 1), kind="pflege", title="Hof", hours=D(1))
         with pytest.raises(estate.Invalid, match="Fremdleistung"):
-            await works.book(conn, own)
+            await works.book(conn, own, scope=access.ALL)
         with pytest.raises(estate.Invalid, match="Fremdleistung"):
-            await works.set_invoice(conn, own, ids["Dach.pdf"])
+            await works.set_invoice(conn, own, ids["Dach.pdf"], scope=access.ALL)
         firm = await works.save(
-            conn, None, house_id=house_id, done_on=date(2025, 6, 1), kind="wartung", title="Wartung Heizung",
+            conn, None, scope=access.ALL, house_id=house_id, done_on=date(2025, 6, 1), kind="wartung", title="Wartung Heizung",
             external=True, party="Heizungsbau Mertens", document_ids=[ids["Angebot Dach.pdf"], ids["Dach.pdf"], 9999],
             folders=[(str(share_id), "Testweg 1/Rechnungen/"), (str(share_id), "Testweg 1/Rechnungen"), ("ablage", "Testweg 1")])
         with pytest.raises(estate.Invalid, match="Rechnungsbetrag"):
-            await works.book(conn, firm)
-        documents, folders = await works.attachments(conn, [own, firm])
+            await works.book(conn, firm, scope=access.ALL)
+        documents, folders = await works.attachments(conn, [own, firm], scope=access.ALL)
         assert [row.name for row in documents[firm]] == ["Angebot Dach.pdf", "Dach.pdf"] and own not in documents
         assert [(f["root"], f["folder"], f["name"], f["label"]) for f in folders[firm]] == [
             (str(share_id), "Testweg 1/Rechnungen", "Rechnungen", "Verwaltung / Testweg 1 / Rechnungen"),
             ("ablage", "Testweg 1", "Testweg 1", "Ablage der Anwendung / Testweg 1")]
         for wrong in ([("77", "Testweg 1")], [(str(share_id), "")], [(str(share_id), "a/../b")]):
             with pytest.raises(estate.Invalid):
-                await works.set_folders(conn, firm, wrong)
+                await works.set_folders(conn, firm, wrong, scope=access.ALL)
         # buchen: Wartung zählt als Instandhaltung; die Rechnung kommt später und wird der Beleg der Buchung
-        await works.save(conn, firm, house_id=house_id, done_on=date(2025, 6, 1), kind="wartung", title="Wartung Heizung",
+        await works.save(conn, firm, scope=access.ALL, house_id=house_id, done_on=date(2025, 6, 1), kind="wartung", title="Wartung Heizung",
                          external=True, party="Heizungsbau Mertens", amount=D("312.4"))
-        booking_id = await works.book(conn, firm, None)
+        booking_id = await works.book(conn, firm, None, scope=access.ALL)
         booking = (await conn.execute(text("SELECT * FROM bookings WHERE id = :b"), {"b": booking_id})).one()
         assert (booking.category, booking.amount, booking.label, booking.party, booking.booked_on, booking.house_id,
                 booking.document_id) == ("instandhaltung", D("-312.40"), "Wartung Heizung", "Heizungsbau Mertens",
                                          date(2025, 6, 1), house_id, None)
         with pytest.raises(estate.Invalid, match="schon gebucht"):
-            await works.book(conn, firm)
+            await works.book(conn, firm, scope=access.ALL)
         # ohne document_ids und folders bleibt die Zuordnung, wie sie ist
-        assert len((await works.attachments(conn, [firm]))[0][firm]) == 2
-        await works.set_invoice(conn, firm, ids["Dach.pdf"])
+        assert len((await works.attachments(conn, [firm], scope=access.ALL))[0][firm]) == 2
+        await works.set_invoice(conn, firm, ids["Dach.pdf"], scope=access.ALL)
         assert (await conn.execute(text("SELECT document_id FROM bookings WHERE id = :b"), {"b": booking_id})).scalar_one() == ids["Dach.pdf"]
-        await works.set_documents(conn, firm, [ids["Dach.pdf"], ids["Dach vorher.jpg"]])
+        await works.set_documents(conn, firm, [ids["Dach.pdf"], ids["Dach vorher.jpg"]], scope=access.ALL)
         # die Rechnung steht am Eintrag und nicht noch einmal bei den weiteren Dokumenten
-        assert [row.name for row in (await works.attachments(conn, [firm]))[0][firm]] == ["Dach vorher.jpg"]
+        assert [row.name for row in (await works.attachments(conn, [firm], scope=access.ALL))[0][firm]] == ["Dach vorher.jpg"]
         await works.remove_document(conn, firm, ids["Dach vorher.jpg"])
-        await works.set_folders(conn, firm, [])
-        assert await works.attachments(conn, [firm]) == ({}, {})
+        await works.set_folders(conn, firm, [], scope=access.ALL)
+        assert await works.attachments(conn, [firm], scope=access.ALL) == ({}, {})
         # löschen: Buchung und Dokument bleiben
         await works.delete(conn, firm)
-        assert await works.get(conn, firm) is None
+        assert await works.get(conn, firm, scope=access.ALL) is None
         assert (await conn.execute(text("SELECT count(*) FROM bookings"))).scalar_one() == 1
         assert (await conn.execute(text("SELECT count(*) FROM documents"))).scalar_one() == len(FILES)
 
@@ -246,16 +246,16 @@ async def test_ordner_zur_auswahl_bevorzugt_die_des_hauses(engine):
         other = await house(conn, "Gartenweg 4")
     share_id, _ = await share_with_files(engine, house_id)
     async with engine.begin() as conn:
-        found = await works.folder_choices(conn, house_id)
+        found = await works.folder_choices(conn, house_id, scope=access.ALL)
         assert [f["folder"] for f in found["folders"]] == [
             "Testweg 1", "Testweg 1/Fotos", "Testweg 1/Rechnungen", "Testweg 1/Rechnungen/2025"]
         assert found["more"] and found["folders"][2] == {
             "root": str(share_id), "folder": "Testweg 1/Rechnungen", "name": "Rechnungen", "label": "Testweg 1 / Rechnungen"}
-        everything = await works.folder_choices(conn, house_id, everything=True)
+        everything = await works.folder_choices(conn, house_id, scope=access.ALL, everything=True)
         assert [f["folder"] for f in everything["folders"]] == [
             "Testweg 1", "Testweg 1/Fotos", "Testweg 1/Rechnungen", "Testweg 1/Rechnungen/2025", "Gartenweg 4"]
         # ein Haus ohne eigenen Ordner: gleich alle
-        fallback = await works.folder_choices(conn, other)
+        fallback = await works.folder_choices(conn, other, scope=access.ALL)
         assert len(fallback["folders"]) == 5 and not fallback["more"]
 
 
@@ -277,7 +277,7 @@ async def test_eigenleistung_anlegen_aendern_loeschen(engine, tmp_path):
         assert created.status_code == 303 and created.headers["location"] == "/instandhaltung"
         assert flash(created) == ("ok", "Die Arbeit ist gespeichert.")
         async with engine.connect() as conn:
-            row = await works.get(conn, 1)
+            row = await works.get(conn, 1, scope=access.ALL)
             assert (row.house_id, row.unit_id, row.kind, row.external, row.party, row.hours, row.rate, row.cost,
                     row.amount, row.booking_id) == (1, 2, "wartung", False, "Robert", D("1.50"), D("40.00"), D("60.00"),
                                                     None, None)
@@ -301,7 +301,7 @@ async def test_eigenleistung_anlegen_aendern_loeschen(engine, tmp_path):
             "party": "Robert", "hours": "2,25", "rate": "40", "back": "/taetigkeiten?jahr=2025"})
         assert changed.status_code == 303 and changed.headers["location"] == "/taetigkeiten?jahr=2025"
         async with engine.connect() as conn:
-            row = await works.get(conn, 1)
+            row = await works.get(conn, 1, scope=access.ALL)
         assert (row.unit_id, row.done_on, row.kind, row.title, row.cost) == (None, date(2025, 3, 5), "reparatur",
                                                                               "Heizkörper getauscht", D("90.00"))
         # unlesbare oder fehlende Angaben: das Formular kommt mit der Meldung und den Eingaben zurück
@@ -328,7 +328,7 @@ async def test_eigenleistung_anlegen_aendern_loeschen(engine, tmp_path):
         gone = await client.form("/instandhaltung/1/loeschen", {"back": "/taetigkeiten"})
         assert gone.status_code == 303 and flash(gone) == ("ok", "Der Eintrag ist gelöscht.")
         async with engine.connect() as conn:
-            assert await works.get(conn, 1) is None
+            assert await works.get(conn, 1, scope=access.ALL) is None
             logged = (await conn.execute(text("SELECT action, details FROM audit_log ORDER BY id DESC LIMIT 1"))).one()
         assert logged.action == "Arbeit gelöscht" and "Heizkörper getauscht" in logged.details
 
@@ -354,10 +354,10 @@ async def test_fremdleistung_mit_rechnung_und_buchung(engine, tmp_path):
         assert created.status_code == 303 and created.headers["location"] == "/taetigkeiten"
         assert flash(created) == ("ok", "Die Arbeit ist gespeichert und als Ausgabe gebucht.")
         async with engine.connect() as conn:
-            row = await works.get(conn, 1)
+            row = await works.get(conn, 1, scope=access.ALL)
             stored = {r.name: r for r in await conn.execute(text("SELECT * FROM documents ORDER BY id"))}
             booking = (await conn.execute(text("SELECT * FROM bookings WHERE category <> 'miete'"))).one()
-            more, _ = await works.attachments(conn, [1])
+            more, _ = await works.attachments(conn, [1], scope=access.ALL)
             logged = (await conn.execute(text("SELECT action, details FROM audit_log ORDER BY id DESC LIMIT 1"))).one()
         invoice = stored["2025-06-10 Rechnung Dachrinne.pdf"]
         assert (row.external, row.amount, row.cost, row.hours, row.rate, row.party) == (
@@ -393,11 +393,11 @@ async def test_fremdleistung_mit_rechnung_und_buchung(engine, tmp_path):
         again = await client.form("/instandhaltung/1", {**fields, "book": "1", "invoice_id": "", "amount": "1300"})
         assert again.status_code == 303 and flash(again) == ("ok", "Die Arbeit ist gespeichert.")
         async with engine.connect() as conn:
-            row = await works.get(conn, 1)
+            row = await works.get(conn, 1, scope=access.ALL)
             assert (row.invoice_id, row.amount, row.booking_id) == (None, D("1300.00"), booking.id)
             assert (await conn.execute(text("SELECT count(*) FROM bookings WHERE category <> 'miete'"))).scalar_one() == 1
             # ohne das Feld document_ids sind auch die weiteren Dokumente gelöst
-            assert await works.attachments(conn, [1]) == ({}, {})
+            assert await works.attachments(conn, [1], scope=access.ALL) == ({}, {})
         times = (await client.get("/taetigkeiten")).text
         assert "Rechnung fehlt" in times and "1 ohne Rechnung" in times
         assert "Rechnung fehlt" in (await client.get("/instandhaltung")).text
@@ -405,7 +405,7 @@ async def test_fremdleistung_mit_rechnung_und_buchung(engine, tmp_path):
         chosen = await client.form("/instandhaltung/1", {**fields, "invoice_id": str(invoice.id)})
         assert chosen.status_code == 303
         async with engine.connect() as conn:
-            assert (await works.get(conn, 1)).invoice_id == invoice.id
+            assert (await works.get(conn, 1, scope=access.ALL)).invoice_id == invoice.id
         # eine zu große Datei wird abgelehnt
     async with make_client(engine, tmp_path, upload_max_mb=1) as client:
         await client.login("verwaltung")
@@ -458,7 +458,7 @@ async def test_dokumente_und_verzeichnisse_zuordnen_und_loesen(engine, tmp_path)
             "folders": [f"{share_id}:Testweg 1/Fotos", f"{share_id}:Testweg 1"]})
         assert changed.status_code == 303
         async with engine.connect() as conn:
-            documents, folders = await works.attachments(conn, [1])
+            documents, folders = await works.attachments(conn, [1], scope=access.ALL)
         assert [d.name for d in documents[1]] == ["Dach vorher.jpg"]
         assert [f["folder"] for f in folders[1]] == ["Testweg 1", "Testweg 1/Fotos"]
         listed = (await client.get("/instandhaltung")).text
@@ -468,12 +468,12 @@ async def test_dokumente_und_verzeichnisse_zuordnen_und_loesen(engine, tmp_path)
                                                         "folders": ["99:Irgendwo"]})
         assert wrong.status_code == 422 and "Speicherort" in wrong.text and "Dach vorher.jpg" in wrong.text
         async with engine.connect() as conn:
-            assert len((await works.attachments(conn, [1]))[1][1]) == 2  # nichts verändert
+            assert len((await works.attachments(conn, [1], scope=access.ALL))[1][1]) == 2  # nichts verändert
         # alles lösen; Dokumente und Dateien bleiben
         assert (await client.form("/instandhaltung/1", fields)).status_code == 303
         async with engine.connect() as conn:
-            assert await works.attachments(conn, [1]) == ({}, {})
-            assert (await works.get(conn, 1)).invoice_id is None
+            assert await works.attachments(conn, [1], scope=access.ALL) == ({}, {})
+            assert (await works.get(conn, 1, scope=access.ALL)).invoice_id is None
             assert (await conn.execute(text("SELECT count(*) FROM documents"))).scalar_one() == len(FILES)
         # ein gelöschtes Dokument nimmt seine Zuordnung mit, der Eintrag bleibt
         assert (await client.form("/instandhaltung/1", {**fields, "invoice_id": str(ids["Dach.pdf"]),
@@ -481,8 +481,8 @@ async def test_dokumente_und_verzeichnisse_zuordnen_und_loesen(engine, tmp_path)
         async with engine.begin() as conn:
             await conn.execute(text("DELETE FROM documents WHERE id = ANY(:ids)"),
                                {"ids": [ids["Dach.pdf"], ids["Dach vorher.jpg"]]})
-            row = await works.get(conn, 1)
-            assert row.invoice_id is None and await works.attachments(conn, [1]) == ({}, {})
+            row = await works.get(conn, 1, scope=access.ALL)
+            assert row.invoice_id is None and await works.attachments(conn, [1], scope=access.ALL) == ({}, {})
         assert "Rechnung fehlt" in (await client.get("/instandhaltung")).text
 
 
@@ -549,7 +549,7 @@ async def test_leserolle_liest_nur(engine, tmp_path):
         assert (await client.post("/instandhaltung/1/loeschen")).status_code == 403
         assert (await client.form("/einstellungen/arbeiten", {"rate": "99"})).status_code == 403  # nur der Admin
     async with engine.connect() as conn:
-        rows, count = await works.listing(conn)
+        rows, count = await works.listing(conn, scope=access.ALL)
         assert count == 1 and rows[0].title == "Hecke geschnitten"
         assert await works.default_rate(conn) is None
 
@@ -565,10 +565,10 @@ async def test_kachel_auf_der_hausseite(engine, tmp_path):
         async with engine.begin() as conn:
             other = await house(conn, "Anderes Haus")
             for index in range(1, 7):
-                await works.save(conn, None, house_id=1, unit_id=2 if index == 6 else None, done_on=date(2025, index, 10),
+                await works.save(conn, None, scope=access.ALL, house_id=1, unit_id=2 if index == 6 else None, done_on=date(2025, index, 10),
                                  kind="wartung", title=f"Arbeit Nummer {index}", party="Robert", hours=D(index), rate=D(40))
-            await works.save(conn, None, house_id=1, done_on=date(2025, 12, 1), kind="verwaltung", title="Büroarbeit")
-            await works.save(conn, None, house_id=other, done_on=date(2025, 12, 2), kind="wartung", title="Fremdes Haus")
+            await works.save(conn, None, scope=access.ALL, house_id=1, done_on=date(2025, 12, 1), kind="verwaltung", title="Büroarbeit")
+            await works.save(conn, None, scope=access.ALL, house_id=other, done_on=date(2025, 12, 2), kind="wartung", title="Fremdes Haus")
         page = (await client.get("/haeuser/1")).text
         # die letzten fünf Arbeiten am Gebäude dieses Hauses, die jüngste zuerst
         shown = [index for index in range(1, 7) if f"Arbeit Nummer {index}" in page]
@@ -596,7 +596,7 @@ async def test_stundensatz_in_den_einstellungen(engine, tmp_path):
         assert flash(await client.form("/einstellungen/arbeiten", {"rate": "viel"}))[0] == "error"
         assert (await client.form("/einstellungen/arbeiten", {"rate": "55"})).status_code == 303
         async with engine.connect() as conn:
-            assert (await works.get(conn, 1)).cost == D("95.00")
+            assert (await works.get(conn, 1, scope=access.ALL)).cost == D("95.00")
             assert await works.default_rate(conn) == D("55.00")
             assert (await conn.execute(text(
                 "SELECT action FROM audit_log ORDER BY id DESC LIMIT 1"))).scalar_one() == "Stundensatz der Eigenleistung geändert"

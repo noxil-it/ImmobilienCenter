@@ -1579,3 +1579,73 @@ document.addEventListener("alpine:init", () => {
     if (first && waiting.size) requestAnimationFrame(settle);
   }).observe(main, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
 })();
+
+// Drucken: Jede Seite ist ein Bericht (Stile unter „Druck“ in input.css). Vor dem Druck steht im Kopf, was gefiltert
+// ist; Verweise, die nur bedienen, fehlen auf dem Papier. Listen mit mehreren Seiten lädt ?druck=1 vollständig.
+(() => {
+  const ACTIONS = new Set(["Ändern", "Bearbeiten", "Löschen", "Entfernen", "CSV", "Einzelheiten", "Zurück", "PDF ansehen"]);
+  const text = (el) => (el ? el.textContent.replace(/\s+/g, " ").trim() : "");
+  function chosen(control) {
+    if (control.tagName === "SELECT") return control.value ? text(control.selectedOptions[0]) : "";
+    if (control.type === "checkbox" || control.type === "radio") return control.checked ? "ja" : "";
+    if (["hidden", "submit", "button", "file"].includes(control.type)) return "";
+    const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(control.value);
+    return iso ? `${iso[3]}.${iso[2]}.${iso[1]}` : control.value.trim();
+  }
+  function prepare() {
+    const main = document.getElementById("inhalt");
+    if (!main) return;
+    const parts = [];
+    main.querySelectorAll('form[method="get" i]').forEach((form) => {
+      Array.from(form.elements).forEach((control) => {
+        const value = control.name ? chosen(control) : "";
+        const label = text(control.labels && control.labels[0]) || control.getAttribute("aria-label") || "";
+        if (value && label) parts.push(`${label}: ${value}`);
+      });
+    });
+    const line = main.querySelector("[data-print-filter]");
+    if (line) {
+      line.textContent = parts.join(" · ");
+      line.hidden = !parts.length;
+    }
+    // Eingabeformulare neben einer Liste und zum Hochladen gehören nicht in den Bericht; eine Seite, die nur
+    // Formular ist, bleibt
+    const listed = Boolean(main.querySelector(".data-table"));
+    main.querySelectorAll('form[method="post" i]').forEach((form) => {
+      if (form.querySelector("table") || !(listed || form.querySelector('input[type="file"]'))) return;
+      const row = form.closest("tr");
+      if (row) {
+        if (row.cells.length === 1) row.dataset.printSkip = "";
+        return;
+      }
+      form.dataset.printSkip = "";
+      const card = form.closest(".card");
+      if (!card || card === form) return;
+      const titles = Array.from(card.querySelectorAll("h2, h3")).filter((el) => !form.contains(el));
+      const rest = text(card).length - text(form).length - titles.reduce((sum, el) => sum + text(el).length, 0);
+      if (rest <= 0) card.dataset.printSkip = "";
+    });
+    main.querySelectorAll("a, summary").forEach((el) => {
+      if (ACTIONS.has(text(el)) || /^alle [\d.]+$/.test(text(el))) el.dataset.printSkip = "";
+    });
+  }
+  window.addEventListener("beforeprint", prepare);
+  const here = new URL(window.location.href);
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest("[data-print]")) return;
+    if (document.querySelector("#inhalt [data-pager]") && !here.searchParams.has("druck")) {
+      here.searchParams.set("druck", "1");
+      window.location.replace(here.toString());
+      return;
+    }
+    window.print();
+  });
+  // vollständig geladene Liste: gleich drucken, danach zurück auf die Seite der Liste, von der es kam
+  if (here.searchParams.get("druck") === "1") {
+    window.addEventListener("afterprint", () => {
+      here.searchParams.delete("druck");
+      window.location.replace(here.toString());
+    });
+    window.addEventListener("load", () => window.setTimeout(() => window.print(), 300));
+  }
+})();

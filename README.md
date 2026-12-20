@@ -12,6 +12,7 @@ eigenen Server.
 | Häuser | Kennzahlen je Haus, Wohnungen mit Mieter, Miete je m², Mietdauer und Ergebnis; Gewinn und Verlust je Jahr; Stammdaten (Grundbuch, Grundsteuer, Energieausweis, Heizung), Eigentümer und Vermieter im Zeitverlauf |
 | Wohnungen & Mieter | Mietvertrag auf einen Blick (Miete mit weiteren Bestandteilen, Vorauszahlungen, Kaution, Kündigung, Rechtsstreit), Personen und Personenzahl im Verlauf, Mietanpassungen, Zahlungen, Abrechnungen und Dokumente der Wohnung; Garagen und Stellplätze als Nebenobjekt |
 | Instandhaltung | Verzeichnis der Arbeiten je Haus und Wohnung: Instandhaltungsübersicht (wann wurde was gemacht, mit zugeordneten Dokumenten und Verzeichnissen) und Tätigkeitsübersicht (Dauer, Stundensatz, Betrag; Fremdleistungen mit Rechnung, auf Wunsch gleich als Ausgabe gebucht), Export als CSV |
+| Drucken | Jede Seite als Bericht: Knopf „Drucken“ oben, Querformat mit Berichtskopf (Stand, Benutzer, Filter) und Seitenzahl; lange Listen vollständig |
 | Zähler | Zähler je Haus und Wohnung mit Eichfrist, Zählerwechsel in einem Schritt (auch ohne bekanntes Datum, mit Beleg) oder nachträglich über „Vorgänger zuweisen“, Zählerstände einzeln, als Ableseliste oder als Tabelle „Zähler × Datum“ importiert, Stände und Verbräuche der Jahre im Überblick, Export als CSV |
 | Buchungen | Mieten (aufgeteilt in Kaltmiete und Vorauszahlungen), Betriebskosten, Instandhaltung, Modernisierung, Reparaturen, Verwaltung; Beleg an der Buchung; Abrechnungsjahr bei Betriebskosten, Gutschriften und Rückzahlungen; ein Beleg auf mehrere Kostenarten, mehrere Belege je Buchung; Import aus CSV (eigene Liste oder Kontoauszug) und Export als CSV |
 | Offene Posten | Mietrückstände mit Mahnstufe, Forderungen mit Fälligkeit, Aktenzeichen, Teilzahlungen und Ausbuchen; Nachzahlungen aus Abrechnungen von selbst |
@@ -28,6 +29,8 @@ und zählen nicht mit.
 
 **Rollen:** Leser sehen alles, Verwalter pflegen Daten, Administratoren verwalten zusätzlich Speicherorte, Benutzer und
 Stammdaten und dürfen Häuser, Wohnungen und Verträge löschen.
+Leser und Verwalter lassen sich auf einzelne Häuser beschränken (Einstellungen → Benutzer → „Zugriff auf Häuser“);
+sie sehen und ändern dann nur, was zu diesen Häusern gehört.
 
 ## Aufbau
 

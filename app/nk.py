@@ -28,7 +28,8 @@ from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app import estate, fmt
+from app import access, estate, fmt
+from app.access import Scope
 
 ZERO = Decimal(0)
 KEYS = {"flaeche": "Wohnfläche", "personen": "Personen", "einheiten": "Einheiten", "verbrauch": "Verbrauch",
@@ -379,8 +380,9 @@ def advances_due(terms: list, start: date, end: date) -> Decimal:
 
 # --- Datenbank -------------------------------------------------------------------------------------------------------
 
-async def statements(conn: AsyncConnection) -> list:
-    return (await conn.execute(text("""
+async def statements(conn: AsyncConnection, *, scope: Scope) -> list:
+    params: dict = {}
+    return (await conn.execute(text(f"""
         SELECT s.*, h.name AS house_name,
                (SELECT count(*) FROM units u WHERE u.house_id = s.house_id) AS units,
                (SELECT coalesce(sum(p.amount), 0) FROM nk_positions p WHERE p.statement_id = s.id AND p.allocable) AS total,
@@ -388,7 +390,8 @@ async def statements(conn: AsyncConnection) -> list:
                (SELECT count(*) FROM nk_positions p WHERE p.statement_id = s.id AND p.amount <> 0
                 AND p.document_id IS NULL) AS missing
         FROM nk_statements s JOIN houses h ON h.id = s.house_id
-        ORDER BY s.status DESC, s.period_end DESC, h.name"""))).all()
+        WHERE {scope.where("s.house_id", params)}
+        ORDER BY s.status DESC, s.period_end DESC, h.name"""), params)).all()
 
 
 async def statement(conn: AsyncConnection, statement_id: int):
@@ -402,17 +405,22 @@ def deadline(period_end: date) -> date:
     return fmt.add_months(period_end + timedelta(days=1), 12) - timedelta(days=1)
 
 
-async def positions(conn: AsyncConnection, statement_id: int) -> list:
+async def positions(conn: AsyncConnection, statement_id: int, *, scope: Scope) -> list:
+    """Die Positionen einer Abrechnung. document_name ist leer (None), wenn der Benutzer den Beleg nicht sehen darf;
+    document_id bleibt, wie es gespeichert ist."""
+    params = {"s": statement_id}
     return (await conn.execute(text(
-        "SELECT p.*, d.name AS document_name, c.builtin FROM nk_positions p LEFT JOIN documents d ON d.id = p.document_id "
+        "SELECT p.*, d.name AS document_name, c.builtin FROM nk_positions p "
+        f"LEFT JOIN documents d ON d.id = p.document_id AND {scope.where('d.house_id', params)} "
         "LEFT JOIN cost_types c ON c.id = p.cost_type_id WHERE p.statement_id = :s ORDER BY p.sort, p.id"),
-        {"s": statement_id})).all()
+        params)).all()
 
 
-async def create(conn: AsyncConnection, *, house_id: int, start: date | None, end: date | None,
+async def create(conn: AsyncConnection, *, scope: Scope, house_id: int, start: date | None, end: date | None,
                  user_id: int | None, manual: bool = False) -> int:
     """Neuen Entwurf anlegen. Die Positionen kommen aus der letzten Abrechnung des Hauses (ohne Beträge), sonst aus
     dem Katalog der Kostenarten."""
+    scope.check(house_id)
     if start is None or end is None or end < start:
         raise estate.Invalid("Bitte einen gültigen Zeitraum angeben.")
     if (end - start).days > 366:
@@ -513,10 +521,12 @@ async def set_house_key(conn: AsyncConnection, house_id: int, cost_type_id: int,
         {"h": house_id, "c": cost_type_id, "k": key})
 
 
-async def save_positions(conn: AsyncConnection, statement_id: int, items: list[dict]) -> None:
+async def save_positions(conn: AsyncConnection, statement_id: int, items: list[dict], *, scope: Scope) -> None:
     """Die Positionen des Entwurfs durch die übergebene Liste ersetzen (vorhandene bleiben mit ihrer Nummer, damit
-    die Werte je Wohnung erhalten bleiben)."""
-    known = {row.id for row in await positions(conn, statement_id)}
+    die Werte je Wohnung erhalten bleiben). Ein Beleg muss für den Benutzer sichtbar sein; einen, den er nicht sieht,
+    behält die Position."""
+    await access.require(conn, scope, "statement", statement_id)
+    known = {row.id: row.document_id for row in await positions(conn, statement_id, scope=access.ALL)}
     kept: set[int] = set()
     for index, item in enumerate(items):
         name = str(item.get("name") or "").strip()[:120]
@@ -529,10 +539,11 @@ async def save_positions(conn: AsyncConnection, statement_id: int, items: list[d
             amount = ZERO
         if abs(amount) >= Decimal("10000000000"):
             amount = ZERO
+        position_id = item.get("id") if item.get("id") in known else None
+        document = item.get("document_id") if isinstance(item.get("document_id"), int) else None
         values = {"s": statement_id, "name": name, "key": key, "amount": amount,
                   "allocable": bool(item.get("allocable")), "sort": (index + 1) * 10,
-                  "document": item.get("document_id") if isinstance(item.get("document_id"), int) else None}
-        position_id = item.get("id") if item.get("id") in known else None
+                  "document": await access.kept_document(conn, scope, document, known.get(position_id))}
         if position_id is None:
             cost_type = item.get("cost_type_id") if isinstance(item.get("cost_type_id"), int) else None
             position_id = (await conn.execute(text(
@@ -547,7 +558,7 @@ async def save_positions(conn: AsyncConnection, statement_id: int, items: list[d
                 "document_id = (SELECT id FROM documents WHERE id = :document), sort = :sort "
                 "WHERE id = :id AND statement_id = :s"), {**values, "id": position_id})
         kept.add(position_id)
-    gone = list(known - kept)
+    gone = list(known.keys() - kept)
     if gone:
         await conn.execute(text("DELETE FROM nk_positions WHERE id = ANY(:ids)"), {"ids": gone})
     # Werte je Wohnung gibt es nur bei Verbrauch und Direkt
@@ -818,7 +829,7 @@ async def compute(conn: AsyncConnection, row) -> Result:
                         frozenset(only[p.id]) if p.id in only else None, lease_values.get(p.id, {}),
                         vacancy_values.get(p.id, {}), meter_note(p, values.get(p.id, {}), deducts),
                         deduct_notes(p, deducts, values.get(p.id, {})))
-             for p in await positions(conn, row.id)]
+             for p in await positions(conn, row.id, scope=access.ALL)]
     result = distribute(units, leases, items, row.period_start, row.period_end, mode=row.time_mode,
                         vacancy_persons=row.vacancy_persons, vacancy_by_unit=await vacancy(conn, row.id))
     lease_terms = await estate.terms(conn, [lease.id for lease in leases])

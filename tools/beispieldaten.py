@@ -16,7 +16,7 @@ from pathlib import Path
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
-from app import claims, estate, fmt, ledger, meters, nk, rents, stammdaten, works
+from app import access, claims, estate, fmt, ledger, meters, nk, rents, stammdaten, works
 from app.config import get_settings
 
 # Haus -> (Straße, PLZ, Ort, Baujahr, gekauft, Kaufpreis, Wohnungen)
@@ -140,34 +140,34 @@ async def fill(conn: AsyncConnection, today: date) -> None:
                     if on > today:
                         continue
                     wobble = D(1) + D(rnd.randint(-6, 6)) / 100
-                    await ledger.save(conn, None, booked_on=on, house_id=house_id, unit_id=None,
+                    await ledger.save(conn, None, scope=access.ALL, booked_on=on, house_id=house_id, unit_id=None,
                                       category="betriebskosten", amount=(part * wobble).quantize(D("0.01")),
                                       label=f"{name} {m:02d}/{year}" if len(months) > 4 else f"{name} {year}",
                                       party=party, cost_type_id=cost_types.get(name))
             for m in range(1, 13):
                 if date(year, m, 28) <= today:
-                    await ledger.save(conn, None, booked_on=date(year, m, 28), house_id=house_id, unit_id=None,
+                    await ledger.save(conn, None, scope=access.ALL, booked_on=date(year, m, 28), house_id=house_id, unit_id=None,
                                       category="verwaltung", amount=D("14.90"), label="Kontoführung", party="Musterbank Leipzig")
             if date(year, 6, 20) <= today:
-                await ledger.save(conn, None, booked_on=date(year, 6, 20), house_id=house_id, unit_id=None,
+                await ledger.save(conn, None, scope=access.ALL, booked_on=date(year, 6, 20), house_id=house_id, unit_id=None,
                                   category="verwaltung", amount=D(380 + 40 * index), label=f"Steuerberatung Anlage V {year - 1}",
                                   party="Steuerkanzlei Berger")
             if date(year, 10, 5) <= today:
-                await ledger.save(conn, None, booked_on=date(year, 10, 5), house_id=house_id, unit_id=None,
+                await ledger.save(conn, None, scope=access.ALL, booked_on=date(year, 10, 5), house_id=house_id, unit_id=None,
                                   category="instandhaltung", amount=D(290 + 25 * (year - first_year)),
                                   label=f"Wartung Heizung {year}", party="Heizungsbau Mertens")
     for house, unit, years, month, category, amount, label, party in SINGLE:
         on = _ago(today, years, month, 17)
         if on > today:
             on = today - timedelta(days=20)
-        await ledger.save(conn, None, booked_on=on, house_id=house_ids[house],
+        await ledger.save(conn, None, scope=access.ALL, booked_on=on, house_id=house_ids[house],
                           unit_id=unit_ids[house, unit] if unit else None, category=category, amount=D(amount),
                           label=label, party=party)
-    await ledger.save(conn, None, booked_on=_ago(today, 1, 3, 9), house_id=house_ids[0], unit_id=None,
+    await ledger.save(conn, None, scope=access.ALL, booked_on=_ago(today, 1, 3, 9), house_id=house_ids[0], unit_id=None,
                       category="sonstige_einnahme", amount=D(1250), label="Erstattung Versicherung Leitungswasser",
                       party="Sächsische Versicherung")
     # Abrechnung des Vorjahres als Entwurf, dazu zwei eigene Termine
-    await nk.create(conn, house_id=house_ids[0], start=date(today.year - 1, 1, 1), end=date(today.year - 1, 12, 31),
+    await nk.create(conn, scope=access.ALL, house_id=house_ids[0], start=date(today.year - 1, 1, 1), end=date(today.year - 1, 12, 31),
                     user_id=None)
     await conn.execute(text(
         "INSERT INTO reminders (title, due_on, house_id, repeat_months, note) VALUES "
@@ -199,7 +199,7 @@ async def arbeiten(conn: AsyncConnection, today: date, house_ids: list[int], uni
     rate = D("45")
     await works.save_default_rate(conn, rate)
     for house, unit, years, month, day, kind, title, note, hours in OWN_WORK:
-        await works.save(conn, None, house_id=house_ids[house], unit_id=unit_ids[house, unit] if unit else None,
+        await works.save(conn, None, scope=access.ALL, house_id=house_ids[house], unit_id=unit_ids[house, unit] if unit else None,
                          done_on=min(_ago(today, years, month, day), today - timedelta(days=2)), kind=kind,
                          title=title, note=note, party="Robert Musterhof", hours=works.parse_hours(hours), rate=rate)
     booked = (await conn.execute(text(
@@ -207,7 +207,7 @@ async def arbeiten(conn: AsyncConnection, today: date, house_ids: list[int], uni
         "WHERE label = ANY(:labels) OR label LIKE 'Wartung Heizung %' ORDER BY booked_on, id"),
         {"labels": [entry[6] for entry in SINGLE]})).all()
     for row in booked:
-        work_id = await works.save(conn, None, house_id=row.house_id, unit_id=row.unit_id, done_on=row.booked_on,
+        work_id = await works.save(conn, None, scope=access.ALL, house_id=row.house_id, unit_id=row.unit_id, done_on=row.booked_on,
                                    kind="wartung" if row.label.startswith("Wartung") else row.category,
                                    title=row.label, external=True, party=row.party, amount=row.amount)
         await conn.execute(text("UPDATE works SET booking_id = :b WHERE id = :w"), {"b": row.id, "w": work_id})
@@ -245,7 +245,7 @@ async def ausbau(conn: AsyncConnection, today: date, house_ids: list[int]) -> No
         "SELECT l.id FROM leases l JOIN units u ON u.id = l.unit_id WHERE u.house_id = :h AND l.tenant = 'Jonas Sommer'"),
         {"h": first})).scalar_one_or_none()
     if former is not None:
-        await claims.save(conn, None, house_id=None, unit_id=None, lease_id=former, debtor="", kind="schaden",
+        await claims.save(conn, None, scope=access.ALL, house_id=None, unit_id=None, lease_id=former, debtor="", kind="schaden",
                           label="Parkett im Wohnzimmer, Übergabeprotokoll", amount=D("640"),
                           due_on=today - timedelta(days=40), level=2, reference="", note="Ratenzahlung angeboten")
         await conn.execute(text(
@@ -270,7 +270,7 @@ async def zaehler(conn: AsyncConnection, today: date) -> None:
 
     async def meter(house_id: int, unit_id: int | None, kind: str, label: str, value: D, used: list[D],
                     until: date | None = None, moves: tuple = ()) -> None:
-        meter_id = await meters.save(conn, None, house_id=house_id, unit_id=unit_id, kind=kind, label=label,
+        meter_id = await meters.save(conn, None, scope=access.ALL, house_id=house_id, unit_id=unit_id, kind=kind, label=label,
                                      number=str(rnd.randint(10_000_000, 99_999_999)), installed_on=installed,
                                      calibrated_until=until)
         rows.append({"m": meter_id, "d": days[0], "v": value, "n": ""})

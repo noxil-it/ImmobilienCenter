@@ -7,7 +7,7 @@ from html.parser import HTMLParser
 import pytest
 from sqlalchemy import text
 
-from app import estate, fmt, importer, ledger, rents
+from app import access, estate, fmt, importer, ledger, rents
 from tests.conftest import add_user, make_client
 from tools import beispieldaten
 
@@ -203,9 +203,9 @@ async def test_vorschlaege_im_kontoauszug(engine):
             (TODAY, "Unbekannt GmbH", "Rechnung 1", "-99,00"),
             (fee.booked_on, "Musterbank Leipzig", "Entgelt", "-14,90"),
             (TODAY, "Paula Brandt", "Miete", "0,00")).encode())
-        known = await importer.catalog(conn)
+        known = await importer.catalog(conn, scope=access.ALL)
         importer.suggest(rows, known)
-        await importer.assess(conn, rows, known)
+        await importer.assess(conn, rows, known, scope=access.ALL)
     booked, open_rent, repeat, unknown, double, empty = rows
     carla, lukas = units["Carla Winter"], units["Lukas Reimann"]
     assert (booked.category, booked.unit_id, booked.rent_month, booked.state, booked.pick) == (
@@ -227,9 +227,9 @@ async def test_eigene_liste_findet_haus_wohnung_und_kostenart(engine):
                                           "01.03.2026;Testweg 1;WE 9;Reparatur;Tür;;10,00;;;\r\n"
                                           "01.03.2026;Testhaus;;Betriebskosten;Rätsel;;10,00;Zauberei;;\r\n")
         kind, rows = importer.read(data.encode("utf-8-sig"))
-        known = await importer.catalog(conn)
+        known = await importer.catalog(conn, scope=access.ALL)
         importer.assign(rows, known)
-        await importer.assess(conn, rows, known)
+        await importer.assess(conn, rows, known, scope=access.ALL)
         assert [(row.house_id, row.unit_id, row.state) for row in rows[:3]] == [
             (house_id, None, "bereit"), (house_id, None, "bereit"), (house_id, unit_id, "bereit")]  # „WE 01“ = „WE 1“
         assert rows[0].cost_type_id == cost_id and rows[0].cost_year == 2025
@@ -355,7 +355,7 @@ async def test_miete_aus_dem_kontoauszug(engine, tmp_path):
             notice_months=3, notes="", cold=D(500), nk=D(120), heat=D(80))
         await rents.sync(conn)
         assert await rents.mark_unpaid(conn, lease_id, before, None) == "Erika Beispiel"
-        await ledger.save(conn, None, booked_on=fmt.add_months(THIS, -2).replace(day=9), house_id=house_id, unit_id=None,
+        await ledger.save(conn, None, scope=access.ALL, booked_on=fmt.add_months(THIS, -2).replace(day=9), house_id=house_id, unit_id=None,
                           category="betriebskosten", amount=D(80), label="Abschlag", party="Stadtwerke Leipzig")
     data = sparkasse((before.replace(day=3), "BEISPIEL, ERIKA", "Miete", "700,00"),
                      (THIS, "Erika Beispiel", "Miete", "700,00"),
@@ -386,7 +386,7 @@ async def test_miete_aus_dem_kontoauszug(engine, tmp_path):
             assert (rent.amount, rent.rent_cold, rent.rent_nk, rent.auto, rent.lease_id) == (D(700), D(500), D(120), False,
                                                                                          lease_id)
             assert rent.booked_on == before.replace(day=3) and rent.party == "BEISPIEL, ERIKA"
-            assert await rents.unpaid_count(conn) == 0  # mit der Buchung gilt der Monat als gezahlt
+            assert await rents.unpaid_count(conn, scope=access.ALL) == 0  # mit der Buchung gilt der Monat als gezahlt
             costs = (await conn.execute(text(
                 "SELECT amount, label FROM bookings WHERE category = 'betriebskosten' AND booked_on >= :d ORDER BY booked_on"),
                 {"d": before})).all()

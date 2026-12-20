@@ -14,7 +14,7 @@
 <section class="card mt-6 p-6">
   <h2 class="heading text-lg">Noch kein Haus angelegt</h2>
   <p class="mt-2 text-sm text-muted">Mit dem ersten Haus und seinen Wohnungen füllt sich die Übersicht.</p>
-  {% if user.has("verwalter") %}<p class="mt-5"><a class="btn btn-primary" href="/haeuser/neu">Haus anlegen</a></p>{% endif %}
+  {% if user.has("verwalter") and not user.limited %}<p class="mt-5"><a class="btn btn-primary" href="/haeuser/neu">Haus anlegen</a></p>{% endif %}
 </section>
 {% else %}
 <section class="mt-6 grid gap-5 sm:grid-cols-2 xl:grid-cols-4" aria-label="Kennzahlen">

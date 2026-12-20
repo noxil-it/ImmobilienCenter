@@ -190,7 +190,7 @@
       <summary class="cursor-pointer text-sm font-medium">Neu zuordnen</summary>
       <form method="post" action="/dokumente/{{ selected.id }}/zuordnen" class="mt-4 grid gap-3">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="back" value="{{ back }}">
-        <div><label class="field-label" for="doc-target">Haus oder Wohnung</label>{{ target_select(houses, units_by_house, ("u:" ~ selected.unit_id) if selected.unit_id else (("h:" ~ selected.house_id) if selected.house_id else ""), id="doc-target", blank="Keine Zuordnung") }}</div>
+        <div><label class="field-label" for="doc-target">Haus oder Wohnung</label>{{ target_select(houses, units_by_house, ("u:" ~ selected.unit_id) if selected.unit_id else (("h:" ~ selected.house_id) if selected.house_id else ""), id="doc-target", blank="" if user.limited else "Keine Zuordnung") }}</div>
         {% if leases %}<div><label class="field-label" for="doc-lease">Mietverhältnis</label><select class="input" id="doc-lease" name="lease_id"><option value="">–</option>{% for l in leases %}<option value="{{ l.id }}" {{ "selected" if selected.lease_id == l.id }}>{{ l.label }} · {{ l.tenant }} ({{ "bis" if l.start_unknown else l.start_on.year ~ "–" }}{{ l.end_on.year if l.end_on else "" }})</option>{% endfor %}</select></div>{% endif %}
         <div class="grid grid-cols-2 gap-3">
           <div><label class="field-label" for="doc-category">Art</label><select class="input" id="doc-category" name="category">{% for key, label in doc_category.items() %}<option value="{{ key }}" {{ "selected" if selected.category == key }}>{{ label }}</option>{% endfor %}</select></div>
@@ -215,7 +215,7 @@
   <h2 class="heading text-lg">Dokumente hochladen</h2>
   <div class="mt-4 flex flex-wrap items-end gap-4">
     <div class="min-w-64 flex-1"><label class="field-label" for="files">Dateien (je bis {{ upload_max_mb }} MB)</label><input class="file-input" id="files" name="files" type="file" multiple required></div>
-    <div class="min-w-56"><label class="field-label" for="up-target">Haus oder Wohnung</label>{{ target_select(houses, units_by_house, "", id="up-target", blank="Automatisch erkennen") }}</div>
+    <div class="min-w-56"><label class="field-label" for="up-target">Haus oder Wohnung</label>{{ target_select(houses, units_by_house, "", id="up-target", blank="Haus oder Wohnung wählen" if user.limited else "Automatisch erkennen") }}</div>
     <div class="min-w-48"><label class="field-label" for="up-category">Art</label><select class="input" id="up-category" name="category"><option value="">Automatisch erkennen</option>{% for key, label in doc_category.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></div>
     <button type="submit" class="btn btn-primary">Hochladen</button>
   </div>

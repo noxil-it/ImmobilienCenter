@@ -25,16 +25,15 @@
 </form>
 {% else %}
 <section class="card mt-5">
+  {# eine Spaltenteilung für Kopf und Zeilen, damit alles untereinander steht #}
+  {% set columns = "grid grid-cols-[minmax(7rem,1fr)_minmax(9rem,1.3fr)_10rem_3.5rem_minmax(9rem,1.2fr)_8rem_8.5rem] items-center gap-3 px-6" %}
   <div class="table-wrap">
-    <table class="data-table">
-      <thead><tr><th>Benutzer</th><th class="min-w-48">Name</th><th class="min-w-44">Rolle</th><th>Aktiv</th><th class="min-w-48">Neues Kennwort</th><th>Zuletzt angemeldet</th><th></th></tr></thead>
-      <tbody>
+    <div class="min-w-[58rem]">
+      <div class="{{ columns }} border-b border-line py-2.5 text-xs font-medium text-muted"><span>Benutzer</span><span>Name</span><span>Rolle</span><span>Aktiv</span><span>Neues Kennwort</span><span>Zuletzt angemeldet</span><span></span></div>
         {% for u in users %}
-        <tr>
-          <td colspan="7" class="!p-0">
-            <form method="post" action="/einstellungen/benutzer/{{ u.id }}" class="grid grid-cols-[minmax(8rem,1fr)_minmax(12rem,1.4fr)_11rem_4rem_minmax(12rem,1.2fr)_9rem_auto] items-center gap-3 px-6 py-2">
+            <form method="post" action="/einstellungen/benutzer/{{ u.id }}" class="{{ columns }} border-line py-2 not-last:border-b">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <span class="font-medium">{{ u.username }}</span>
+              <span class="min-w-0"><span class="block truncate font-medium">{{ u.username }}</span>{% if u.role == "admin" or u.all_houses %}<span class="block text-xs text-muted">alle Häuser</span>{% else %}<a class="link block text-xs" href="#haeuser-{{ u.id }}">{{ u.houses | length }} {{ "Haus" if u.houses | length == 1 else "Häuser" }}</a>{% endif %}</span>
               <input class="input-cell" name="display_name" value="{{ u.display_name }}" maxlength="120" aria-label="Name">
               <select class="input-cell" name="role" aria-label="Rolle">{% for r in roles %}<option value="{{ r }}" {{ "selected" if u.role == r }}>{{ role_labels[r] }}</option>{% endfor %}</select>
               <span><input type="checkbox" class="switch" name="active" value="1" aria-label="aktiv" {{ "checked" if u.active }}></span>
@@ -42,13 +41,31 @@
               <span class="text-sm text-muted">{{ u.last_login_at | ago if u.last_login_at else "noch nie" }}</span>
               <span class="flex justify-end gap-2"><button type="submit" class="btn btn-quiet btn-small">Speichern</button>{% if u.id != user.id %}<button type="submit" formaction="/einstellungen/benutzer/{{ u.id }}/loeschen" class="btn btn-remove btn-small" data-frage="Den Benutzer „{{ u.username }}“ löschen?" aria-label="Löschen">{{ icon("trash", "h-4 w-4") }}</button>{% endif %}</span>
             </form>
-          </td>
-        </tr>
         {% endfor %}
-      </tbody>
-    </table>
+    </div>
   </div>
 </section>
+{% set limitable = users | rejectattr("role", "equalto", "admin") | list %}
+{% if limitable and houses %}
+<section class="card mt-5" id="haeuser">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Zugriff auf Häuser</h2></div>
+  {% for u in limitable %}
+  <form method="post" action="/einstellungen/benutzer/{{ u.id }}/haeuser" id="haeuser-{{ u.id }}" class="border-t border-line px-6 py-4" x-data="{ all: {{ 'true' if u.all_houses else 'false' }} }">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
+      <span class="min-w-0 flex-1"><span class="block truncate font-medium">{{ u.display_name }}</span><span class="block truncate text-xs text-muted">{{ u.username }} · {{ role_labels[u.role] }}</span></span>
+      <label class="flex min-h-11 items-center gap-2.5 text-sm"><input type="checkbox" class="switch" name="all_houses" value="1" x-model="all" {{ "checked" if u.all_houses }}> alle Häuser</label>
+      <button type="submit" class="btn btn-quiet btn-small">Speichern</button>
+    </div>
+    <div class="mt-2 flex flex-wrap gap-x-5 gap-y-2" x-show="!all" {{ "x-cloak" if u.all_houses }}>
+      {% for h in houses %}
+      <label class="flex min-h-11 items-center gap-2.5 text-sm"><input type="checkbox" name="house" value="{{ h.id }}" {{ "checked" if h.id in u.houses }}> {{ h.name }}</label>
+      {% endfor %}
+    </div>
+  </form>
+  {% endfor %}
+</section>
+{% endif %}
 <form method="post" action="/einstellungen/benutzer" class="card mt-5 p-6">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <h2 class="heading text-lg">Benutzer anlegen</h2>

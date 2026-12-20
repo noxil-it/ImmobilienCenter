@@ -1,5 +1,23 @@
 # ImmobilienCenter – Änderungen
 
+## 0.9.0 (20.12.2026)
+
+- Berechtigung je Haus: Leser und Verwalter lassen sich in den Einstellungen (Benutzer, „Zugriff auf Häuser“) auf
+  einzelne Häuser beschränken. Sie sehen und ändern dann nur, was zu diesen Häusern gehört, auch in Summen, Suche,
+  Statistik, Hinweisen, Exporten, Auswahllisten und beim Öffnen von Dateien; eine fremde Nummer in der Adresse gibt
+  „nicht gefunden“. Administratoren sehen immer alles. Ohne angekreuztes Haus sieht ein beschränkter Benutzer nichts
+- Für beschränkte Benutzer unsichtbar: Dokumente ohne Zuordnung, Termine ohne Haus, Hinweise zum Betrieb
+  (Speicherorte, Index). Nur Unbeschränkte legen Häuser an und ändern den Katalog der Kostenarten. Der Bankimport
+  schlägt nur eigene Häuser, Verträge und Empfänger vor
+- Schließt ein beschränkter Benutzer eine Abrechnung ab, nennt die Belegübersicht nur Belege, die er sehen darf
+- Drucken: Knopf „Drucken“ oben auf jeder Seite. Jede Seite kommt als Bericht im Querformat aufs Papier, mit
+  Berichtskopf (Stand, Benutzer, gewählte Filter) und Seitenzahl, ohne Navigation, Knöpfe und Eingabeformulare;
+  Tabellen stehen mit allen Spalten, der Kopf wiederholt sich auf jedem Blatt. Listen, die am Bildschirm blättern
+  (Buchungen, Instandhaltung, Tätigkeiten, Dokumente, Protokoll), werden vollständig gedruckt (bis 5.000 Zeilen)
+- Instandhaltung und Tätigkeiten: Beschriftungen „Arbeit“ und „Ausgeführt von“ statt „Was“ und „Wer“
+- Für Entwickler: Listen- und Summenfunktionen verlangen `scope` (docs/ENTWICKLUNG.md, „Berechtigung je Haus“);
+  Skripte geben `access.ALL` an
+
 ## 0.8.0 (20.12.2026)
 
 - Instandhaltungsübersicht (`/instandhaltung`, neuer Eintrag in der Seitenleiste): wann was am Gebäude gemacht wurde,

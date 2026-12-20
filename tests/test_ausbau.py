@@ -9,7 +9,7 @@ from urllib.parse import unquote
 import pytest
 from sqlalchemy import text
 
-from app import claims, hints, ledger, stammdaten
+from app import access, claims, hints, ledger, stammdaten
 from indexer import service
 from shared import match
 from tests.conftest import add_user, make_client
@@ -65,7 +65,7 @@ async def test_stammdaten_haus_eigentuemer_und_absender_je_zeitraum(engine, tmp_
         assert "Hans Alt" in page and "Erbengemeinschaft Alt" in page and "Eintrag ändern" in page
         # „Gesamt“ beginnt mit „Auswertung ab“, nicht mit dem Kauf von 1982
     async with engine.connect() as conn:
-        assert await ledger.earliest(conn, 1) == date(2015, 1, 1)
+        assert await ledger.earliest(conn, 1, scope=access.ALL) == date(2015, 1, 1)
         early = await stammdaten.sender(conn, 1, date(2019, 6, 1))
         late = await stammdaten.sender(conn, 1, date(2023, 6, 1))
         assert (early["name"], early["city"], early["iban"]) == ("Hans Alt", "Altstadt", "DE00 1111")
@@ -139,7 +139,7 @@ async def test_mietverhaeltnis_personen_haushalt_bestandteile_und_status(engine,
         assert [(row.amount, row.rent_cold) for row in rows] == [(D("650.00"), D("500.00")), (D("715.00"), D("565.00"))]
         assert (await conn.execute(text("SELECT persons FROM leases WHERE id = 1"))).scalar_one() == 4
         assert (await conn.execute(text("SELECT count(*) FROM tenants"))).scalar_one() == 2
-        found = [hint.title for hint in await hints.items(conn, today)]
+        found = [hint.title for hint in await hints.items(conn, today, scope=access.ALL)]
         assert any(title.startswith("Kündigungsausschluss endet") for title in found)
 
 
@@ -246,9 +246,9 @@ async def test_offene_posten_forderung_zahlung_ausbuchen_und_mahnstufe(engine, t
         booked = (await conn.execute(text(
             "SELECT amount, party FROM bookings WHERE category = 'sonstige_einnahme'"))).all()
         assert [tuple(row) for row in booked] == [(D("180.20"), "Erika Beispiel")]
-        summary = await claims.summary(conn, today)
+        summary = await claims.summary(conn, today, scope=access.ALL)
         assert (summary.n, summary.rest) == (1, D("200.00"))
-        assert any("Forderung offen" in hint.title for hint in await hints.items(conn, today))
+        assert any("Forderung offen" in hint.title for hint in await hints.items(conn, today, scope=access.ALL))
 
 
 async def statement(client, year: int, **more) -> None:
@@ -416,6 +416,6 @@ async def test_dokument_am_mietverhaeltnis_und_frist_dazu(engine, tmp_path):
         assert tuple(row) == (1, 1)
         row = (await conn.execute(text("SELECT house_id, unit_id, document_id FROM reminders"))).one()
         assert tuple(row) == (1, 1, 1)
-        found = {hint.title: hint for hint in await hints.items(conn, today)}
+        found = {hint.title: hint for hint in await hints.items(conn, today, scope=access.ALL)}
         assert "Energieausweis · Testweg 1" in found and found["Energieausweis · Testweg 1"].level == "danger"
         assert "Kaution noch nicht abgerechnet · Erika Beispiel" in found

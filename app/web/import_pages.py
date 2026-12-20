@@ -23,10 +23,10 @@ async def wide_form(request: Request, _session: Manager) -> None:
     await request.form(max_fields=FORM_FIELDS)
 
 
-async def _choices(conn, today: date) -> dict:
+async def _choices(conn, scope, today: date) -> dict:
     """Was die Auswahlfelder der Vorschau brauchen."""
-    units = await estate.units(conn, today)
-    houses = await estate.houses(conn, today)
+    units = await estate.units(conn, today, scope=scope)
+    houses = await estate.houses(conn, today, scope=scope)
     cost_types = (await conn.execute(text(
         "SELECT id, name FROM cost_types WHERE active AND allocable ORDER BY sort, name"))).all()
     return {"houses": houses, "units_by_house": {house.id: [unit for unit in units if unit.house_id == house.id]
@@ -43,7 +43,7 @@ async def _preview(request: Request, session, conn, rows: list, kind: str, name:
                    status_code: int = 200):
     counts = {key: sum(1 for row in rows if row.state == key) for key in importer.STATES}
     return await render(request, "import.html", {
-        **await _choices(conn, date.today()), "rows": rows, "kind": kind, "name": name, "error": error,
+        **await _choices(conn, session.user.scope, date.today()), "rows": rows, "kind": kind, "name": name, "error": error,
         "kinds": importer.KINDS, "states": importer.STATES, "counts": counts,
         "picked": sum(1 for row in rows if row.pick)}, session=session, active="bookings", status_code=status_code)
 
@@ -56,12 +56,14 @@ async def import_start(request: Request, session: Manager):
 @router.get("/buchungen/import/muster.csv")
 async def import_sample(request: Request, session: Manager):
     """Kopfzeile und zwei Zeilen zum Ausfüllen; mit einem Haus und einer Wohnung aus dem Bestand, wenn es sie gibt."""
+    scope, params = session.user.scope, {}
     async with request.app.state.engine.connect() as conn:
         unit = (await conn.execute(text(
             "SELECT h.name AS house, u.label FROM units u JOIN houses h ON h.id = u.house_id "
-            "ORDER BY h.name, u.sort, u.label LIMIT 1"))).one_or_none()
+            f"WHERE {scope.where('u.house_id', params)} ORDER BY h.name, u.sort, u.label LIMIT 1"), params)).one_or_none()
         house = unit.house if unit else (await conn.execute(text(
-            "SELECT name FROM houses ORDER BY name LIMIT 1"))).scalar_one_or_none()
+            f"SELECT h.name FROM houses h WHERE {scope.where('h.id', params)} ORDER BY h.name LIMIT 1"),
+            params)).scalar_one_or_none()
         cost_type = (await conn.execute(text(
             "SELECT name FROM cost_types WHERE active AND allocable ORDER BY sort, name LIMIT 1"))).scalar_one_or_none()
     year = date.today().year
@@ -85,12 +87,12 @@ async def import_preview(request: Request, session: Manager):
     except importer.Unreadable as exc:
         return await _start(request, session, str(exc), 422)
     async with request.app.state.engine.connect() as conn:
-        known = await importer.catalog(conn)
+        known = await importer.catalog(conn, scope=session.user.scope)
         if kind == "liste":
             importer.assign(rows, known)
         else:
             importer.suggest(rows, known)
-        await importer.assess(conn, rows, known)
+        await importer.assess(conn, rows, known, scope=session.user.scope)
         return await _preview(request, session, conn, rows, kind, importer.clean(upload.filename, 100))
 
 
@@ -106,10 +108,10 @@ async def import_apply(request: Request, session: Manager):
     picked = [row for row in rows if row.pick]
     failed = 0
     async with request.app.state.engine.connect() as conn:
-        known = await importer.catalog(conn)
+        known = await importer.catalog(conn, scope=session.user.scope)
         for row in picked:
             try:
-                await importer.book(conn, row, known, session.user.id)
+                await importer.book(conn, row, known, session.user.id, scope=session.user.scope)
             except (Invalid, ValueError) as exc:
                 row.error = str(exc) if isinstance(exc, Invalid) else "Betrag oder Datum nicht lesbar"
                 failed += 1
@@ -117,7 +119,7 @@ async def import_apply(request: Request, session: Manager):
             await conn.commit()
         else:
             await conn.rollback()
-            await importer.assess(conn, rows, known, pick=False)
+            await importer.assess(conn, rows, known, scope=session.user.scope, pick=False)
             if not picked:
                 message = "Keine Zeile ist angehakt."
             else:

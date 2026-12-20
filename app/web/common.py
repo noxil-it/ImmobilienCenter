@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BeforeValidator
 
-from app import docs, estate, fmt, hints, ledger, nk, shares, works
+from app import access, docs, estate, fmt, hints, ledger, nk, shares, works
 from app.auth.deps import require
 from app.auth.service import ROLE_LABELS, ROLES, Session
 from shared import match
@@ -116,12 +116,27 @@ NAV = (
 )
 
 
-def need(role: str):
-    """Abhängigkeit einer Seite: die Sitzung eines Kontos mit mindestens dieser Rolle."""
+# Druck (?druck=1): Listen, die sonst blättern, kommen vollständig aufs Papier, bis zu dieser Zeilenzahl
+PRINT_ROWS = 5000
 
-    async def dependency(request: Request, _user=Depends(require(role))) -> Session:
+
+def page_window(page: int, size: int, printing) -> tuple[int, int, int]:
+    """Seite, Zeilen je Seite und Anfang für eine blätternde Liste; beim Druck alles auf einer Seite."""
+    if printing:
+        return 1, PRINT_ROWS, 0
+    page = max(1, page)
+    return page, size, (page - 1) * size
+
+
+def need(role: str):
+    """Abhängigkeit einer Seite: die Sitzung eines Kontos mit mindestens dieser Rolle. Nummern aus Pfad und Adresse
+    (Haus, Wohnung, Buchung …) müssen zu den Häusern des Benutzers gehören, sonst 404 (app/access.py)."""
+
+    async def dependency(request: Request, user=Depends(require(role))) -> Session:
+        await access.check_request(request, user.scope)
         return request.state.session
 
+    dependency.house_check = role  # tests/test_haeuser_rechte.py: jede Route hängt hieran oder steht auf der Liste
     return dependency
 
 
@@ -148,7 +163,7 @@ async def render(request: Request, name: str, context: dict | None = None, *, se
                 nav_groups.append((label, shown))
         try:
             async with request.app.state.engine.connect() as conn:
-                counts = await hints.nav(conn, date.today())
+                counts = await hints.nav(conn, date.today(), scope=session.user.scope)
         except Exception:  # noqa: BLE001 - die Seite (auch die Fehlerseite) steht auch ohne die Zahlen
             counts = None
     values = {

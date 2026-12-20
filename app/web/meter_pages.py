@@ -6,7 +6,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from app import docs, estate, fmt, importer, meters
+from app import access, docs, estate, fmt, importer, meters
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
 from app.web.common import Manager, OptInt, Reader, csv_response, env, redirect, render
@@ -25,8 +25,9 @@ env.filters.update({"stand": meters.stand, "stand_input": meters.plain})
 env.globals.update({"meter_kinds": meters.KINDS, "meter_title": meters.title, "meter_name": meters.name})
 
 
-async def _house(conn, house_id: int | None):
-    house = await estate.house(conn, house_id) if house_id is not None else None
+async def _house(conn, scope: access.Scope, house_id: int | None):
+    """Das Haus aus Adresse oder Formular; 404 auch, wenn der Benutzer es nicht hat."""
+    house = await estate.house(conn, house_id) if house_id is not None and scope.allows(house_id) else None
     if house is None:
         raise HTTPException(404, "Dieses Haus gibt es nicht.")
     return house
@@ -53,7 +54,7 @@ async def _table(conn, house_id: int, count: int, today: date) -> tuple[list[int
 async def meter_overview(request: Request, session: Reader, haus: OptInt = None, jahre: OptInt = None):
     today = date.today()
     async with request.app.state.engine.connect() as conn:
-        houses = await meters.summary(conn)
+        houses = await meters.summary(conn, scope=session.user.scope)
         if haus is None and len(houses) == 1:
             haus = houses[0].id
         house = next((row for row in houses if row.id == haus), None)
@@ -69,7 +70,7 @@ async def meter_overview(request: Request, session: Reader, haus: OptInt = None,
 @router.get("/zaehler/export")
 async def meter_export(request: Request, session: Reader, haus: int, jahre: OptInt = None):
     async with request.app.state.engine.connect() as conn:
-        house = await _house(conn, haus)
+        house = await _house(conn, session.user.scope, haus)
         years, lines = await _table(conn, haus, jahre or YEARS, date.today())
     header = ["Wohnung", "Zähler", "Zählernummer", "Einheit"]
     for year in years:
@@ -98,7 +99,7 @@ async def sheet_page(request: Request, session: Manager, haus: OptInt = None, st
     except ValueError:
         read_on = date.today()
     async with request.app.state.engine.connect() as conn:
-        house = await _house(conn, haus)
+        house = await _house(conn, session.user.scope, haus)
         entries = await meters.sheet(conn, house.id, read_on)
     return await render(request, "meter_sheet.html", {"house": house, "read_on": read_on, "entries": entries,
                                                       "values": {}, "errors": {}},
@@ -111,7 +112,7 @@ async def sheet_save(request: Request, session: Manager):
     raw_house = str(form.get("house") or "")
     read_on, error, errors, values, saved = None, "", {}, {}, 0
     async with request.app.state.engine.begin() as conn:
-        house = await _house(conn, int(raw_house) if raw_house.isdigit() else None)
+        house = await _house(conn, session.user.scope, int(raw_house) if raw_house.isdigit() else None)
         try:
             read_on = fmt.parse_date(form.get("read_on"))
         except ValueError as exc:
@@ -122,6 +123,7 @@ async def sheet_save(request: Request, session: Manager):
                     values[int(key[2:])] = fmt.parse_decimal(raw)
                 except ValueError as exc:
                     errors[int(key[2:])] = str(exc)
+        await access.require_all(conn, session.user.scope, "meter", values)
         if not (error or errors):
             try:  # geprüft wird alles vor dem ersten Schreiben: nach einer Ablehnung ist nichts gespeichert
                 saved = await meters.save_readings(conn, house.id, read_on, values, session.user.id)
@@ -157,7 +159,7 @@ def _count(number: int, one: str, many: str) -> str:
 
 
 async def _import_start(request: Request, session, conn, house_id: int | None, error: str = "", status_code: int = 200):
-    houses = await meters.summary(conn)
+    houses = await meters.summary(conn, scope=session.user.scope)
     if house_id is None and len(houses) == 1:
         house_id = houses[0].id
     return await render(request, "meter_import.html", {
@@ -170,7 +172,7 @@ async def _import_start(request: Request, session, conn, house_id: int | None, e
 async def import_start(request: Request, session: Manager, haus: OptInt = None):
     async with request.app.state.engine.connect() as conn:
         if haus is not None:
-            await _house(conn, haus)
+            await _house(conn, session.user.scope, haus)
         return await _import_start(request, session, conn, haus)
 
 
@@ -178,7 +180,7 @@ async def import_start(request: Request, session: Manager, haus: OptInt = None):
 async def import_sample(request: Request, session: Manager, haus: int):
     """Die Zähler des Hauses als Zeilen, die vorhandenen Stichtage als Spalten, mit den erfassten Ständen."""
     async with request.app.state.engine.connect() as conn:
-        house = await _house(conn, haus)
+        house = await _house(conn, session.user.scope, haus)
         header, rows = await meters.import_sample(conn, haus)
     return csv_response(f"Zählerstände {house.name} Muster.csv", header, rows)
 
@@ -193,7 +195,7 @@ async def import_preview(request: Request, session: Manager):
     async with request.app.state.engine.connect() as conn:
         if not raw_house.isdigit():
             return await _import_start(request, session, conn, None, "Bitte ein Haus wählen.", 422)
-        house = await _house(conn, int(raw_house))
+        house = await _house(conn, session.user.scope, int(raw_house))
         try:
             if getattr(upload, "filename", ""):
                 grid = meters.import_read(await upload.read(importer.MAX_BYTES + 1))
@@ -206,6 +208,7 @@ async def import_preview(request: Request, session: Manager):
             return await _import_start(request, session, conn, house.id, str(exc), 422)
         chosen = {int(found[1]): int(raw) for key, raw in form.items()
                   if (found := _IMPORT_CHOICE.fullmatch(key)) and isinstance(raw, str) and re.fullmatch(r"\d{1,18}", raw)}
+        await access.require_all(conn, session.user.scope, "meter", chosen.values())
         await meters.import_check(conn, house.id, grid, chosen)
         counts = grid.counts()
         table = grid.dump()
@@ -237,8 +240,9 @@ async def import_apply(request: Request, session: Manager):
     except ValueError:
         values = {}
     async with request.app.state.engine.begin() as conn:
-        house = await _house(conn, int(raw_house) if raw_house.isdigit() else None)
+        house = await _house(conn, session.user.scope, int(raw_house) if raw_house.isdigit() else None)
         back = f"/zaehler/import?haus={house.id}"
+        await access.require_all(conn, session.user.scope, "meter", [meter_id for meter_id, _ in (*values, *finals)])
         if not values or any(value is None for value in (*values.values(), *finals.values())):
             return redirect(back, error="Die Vorschau enthält keine neuen Stände. Bitte die Datei noch einmal wählen.")
         try:
@@ -258,9 +262,9 @@ async def import_apply(request: Request, session: Manager):
 
 # --- Zähler anlegen und ändern --------------------------------------------------------------------------------------
 
-async def _form_context(conn, today: date) -> dict:
-    units = await estate.units(conn, today)
-    houses = await estate.houses(conn, today)
+async def _form_context(conn, scope: access.Scope, today: date) -> dict:
+    units = await estate.units(conn, today, scope=scope)
+    houses = await estate.houses(conn, today, scope=scope)
     return {"houses": houses, "units_by_house": {house.id: [unit for unit in units if unit.house_id == house.id]
                                                  for house in houses},
             "kind_units": {key: entry[1] for key, entry in meters.KINDS.items()}}
@@ -279,7 +283,7 @@ async def meter_new(request: Request, session: Manager, haus: OptInt = None, woh
     values = {"target": f"u:{wohnung}" if wohnung else (f"h:{haus}" if haus else ""), "kind": "wasser_kalt",
               "unit": meters.KINDS["wasser_kalt"][1]}
     async with request.app.state.engine.connect() as conn:
-        context = await _form_context(conn, date.today())
+        context = await _form_context(conn, session.user.scope, date.today())
     return await render(request, "meter_form.html", {**context, "meter": None, "f": values,
                                                      "back": f"/zaehler?haus={haus}" if haus else "/zaehler"},
                         session=session, active="meters")
@@ -289,7 +293,7 @@ async def meter_new(request: Request, session: Manager, haus: OptInt = None, woh
 async def meter_edit(request: Request, session: Manager, meter_id: int):
     async with request.app.state.engine.connect() as conn:
         meter = await _meter(conn, meter_id)
-        context = await _form_context(conn, date.today())
+        context = await _form_context(conn, session.user.scope, date.today())
     return await render(request, "meter_form.html", {**context, "meter": meter, "f": _meter_form(meter),
                                                      "back": f"/zaehler/{meter.id}"},
                         session=session, active="meters")
@@ -303,13 +307,13 @@ async def _meter_save(request: Request, session, meter_id: int | None):
             kind, _, number = str(form.get("target") or "").partition(":")
             target = fmt.parse_int(number) if kind in ("h", "u") else None
             saved = await meters.save(
-                conn, meter_id, house_id=target if kind == "h" else None, unit_id=target if kind == "u" else None,
+                conn, meter_id, scope=session.user.scope, house_id=target if kind == "h" else None, unit_id=target if kind == "u" else None,
                 kind=str(form.get("kind") or ""), label=str(form.get("label") or ""),
                 number=str(form.get("number") or ""), unit=str(form.get("unit") or ""),
                 installed_on=fmt.parse_date(form.get("installed_on")), removed_on=fmt.parse_date(form.get("removed_on")),
                 calibrated_until=fmt.parse_date(form.get("calibrated_until")), note=str(form.get("note") or ""))
         except (Invalid, ValueError) as exc:
-            context = await _form_context(conn, date.today())
+            context = await _form_context(conn, session.user.scope, date.today())
             return await render(request, "meter_form.html", {
                 **context, "meter": meter, "f": dict(form), "error": str(exc),
                 "back": f"/zaehler/{meter.id}" if meter else "/zaehler"},
@@ -344,7 +348,8 @@ async def _history(request: Request, session, conn, meter, *, values: dict | Non
                    swap: dict | None = None, link: dict | None = None, error: str = "", status_code: int = 200):
     """Seite eines Zählers. values: Eingabe der Ablesung nach einem Fehler; swap: die des Zählerwechsels; link: die
     zum Vorgänger."""
-    rows = await meters.readings(conn, meter.id)
+    scope = session.user.scope
+    rows = await meters.readings(conn, meter.id, scope=scope)
     can = session.user.has("verwalter")
     previous = await meters.get(conn, meter.replaces_id) if meter.replaces_id else None
     successor = await meters.get(conn, meter.replaced_by) if meter.replaced_by else None
@@ -361,9 +366,9 @@ async def _history(request: Request, session, conn, meter, *, values: dict | Non
     return await render(request, "meter.html", {
         "meter": meter, "rows": rows, "f": values, "error": error, "open_final": open_final,
         "open_initial": open_initial, "open_before": open_before, "previous": previous, "successor": successor,
-        "swap_document": await meters.swap_document(conn, meter, successor),
+        "swap_document": await meters.swap_document(conn, meter, successor, scope=scope),
         "candidates": await meters.predecessors(conn, meter) if can and previous is None else [],
-        "documents": await docs.pick_list(conn, meter.house_id, limit=PICK_LIMIT) if can else [],
+        "documents": await docs.pick_list(conn, meter.house_id, limit=PICK_LIMIT, scope=scope) if can else [],
         "v": link, "linking": linking,
         "w": swap if swap is not None else {"on": date.today().isoformat(), "initial": "0"}, "swapping": swap is not None},
         session=session, active="meters", status_code=status_code)
@@ -400,6 +405,7 @@ async def meter_replace(request: Request, session: Manager, meter_id: int):
     async with request.app.state.engine.begin() as conn:
         meter = await _meter(conn, meter_id)
         try:
+            await access.require_document(conn, session.user.scope, fmt.parse_int(form.get("document_id")))
             new_id = await meters.replace(
                 conn, meter_id, on=fmt.parse_date(form.get("on")), installed_on=fmt.parse_date(form.get("installed_on")),
                 final=fmt.parse_decimal(form.get("final")), number=str(form.get("number") or ""),
@@ -419,8 +425,13 @@ async def meter_link(request: Request, session: Manager, meter_id: int):
     async with request.app.state.engine.begin() as conn:
         meter = await _meter(conn, meter_id)
         try:
-            document_id = fmt.parse_int(form.get("document_id"))
+            scope = session.user.scope
+            # ein Beleg, den der Benutzer nicht sehen darf, steht nicht in seiner Auswahl: Er bleibt am Wechsel
+            document_id = await access.kept_document(conn, scope, fmt.parse_int(form.get("document_id")),
+                                                     meter.swap_document_id if meter.replaces_id else None)
             if meter.replaces_id is None:
+                if scope.limited and fmt.parse_int(form.get("previous")) is not None:
+                    await access.require(conn, scope, "meter", fmt.parse_int(form.get("previous")))
                 await meters.link(conn, meter_id, fmt.parse_int(form.get("previous")), document_id=document_id)
             else:  # ein Stand, dessen Feld fehlt (der Tag ist bekannt), bleibt, wie er ist
                 await meters.swap_save(

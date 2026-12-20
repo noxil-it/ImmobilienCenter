@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app import claims, fmt, meters, nk, rents
+from app.access import Scope
 
 SOON_DAYS = 90
 INDEXER_STALE_MINUTES = 10
@@ -25,20 +26,25 @@ class Hint:
     due: date | None = None
 
 
-async def nav(conn: AsyncConnection, today: date):
-    """Zahlen für die Seitenleiste, in einer Abfrage."""
-    return (await conn.execute(text("""
-        SELECT (SELECT count(*) FROM houses) AS houses, (SELECT count(*) FROM units) AS units,
-               (SELECT count(*) FROM nk_statements WHERE status = 'entwurf')
+async def nav(conn: AsyncConnection, today: date, *, scope: Scope):
+    """Zahlen für die Seitenleiste, in einer Abfrage. Der Stand der Speicherorte und des Index gilt dem Betrieb: Wer
+    nur einzelne Häuser hat, bekommt dort 0, die Seitenleiste zeigt den Block dann nicht."""
+    params = {"year_start": date(today.year - 1, 1, 1), "year_end": date(today.year - 1, 12, 31),
+              "ops": not scope.limited}
+    return (await conn.execute(text(f"""
+        SELECT (SELECT count(*) FROM houses h WHERE {scope.where("h.id", params)}) AS houses,
+               (SELECT count(*) FROM units u WHERE {scope.where("u.house_id", params)}) AS units,
+               (SELECT count(*) FROM nk_statements s WHERE s.status = 'entwurf' AND {scope.where("s.house_id", params)})
                + (SELECT count(*) FROM houses h WHERE EXISTS (
                     SELECT 1 FROM leases l JOIN units u ON u.id = l.unit_id WHERE u.house_id = h.id
                     AND l.start_on <= :year_end AND (l.end_on IS NULL OR l.end_on >= :year_start))
-                  AND NOT EXISTS (SELECT 1 FROM nk_statements s WHERE s.house_id = h.id AND s.period_end >= :year_end)) AS nk_open,
-               (SELECT count(*) FROM shares) AS shares, (SELECT count(*) FROM shares WHERE status = 'ok') AS shares_ok,
-               (SELECT count(*) FROM shares WHERE status = 'fehler') AS shares_failed,
-               (SELECT count(*) FROM documents) AS documents,
-               (SELECT count(*) FROM documents WHERE state = 'pending') AS pending"""),
-        {"year_start": date(today.year - 1, 1, 1), "year_end": date(today.year - 1, 12, 31)})).one()
+                  AND NOT EXISTS (SELECT 1 FROM nk_statements s WHERE s.house_id = h.id AND s.period_end >= :year_end)
+                  AND {scope.where("h.id", params)}) AS nk_open,
+               (SELECT count(*) FROM shares WHERE :ops) AS shares,
+               (SELECT count(*) FROM shares WHERE status = 'ok' AND :ops) AS shares_ok,
+               (SELECT count(*) FROM shares WHERE status = 'fehler' AND :ops) AS shares_failed,
+               (SELECT count(*) FROM documents WHERE :ops) AS documents,
+               (SELECT count(*) FROM documents WHERE state = 'pending' AND :ops) AS pending"""), params)).one()
 
 
 def _level(days_left: int) -> str:
@@ -54,38 +60,48 @@ def _in_days(due: date, today: date) -> str:
     return "morgen" if days == 1 else f"in {fmt.number(days)} Tagen"
 
 
-async def items(conn: AsyncConnection, today: date, *, limit: int | None = None) -> list[Hint]:
+async def items(conn: AsyncConnection, today: date, *, scope: Scope, limit: int | None = None) -> list[Hint]:
+    """Die Hinweise zu den Häusern des Benutzers. Was dem Betrieb gilt (Speicherort nicht erreichbar, Indexer,
+    Dokumente ohne Zuordnung) und Termine ohne Haus sehen nur Benutzer mit allen Häusern."""
     hints: list[Hint] = []
     year = today.year - 1
     year_start, year_end = date(year, 1, 1), date(year, 12, 31)
-    for row in await conn.execute(text("""
+
+    def own(column: str, **params) -> tuple[str, dict]:
+        """(Bedingung auf die Hausnummer, Werte der Abfrage)"""
+        return scope.where(column, params), params
+
+    where, params = own("h.id", start=year_start, end=year_end)
+    for row in await conn.execute(text(f"""
             SELECT h.id, h.name FROM houses h WHERE EXISTS (
               SELECT 1 FROM leases l JOIN units u ON u.id = l.unit_id WHERE u.house_id = h.id
               AND l.start_on <= :end AND (l.end_on IS NULL OR l.end_on >= :start))
             AND NOT EXISTS (SELECT 1 FROM nk_statements s WHERE s.house_id = h.id AND s.period_end >= :end)
-            ORDER BY h.name"""), {"start": year_start, "end": year_end}):
+            AND {where} ORDER BY h.name"""), params):
         due = nk.deadline(year_end)
         hints.append(Hint(_level((due - today).days), f"Nebenkostenabrechnung {year} · {row.name}",
                           f"Frist {fmt.day(due)}, {_in_days(due, today)}", f"/nebenkosten?haus={row.id}&jahr={year}", due))
+    where, params = own("s.house_id")
     for row in await conn.execute(text(
             "SELECT s.id, s.period_start, s.period_end, h.name FROM nk_statements s JOIN houses h ON h.id = s.house_id "
-            "WHERE s.status = 'entwurf' ORDER BY s.period_end")):
+            f"WHERE s.status = 'entwurf' AND {where} ORDER BY s.period_end"), params):
         due = nk.deadline(row.period_end)
         hints.append(Hint(_level((due - today).days), f"Entwurf Nebenkosten {row.period_end.year} · {row.name}",
                           f"Frist {fmt.day(due)}, {_in_days(due, today)}", f"/nebenkosten/{row.id}", due))
+    where, params = own("u.house_id", today=today, soon=today + timedelta(days=SOON_DAYS))
     for row in await conn.execute(text(
             "SELECT l.id, l.tenant, l.end_on, u.id AS unit_id, u.label, h.name FROM leases l JOIN units u ON u.id = l.unit_id "
             "JOIN houses h ON h.id = u.house_id WHERE l.end_on BETWEEN :today AND :soon "
             "AND NOT EXISTS (SELECT 1 FROM leases n WHERE n.unit_id = l.unit_id AND n.start_on > l.end_on) "
-            "ORDER BY l.end_on"), {"today": today, "soon": today + timedelta(days=SOON_DAYS)}):
+            f"AND {where} ORDER BY l.end_on"), params):
         hints.append(Hint("warning", f"Mietende {row.tenant}", f"{row.name} · {row.label}, {_in_days(row.end_on, today)} "
                           f"({fmt.day(row.end_on)}), noch kein Nachmieter", f"/wohnungen/{row.unit_id}", row.end_on))
-    for row in await conn.execute(text(
+    for row in [] if scope.limited else await conn.execute(text(
             "SELECT s.id, s.name, s.status_text FROM shares s WHERE s.status = 'fehler' ORDER BY s.name")):
         hints.append(Hint("danger", f"Speicherort „{row.name}“ nicht erreichbar", row.status_text or "Verbindung prüfen",
                           "/speicherorte"))
     # offene Mieten: ganz offen (nicht gezahlt) und teilweise beglichen getrennt, die zweiten mit dem Rest
-    unpaid = await rents.unpaid(conn, today)
+    unpaid = await rents.unpaid(conn, today, scope=scope)
     for partial, what in ((False, "nicht gezahlt"), (True, "teilweise offen")):
         rows = [row for row in unpaid if bool(row.paid) == partial]
         if not rows:
@@ -96,64 +112,72 @@ async def items(conn: AsyncConnection, today: date, *, limit: int | None = None)
         if partial and count > 1:
             names += f", zusammen {fmt.eur2(sum(row.rest for row in rows))}"
         hints.append(Hint("warning", f"{count} {'Miete' if count == 1 else 'Mieten'} {what}", names, "/buchungen/offen"))
-    for row in await conn.execute(text("""
+    where, params = own("u.house_id", today=today)
+    for row in await conn.execute(text(f"""
             SELECT u.id, u.label, h.name, (SELECT max(p.end_on) FROM leases p WHERE p.unit_id = u.id AND p.end_on < :today) AS last_end
             FROM units u JOIN houses h ON h.id = u.house_id
             WHERE NOT EXISTS (SELECT 1 FROM leases l WHERE l.unit_id = u.id AND l.start_on <= :today
                               AND (l.end_on IS NULL OR l.end_on >= :today))
-            ORDER BY h.name, u.sort, u.label"""), {"today": today}):
+              AND {where}
+            ORDER BY h.name, u.sort, u.label"""), params):
         since = f"seit {fmt.day(row.last_end + timedelta(days=1))}" if row.last_end else "noch kein Mietvertrag"
         hints.append(Hint("info", f"Leerstand {row.name} · {row.label}", since, f"/wohnungen/{row.id}"))
+    where, params = own("r.house_id", soon=today + timedelta(days=45))
     for row in await conn.execute(text(
             "SELECT r.id, r.title, r.due_on, h.name, u.label FROM reminders r LEFT JOIN houses h ON h.id = r.house_id "
-            "LEFT JOIN units u ON u.id = r.unit_id WHERE r.done_at IS NULL AND r.due_on <= :soon ORDER BY r.due_on"),
-            {"soon": today + timedelta(days=45)}):
+            "LEFT JOIN units u ON u.id = r.unit_id WHERE r.done_at IS NULL AND r.due_on <= :soon "
+            f"AND {where} ORDER BY r.due_on"), params):
         where = f"{row.name}{' · ' + row.label if row.label else ''}, " if row.name else ""
         hints.append(Hint(_level((row.due_on - today).days), row.title, f"{where}{_in_days(row.due_on, today)} "
                           f"({fmt.day(row.due_on)})", "/fristen", row.due_on))
     # aus den Stammdaten abgeleitet: Energieausweis, Kündigungsausschluss, Kaution nach dem Auszug
+    where, params = own("h.id", soon=today + timedelta(days=180))
     for row in await conn.execute(text(
-            "SELECT id, name, energy_valid FROM houses WHERE energy_valid <= :soon ORDER BY energy_valid"),
-            {"soon": today + timedelta(days=180)}):
+            f"SELECT h.id, h.name, h.energy_valid FROM houses h WHERE h.energy_valid <= :soon AND {where} "
+            "ORDER BY h.energy_valid"), params):
         hints.append(Hint(_level((row.energy_valid - today).days), f"Energieausweis · {row.name}",
                           f"gültig bis {fmt.day(row.energy_valid)}, {_in_days(row.energy_valid, today)}",
                           f"/haeuser/{row.id}", row.energy_valid))
+    where, params = own("u.house_id", today=today, soon=today + timedelta(days=SOON_DAYS))
     for row in await conn.execute(text(
             "SELECT l.tenant, l.min_term_until, u.id AS unit_id, u.label, h.name FROM leases l "
             "JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id "
             "WHERE l.min_term_until BETWEEN :today AND :soon AND (l.end_on IS NULL OR l.end_on > l.min_term_until) "
-            "ORDER BY l.min_term_until"), {"today": today, "soon": today + timedelta(days=SOON_DAYS)}):
+            f"AND {where} ORDER BY l.min_term_until"), params):
         hints.append(Hint("info", f"Kündigungsausschluss endet · {row.tenant}",
                           f"{row.name} · {row.label}, {_in_days(row.min_term_until, today)} "
                           f"({fmt.day(row.min_term_until)})", f"/wohnungen/{row.unit_id}?tab=vertrag", row.min_term_until))
+    where, params = own("u.house_id", today=today)
+    params["from"] = today - timedelta(days=3 * 365)
     for row in await conn.execute(text(
             "SELECT l.tenant, l.end_on, l.deposit, u.id AS unit_id, u.label, h.name, (SELECT sum(b.rent_deposit) "
             "FROM bookings b WHERE b.category = 'miete' AND b.lease_id = l.id) AS used FROM leases l "
             "JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id "
             "WHERE l.end_on < :today AND l.end_on >= :from AND l.deposit > 0 AND l.deposit_returned_on IS NULL "
-            "AND NOT l.start_unknown ORDER BY l.end_on"), {"today": today, "from": today - timedelta(days=3 * 365)}):
+            f"AND NOT l.start_unknown AND {where} ORDER BY l.end_on"), params):
         hints.append(Hint("warning" if (today - row.end_on).days > 180 else "info",
                           f"Kaution noch nicht abgerechnet · {row.tenant}",
                           f"{row.name} · {row.label}, Mietende {fmt.day(row.end_on)}, {fmt.eur2(row.deposit)}"
                           + (f", davon {fmt.eur2(row.used)} mit Miete verrechnet" if row.used else ""),
                           f"/wohnungen/{row.unit_id}?tab=vertrag"))
-    for row in await meters.due(conn, today):
+    for row in await meters.due(conn, today, scope=scope):
         hints.append(Hint(_level((row.calibrated_until - today).days), f"Eichfrist · {meters.name(row)}",
                           f"{row.house_name}, {_in_days(row.calibrated_until, today)} ({fmt.day(row.calibrated_until)})",
                           f"/zaehler/{row.id}", row.calibrated_until))
-    owed = await claims.summary(conn, today)
+    owed = await claims.summary(conn, today, scope=scope)
     if owed.n:
         hints.append(Hint("warning" if owed.overdue else "info",
                           f"{owed.n} {'Forderung' if owed.n == 1 else 'Forderungen'} offen",
                           f"{fmt.eur2(owed.rest)}" + (f", {owed.overdue} überfällig" if owed.overdue else ""),
                           "/buchungen/offen"))
-    unassigned = (await conn.execute(text("SELECT count(*) FROM documents WHERE house_id IS NULL"))).scalar_one()
+    unassigned = 0 if scope.limited else (await conn.execute(text(
+        "SELECT count(*) FROM documents WHERE house_id IS NULL"))).scalar_one()
     if unassigned:
         hints.append(Hint("info", f"{fmt.number(unassigned)} {'Dokument' if unassigned == 1 else 'Dokumente'} ohne Zuordnung",
                           "Haus und Wohnung zuordnen", "/dokumente?ohne=1"))
     seen = (await conn.execute(text("SELECT value FROM settings WHERE key = 'indexer_seen'"))).scalar_one_or_none()
     has_shares = (await conn.execute(text("SELECT EXISTS (SELECT 1 FROM shares)"))).scalar_one()
-    if has_shares:
+    if has_shares and not scope.limited:
         stale = True
         if seen:
             try:

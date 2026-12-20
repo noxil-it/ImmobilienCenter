@@ -27,7 +27,8 @@ from itertools import zip_longest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app import fmt, importer
+from app import access, fmt, importer
+from app.access import Scope
 from app.estate import Invalid
 from app.importer import Unreadable
 from shared import match
@@ -172,19 +173,20 @@ async def listing(conn: AsyncConnection, house_id: int, *, kind: str | None = No
     return (await conn.execute(text(f"{_SELECT} WHERE {' AND '.join(where)} {_ORDER}"), params)).all()
 
 
-async def summary(conn: AsyncConnection) -> list:
-    """Alle Häuser mit der Zahl ihrer Zähler in Betrieb und dem Datum der letzten Ablesung."""
-    return (await conn.execute(text("""
+async def summary(conn: AsyncConnection, *, scope: Scope) -> list:
+    """Die Häuser des Benutzers mit der Zahl ihrer Zähler in Betrieb und dem Datum der letzten Ablesung."""
+    params: dict = {}
+    return (await conn.execute(text(f"""
         SELECT h.id, h.name,
                (SELECT count(*) FROM meters m WHERE m.house_id = h.id AND m.removed_on IS NULL
                 AND NOT EXISTS (SELECT 1 FROM meters s WHERE s.replaces_id = m.id)) AS meters,
                (SELECT max(r.read_on) FROM meter_readings r JOIN meters m ON m.id = r.meter_id
                 WHERE m.house_id = h.id) AS last_read
-        FROM houses h ORDER BY h.name"""))).all()
+        FROM houses h WHERE {scope.where("h.id", params)} ORDER BY h.name"""), params)).all()
 
 
-async def save(conn: AsyncConnection, meter_id: int | None, *, house_id: int | None, unit_id: int | None = None,
-               kind: str, label: str = "", number: str = "", unit: str = "", installed_on: date | None = None,
+async def save(conn: AsyncConnection, meter_id: int | None, *, scope: Scope, house_id: int | None,
+               unit_id: int | None = None, kind: str, label: str = "", number: str = "", unit: str = "", installed_on: date | None = None,
                removed_on: date | None = None, calibrated_until: date | None = None, note: str = "") -> int:
     """Zähler anlegen oder ändern. Mit unit_id gehört er zur Wohnung; die muss im Haus liegen (ohne house_id gilt
     das Haus der Wohnung). Ohne Einheit gilt die übliche der Art."""
@@ -193,12 +195,16 @@ async def save(conn: AsyncConnection, meter_id: int | None, *, house_id: int | N
     if unit_id is not None:
         owner = (await conn.execute(text("SELECT house_id FROM units WHERE id = :id"), {"id": unit_id})).scalar_one_or_none()
         if owner is None:
-            raise Invalid("Diese Wohnung gibt es nicht.")
+            raise scope.unknown(Invalid("Diese Wohnung gibt es nicht."))
         if house_id is not None and house_id != owner:
             raise Invalid("Die Wohnung gehört nicht zu diesem Haus.")
         house_id = owner
+    if house_id is not None:
+        scope.check(house_id)
     if house_id is None or not (await conn.execute(text("SELECT 1 FROM houses WHERE id = :id"), {"id": house_id})).first():
         raise Invalid("Bitte ein Haus oder eine Wohnung wählen.")
+    if meter_id is not None:
+        await access.require(conn, scope, "meter", meter_id)
     if installed_on and removed_on and removed_on < installed_on:
         raise Invalid("Der Ausbau liegt vor dem Einbau.")
     if meter_id is not None:
@@ -424,13 +430,15 @@ async def swap_save(conn: AsyncConnection, meter_id: int, *, final: Decimal | No
         {"final": final, "initial": initial, "doc": document_id, "id": meter.id})
 
 
-async def swap_document(conn: AsyncConnection, meter, successor=None):
+async def swap_document(conn: AsyncConnection, meter, successor=None, *, scope: Scope):
     """Der Beleg des Wechsels, mit dem der Zähler kam, sonst der des Wechsels, mit dem er ging: Zeile mit id und
-    name, oder None."""
+    name, oder None (auch, wenn der Benutzer das Dokument nicht sehen darf)."""
     for row in (meter, successor):
         if row is not None and row.replaces_id is not None and row.swap_document_id is not None:
-            return (await conn.execute(text("SELECT id, name FROM documents WHERE id = :id"),
-                                       {"id": row.swap_document_id})).one_or_none()
+            params = {"id": row.swap_document_id}
+            return (await conn.execute(text(
+                f"SELECT d.id, d.name FROM documents d WHERE d.id = :id AND {scope.where('d.house_id', params)}"),
+                params)).one_or_none()
     return None
 
 
@@ -445,25 +453,28 @@ async def swap_open(conn: AsyncConnection, meter) -> tuple[bool, bool, bool]:
             came is not None and came.final() is None)
 
 
-async def due(conn: AsyncConnection, today: date, *, days: int = CALIBRATION_DAYS) -> list:
+async def due(conn: AsyncConnection, today: date, *, scope: Scope, days: int = CALIBRATION_DAYS) -> list:
     """Zähler in Betrieb, deren Eichfrist abgelaufen ist oder in den nächsten 180 Tagen endet; die früheste zuerst.
     Zeilen wie aus listing (mit house_name, unit_label, calibrated_until)."""
+    params = {"until": today + timedelta(days=days), "today": today, "kinds": list(KINDS)}
     return (await conn.execute(text(
         f"{_SELECT} WHERE m.calibrated_until <= :until AND (m.removed_on IS NULL OR m.removed_on > :today) "
         "AND NOT (m.removed_on IS NULL AND EXISTS (SELECT 1 FROM meters s WHERE s.replaces_id = m.id)) "
-        f"ORDER BY m.calibrated_until, {_ORDER.removeprefix('ORDER BY ')}"),
-        {"until": today + timedelta(days=days), "today": today, "kinds": list(KINDS)})).all()
+        f"AND {scope.where('m.house_id', params)} "
+        f"ORDER BY m.calibrated_until, {_ORDER.removeprefix('ORDER BY ')}"), params)).all()
 
 
 # --- Ablesungen -----------------------------------------------------------------------------------------------------
 
-async def readings(conn: AsyncConnection, meter_id: int) -> list:
-    """Verlauf eines Zählers, die neueste Ablesung zuerst: mit Verbrauch (used) und Tagen (days) seit der vorigen."""
-    return (await conn.execute(text("""
-        SELECT r.id, r.meter_id, r.read_on, r.value, r.note, r.document_id, d.name AS document_name,
+async def readings(conn: AsyncConnection, meter_id: int, *, scope: Scope) -> list:
+    """Verlauf eines Zählers, die neueste Ablesung zuerst: mit Verbrauch (used) und Tagen (days) seit der vorigen.
+    Der Beleg einer Ablesung (document_id, document_name) kommt nur mit, wenn der Benutzer ihn sehen darf."""
+    params = {"m": meter_id}
+    return (await conn.execute(text(f"""
+        SELECT r.id, r.meter_id, r.read_on, r.value, r.note, d.id AS document_id, d.name AS document_name,
                r.value - lag(r.value) OVER w AS used, r.read_on - lag(r.read_on) OVER w AS days
-        FROM meter_readings r LEFT JOIN documents d ON d.id = r.document_id
-        WHERE r.meter_id = :m WINDOW w AS (ORDER BY r.read_on) ORDER BY r.read_on DESC"""), {"m": meter_id})).all()
+        FROM meter_readings r LEFT JOIN documents d ON d.id = r.document_id AND {scope.where("d.house_id", params)}
+        WHERE r.meter_id = :m WINDOW w AS (ORDER BY r.read_on) ORDER BY r.read_on DESC"""), params)).all()
 
 
 async def reading(conn: AsyncConnection, reading_id: int):

@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app import shares
+from app.access import Scope
 from app.estate import Invalid
 from shared import match, smb
 
@@ -70,7 +71,8 @@ def _filters(*, houses: list[int], unit_id: int | None, categories: list[str], y
     return where
 
 
-async def search(conn: AsyncConnection, query: str, *, houses: list[int] | None = None, unit_id: int | None = None,
+async def search(conn: AsyncConnection, query: str, *, scope: Scope, houses: list[int] | None = None,
+                 unit_id: int | None = None,
                  categories: list[str] | None = None, years: list[int] | None = None, ocr: bool = True,
                  unassigned: bool = False, unbooked: bool = False, sort: str = "relevanz", offset: int = 0,
                  limit: int = PAGE_SIZE) -> dict:
@@ -95,6 +97,8 @@ async def search(conn: AsyncConnection, query: str, *, houses: list[int] | None 
         matched = """
             WITH q AS (SELECT NULL::tsquery AS query),
             matched AS (SELECT d.id, 0::real AS score, NULL::int AS page FROM documents d WHERE true"""
+    # die Häuser des Benutzers gehören in die Treffer selbst: Sie gelten auch für die Zahlen der Filter
+    matched += f" AND {scope.where('d.house_id', params)}"
     order = {"datum": "coalesce(d.doc_date, d.mtime::date) DESC NULLS LAST, d.name",
              "name": "lower(d.name)"}.get(sort)
     if order is None:
@@ -110,7 +114,8 @@ async def search(conn: AsyncConnection, query: str, *, houses: list[int] | None 
           SELECT d.id, d.name, d.ext, d.path, d.share_id, d.size_bytes, d.pages, d.state, d.category, d.doc_date,
                  d.mtime, d.house_id, d.unit_id, d.assigned, d.no_booking, m.page AS hit_page, h.name AS house_name,
                  u.label AS unit_label, s.host, s.share, s.subfolder,
-                 (SELECT b.amount FROM bookings b WHERE b.document_id = d.id ORDER BY b.id LIMIT 1) AS booking_amount
+                 (SELECT b.amount FROM bookings b WHERE b.document_id = d.id AND {scope.where("b.house_id", params)}
+                  ORDER BY b.id LIMIT 1) AS booking_amount
           FROM matched m JOIN documents d ON d.id = m.id
           LEFT JOIN houses h ON h.id = d.house_id LEFT JOIN units u ON u.id = d.unit_id
           LEFT JOIN shares s ON s.id = d.share_id
@@ -120,7 +125,7 @@ async def search(conn: AsyncConnection, query: str, *, houses: list[int] | None 
         LEFT JOIN document_pages first ON first.document_id = r.id AND first.page = 1 AND r.hit_page IS NULL"""),
         params)).all()
     # Zahlen für die Filter: über alle Treffer der Eingabe, ohne die gewählten Filter
-    facet_params = {"tsq": params["tsq"], "like": params["like"]}
+    facet_params = {key: params[key] for key in ("tsq", "like", "scope_houses") if key in params}
     facet_rows = (await conn.execute(text(f"""
         {matched})
         SELECT d.category, d.house_id, extract(year FROM coalesce(d.doc_date, d.mtime::date, d.added_at::date))::int AS year,
@@ -152,12 +157,16 @@ DIR = ("CASE WHEN d.share_id IS NULL THEN coalesce(h.name, 'Ohne Zuordnung') "
        "WHEN strpos(d.path, '/') > 0 THEN regexp_replace(d.path, '/[^/]*$', '') ELSE '' END")
 
 
-async def roots(conn: AsyncConnection) -> list[dict]:
-    """Oberste Ebene: jeder Speicherort, dazu die Ablage der Anwendung, wenn dort etwas liegt."""
+async def roots(conn: AsyncConnection, *, scope: Scope) -> list[dict]:
+    """Oberste Ebene: jeder Speicherort, dazu die Ablage der Anwendung, wenn dort etwas liegt. Wer nur einzelne Häuser
+    hat, sieht nur die Speicherorte, in denen Dokumente seiner Häuser liegen."""
+    params: dict = {}
+    seen = scope.where("d.house_id", params)
     found = [{"key": str(row.id), "name": row.name, "count": row.n} for row in await conn.execute(text(
-        "SELECT s.id, s.name, (SELECT count(*) FROM documents d WHERE d.share_id = s.id) AS n FROM shares s "
-        "ORDER BY lower(s.name)"))]
-    local = (await conn.execute(text("SELECT count(*) FROM documents WHERE share_id IS NULL"))).scalar_one()
+        f"SELECT s.id, s.name, (SELECT count(*) FROM documents d WHERE d.share_id = s.id AND {seen}) AS n "
+        "FROM shares s ORDER BY lower(s.name)"), params) if row.n or not scope.limited]
+    local = (await conn.execute(text(
+        f"SELECT count(*) FROM documents d WHERE d.share_id IS NULL AND {seen}"), params)).scalar_one()
     if local or not found:
         found.append({"key": LOCAL_ROOT, "name": LOCAL_NAME, "count": local})
     return found
@@ -170,12 +179,12 @@ def _root(root: str, params: dict) -> str:
     return "d.share_id = :share"
 
 
-async def folders(conn: AsyncConnection, root: str) -> dict[str, int]:
+async def folders(conn: AsyncConnection, root: str, *, scope: Scope) -> dict[str, int]:
     """Ordner eines Speicherorts mit der Zahl der Dateien, die direkt darin liegen ('' ist die oberste Ebene)."""
     params: dict = {}
     rows = await conn.execute(text(
         f"SELECT {DIR} AS dir, count(*) AS n FROM documents d LEFT JOIN houses h ON h.id = d.house_id "
-        f"WHERE {_root(root, params)} GROUP BY 1"), params)
+        f"WHERE {_root(root, params)} AND {scope.where('d.house_id', params)} GROUP BY 1"), params)
     return {row.dir: row.n for row in rows}
 
 
@@ -211,16 +220,17 @@ def tree(direct: dict[str, int], current: str) -> tuple[list[dict], list[dict], 
     return nodes, below, current
 
 
-async def folder_files(conn: AsyncConnection, root: str, folder: str, *, offset: int = 0,
+async def folder_files(conn: AsyncConnection, root: str, folder: str, *, scope: Scope, offset: int = 0,
                        limit: int = FOLDER_PAGE) -> tuple[list, int]:
     """Die Dateien, die direkt in einem Ordner liegen, nach Namen."""
     params: dict = {"dir": folder}
     source = (f"FROM documents d LEFT JOIN houses h ON h.id = d.house_id LEFT JOIN units u ON u.id = d.unit_id "
-              f"WHERE {_root(root, params)} AND {DIR} = :dir")
+              f"WHERE {_root(root, params)} AND {DIR} = :dir AND {scope.where('d.house_id', params)}")
     rows = (await conn.execute(text(
         "SELECT d.id, d.name, d.ext, d.pages, d.state, d.category, d.doc_date, d.mtime, d.house_id, d.unit_id, d.no_booking, "
         "NULL::int AS hit_page, NULL::text AS snippet, h.name AS house_name, u.label AS unit_label, "
-        "(SELECT b.amount FROM bookings b WHERE b.document_id = d.id ORDER BY b.id LIMIT 1) AS booking_amount "
+        f"(SELECT b.amount FROM bookings b WHERE b.document_id = d.id AND {scope.where('b.house_id', params)} "
+        "ORDER BY b.id LIMIT 1) AS booking_amount "
         f"{source} ORDER BY lower(d.name), d.id LIMIT :limit OFFSET :offset"),
         {**params, "limit": limit, "offset": offset})).all()
     total = (await conn.execute(text(f"SELECT count(*) {source}"), params)).scalar_one()
@@ -234,22 +244,26 @@ def location(row) -> tuple[str, str]:
     return str(row.share_id), row.path.rsplit("/", 1)[0] if "/" in row.path else ""
 
 
-async def get(conn: AsyncConnection, document_id: int):
-    return (await conn.execute(text("""
+async def get(conn: AsyncConnection, document_id: int, *, scope: Scope):
+    """Ein Dokument; None auch, wenn der Benutzer es nicht sehen darf (fremdes Haus oder ohne Haus)."""
+    params = {"id": document_id}
+    return (await conn.execute(text(f"""
         SELECT d.*, h.name AS house_name, u.label AS unit_label, s.name AS share_name, s.host, s.share, s.subfolder,
                (SELECT l.tenant FROM leases l WHERE l.unit_id = d.unit_id AND (l.end_on IS NULL OR l.end_on >= current_date)
                 ORDER BY l.start_on LIMIT 1) AS tenant,
                (SELECT l.tenant FROM leases l WHERE l.id = d.lease_id) AS lease_tenant,
                EXISTS (SELECT 1 FROM document_thumbs t WHERE t.document_id = d.id) AS has_thumb
         FROM documents d LEFT JOIN houses h ON h.id = d.house_id LEFT JOIN units u ON u.id = d.unit_id
-        LEFT JOIN shares s ON s.id = d.share_id WHERE d.id = :id"""), {"id": document_id})).one_or_none()
+        LEFT JOIN shares s ON s.id = d.share_id
+        WHERE d.id = :id AND {scope.where("d.house_id", params)}"""), params)).one_or_none()
 
 
-async def linked_bookings(conn: AsyncConnection, document_id: int) -> list:
+async def linked_bookings(conn: AsyncConnection, document_id: int, *, scope: Scope) -> list:
+    params = {"id": document_id}
     return (await conn.execute(text(
-        "SELECT id, booked_on, label, amount FROM bookings WHERE document_id = :id OR id IN "
-        "(SELECT booking_id FROM booking_documents WHERE document_id = :id) ORDER BY booked_on, id"),
-        {"id": document_id})).all()
+        "SELECT b.id, b.booked_on, b.label, b.amount FROM bookings b WHERE (b.document_id = :id OR b.id IN "
+        f"(SELECT booking_id FROM booking_documents WHERE document_id = :id)) AND {scope.where('b.house_id', params)} "
+        "ORDER BY b.booked_on, b.id"), params)).all()
 
 
 async def for_unit(conn: AsyncConnection, unit_id: int, limit: int = 6) -> tuple[list, int]:
@@ -263,17 +277,21 @@ async def for_unit(conn: AsyncConnection, unit_id: int, limit: int = 6) -> tuple
     return rows, total
 
 
-async def pick_list(conn: AsyncConnection, house_id: int, query: str = "", limit: int = 20) -> list:
-    """Dokumente eines Hauses zur Auswahl als Beleg (Buchung, Kostenposition)."""
-    params = {"h": house_id, "limit": limit, "q": f"%{query.strip()}%"}
+async def pick_list(conn: AsyncConnection, house_id: int, query: str = "", limit: int = 20, *, scope: Scope) -> list:
+    """Dokumente eines Hauses zur Auswahl als Beleg (Buchung, Kostenposition); dazu die ohne Zuordnung, für
+    Benutzer mit allen Häusern."""
+    if not scope.allows(house_id):
+        return []
+    params = {"h": house_id, "limit": limit, "q": f"%{query.strip()}%", "free": not scope.limited}
     return (await conn.execute(text(
         "SELECT d.id, d.name, d.category, d.doc_date, u.label AS unit_label FROM documents d "
-        "LEFT JOIN units u ON u.id = d.unit_id WHERE (d.house_id = :h OR d.house_id IS NULL) AND d.name ILIKE :q "
+        "LEFT JOIN units u ON u.id = d.unit_id WHERE (d.house_id = :h OR (d.house_id IS NULL AND :free)) "
+        "AND d.name ILIKE :q "
         "ORDER BY (d.house_id IS NULL), coalesce(d.doc_date, d.mtime::date, d.added_at::date) DESC NULLS LAST "
         "LIMIT :limit"), params)).all()
 
 
-async def assign(conn: AsyncConnection, document_id: int, *, house_id: int | None, unit_id: int | None,
+async def assign(conn: AsyncConnection, document_id: int, *, scope: Scope, house_id: int | None, unit_id: int | None,
                  category: str, doc_date: date | None, lease_id: int | None = None) -> None:
     """Von Hand zuordnen; der Abgleich lässt die Zuordnung danach in Ruhe. Ein Mietverhältnis bestimmt die Wohnung."""
     if category not in CATEGORIES:
@@ -281,15 +299,23 @@ async def assign(conn: AsyncConnection, document_id: int, *, house_id: int | Non
     if lease_id is not None:
         unit_id = (await conn.execute(text("SELECT unit_id FROM leases WHERE id = :l"), {"l": lease_id})).scalar_one_or_none()
         if unit_id is None:
-            raise Invalid("Dieses Mietverhältnis gibt es nicht.")
+            raise scope.unknown(Invalid("Dieses Mietverhältnis gibt es nicht."))
     if unit_id is not None:
         house_id = (await conn.execute(text("SELECT house_id FROM units WHERE id = :u"), {"u": unit_id})).scalar_one_or_none()
         if house_id is None:
-            raise Invalid("Diese Wohnung gibt es nicht.")
+            raise scope.unknown(Invalid("Diese Wohnung gibt es nicht."))
+    _own_house(scope, house_id)
     await conn.execute(text(
         "UPDATE documents SET house_id = (SELECT id FROM houses WHERE id = :h), unit_id = :u, lease_id = :l, "
         "category = :c, doc_date = :d, assigned = 'manual', category_manual = true WHERE id = :id"),
         {"id": document_id, "h": house_id, "u": unit_id, "l": lease_id, "c": category, "d": doc_date})
+
+
+def _own_house(scope: Scope, house_id: int | None) -> None:
+    """Wer nur einzelne Häuser hat, ordnet jedes Dokument einem davon zu: Eins ohne Haus sähe er selbst nicht mehr."""
+    if scope.limited and house_id is None:
+        raise Invalid("Bitte ein Haus oder eine Wohnung wählen.")
+    scope.check(house_id)
 
 
 def safe_name(name: str) -> str:
@@ -299,14 +325,17 @@ def safe_name(name: str) -> str:
     return name[:180] or "Dokument"
 
 
-async def store(conn: AsyncConnection, upload_dir: str, *, name: str, data: bytes, house_id: int | None,
-                unit_id: int | None, category: str | None, doc_date: date | None = None,
+async def store(conn: AsyncConnection, upload_dir: str, *, scope: Scope, name: str, data: bytes,
+                house_id: int | None, unit_id: int | None, category: str | None, doc_date: date | None = None,
                 user_id: int | None = None) -> int:
     """Datei in der Ablage der Anwendung speichern (Upload oder hier erzeugt) und zum Lesen vormerken."""
     name = safe_name(name)
     ext = name.rsplit(".", 1)[1].lower() if "." in name else ""
     if unit_id is not None:
         house_id = (await conn.execute(text("SELECT house_id FROM units WHERE id = :u"), {"u": unit_id})).scalar_one_or_none()
+        if house_id is None and scope.limited:
+            raise scope.unknown(Invalid("Diese Wohnung gibt es nicht."))
+    _own_house(scope, house_id)
     chosen = category if category in CATEGORIES else None
     document_id = (await conn.execute(text(
         "INSERT INTO documents (share_id, path, name, ext, size_bytes, mtime, house_id, unit_id, category, doc_date, "
@@ -360,11 +389,13 @@ def display_path(row) -> str:
         return folder
 
 
-async def counts(conn: AsyncConnection):
+async def counts(conn: AsyncConnection, *, scope: Scope):
+    params: dict = {}
     return (await conn.execute(text(
         "SELECT count(*) AS total, count(*) FILTER (WHERE state = 'pending') AS pending, "
         "count(*) FILTER (WHERE state = 'error') AS failed, count(*) FILTER (WHERE house_id IS NULL) AS unassigned, "
-        f"count(*) FILTER (WHERE {UNBOOKED}) AS unbooked, max(indexed_at) AS indexed_at FROM documents d"))).one()
+        f"count(*) FILTER (WHERE {UNBOOKED}) AS unbooked, max(indexed_at) AS indexed_at FROM documents d "
+        f"WHERE {scope.where('d.house_id', params)}"), params)).one()
 
 
 async def set_no_booking(conn: AsyncConnection, document_id: int, reason: str | None, user_id: int | None) -> None:

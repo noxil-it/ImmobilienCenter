@@ -5,7 +5,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import text
 
-from app import claims, estate, fmt
+from app import access, claims, estate, fmt
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
 from app.web.common import Manager, OptInt, Reader, csv_response, redirect, render
@@ -14,27 +14,29 @@ router = APIRouter(include_in_schema=False)
 BACK = "/buchungen/offen"
 
 
-async def _context(conn, today: date, edit: int | None) -> dict:
-    houses = await estate.houses(conn, today)
-    units = await estate.units(conn, today)
+async def _context(conn, scope: access.Scope, today: date, edit: int | None) -> dict:
+    houses = await estate.houses(conn, today, scope=scope)
+    units = await estate.units(conn, today, scope=scope)
+    params: dict = {}
     leases = (await conn.execute(text(
         "SELECT l.id, l.tenant, l.start_on, l.end_on, l.start_unknown, u.label, h.name AS house_name FROM leases l "
-        "JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id "
-        "ORDER BY h.name, u.sort, u.label, l.start_on DESC"))).all()
-    arrears = await claims.rent_arrears(conn, today)
+        f"JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id WHERE {scope.where('u.house_id', params)} "
+        "ORDER BY h.name, u.sort, u.label, l.start_on DESC"), params)).all()
+    arrears = await claims.rent_arrears(conn, today, scope=scope)
     return {"houses": houses, "leases": leases, "arrears": arrears,
             "arrears_total": sum((item["row"].rest for item in arrears), claims.ZERO),
             "units_by_house": {house.id: [unit for unit in units if unit.house_id == house.id] for house in houses},
-            "open": await claims.listing(conn), "closed": await claims.listing(conn, closed=True, limit=50),
-            "summary": await claims.summary(conn, today), "kinds": claims.KINDS, "levels": claims.LEVELS,
-            "edit": await claims.get(conn, edit) if edit else None}
+            "open": await claims.listing(conn, scope=scope),
+            "closed": await claims.listing(conn, scope=scope, closed=True, limit=50),
+            "summary": await claims.summary(conn, today, scope=scope), "kinds": claims.KINDS, "levels": claims.LEVELS,
+            "edit": await claims.get(conn, edit, scope=scope) if edit else None}
 
 
 @router.get("/buchungen/offen")
 async def claims_page(request: Request, session: Reader, forderung: OptInt = None):
     today = date.today()
     async with request.app.state.engine.connect() as conn:
-        context = await _context(conn, today, forderung)
+        context = await _context(conn, session.user.scope, today, forderung)
     return await render(request, "claims.html", context, session=session, active="bookings")
 
 
@@ -42,8 +44,8 @@ async def claims_page(request: Request, session: Reader, forderung: OptInt = Non
 async def claims_export(request: Request, session: Reader):
     today = date.today()
     async with request.app.state.engine.connect() as conn:
-        rows = await claims.listing(conn, limit=5000)
-        arrears = await claims.rent_arrears(conn, today)
+        rows = await claims.listing(conn, scope=session.user.scope, limit=5000)
+        arrears = await claims.rent_arrears(conn, today, scope=session.user.scope)
     lines = [[item["row"].house_name, item["row"].unit_label, item["row"].tenant, "Miete",
               fmt.month_name(item["row"].month), fmt.number(item["row"].total, 2), fmt.number(item["row"].paid, 2),
               fmt.number(item["row"].rest, 2), "", claims.LEVELS[item["level"]], "", item["note"]] for item in arrears]
@@ -65,10 +67,10 @@ async def claim_save(request: Request, session: Manager):
         claim_id = fmt.parse_int(form.get("id"))
         target = fmt.parse_int(number)
         async with request.app.state.engine.begin() as conn:
-            if claim_id and await claims.get(conn, claim_id) is None:
+            if claim_id and await claims.get(conn, claim_id, scope=session.user.scope) is None:
                 raise HTTPException(404, "Diese Forderung gibt es nicht.")
             await claims.save(
-                conn, claim_id, house_id=target if kind == "h" else None, unit_id=target if kind == "u" else None,
+                conn, claim_id, scope=session.user.scope, house_id=target if kind == "h" else None, unit_id=target if kind == "u" else None,
                 lease_id=fmt.parse_int(form.get("lease_id")), debtor=str(form.get("debtor") or ""),
                 kind=str(form.get("kind") or ""), label=str(form.get("label") or ""),
                 amount=fmt.parse_decimal(form.get("amount")), due_on=fmt.parse_date(form.get("due_on")),
@@ -85,7 +87,8 @@ async def claim_pay(request: Request, session: Manager, claim_id: int):
     try:
         async with request.app.state.engine.begin() as conn:
             rest = await claims.pay(conn, claim_id, fmt.parse_decimal(form.get("amount")),
-                                    fmt.parse_date(form.get("paid_on")), book=bool(form.get("book")),
+                                    fmt.parse_date(form.get("paid_on")), scope=session.user.scope,
+                                    book=bool(form.get("book")),
                                     user_id=session.user.id)
     except (Invalid, ValueError) as exc:
         return redirect(BACK, error=str(exc) if isinstance(exc, Invalid) else "Bitte Betrag und Datum prüfen.")
@@ -117,6 +120,7 @@ async def rent_level(request: Request, session: Manager):
         if month is None or lease_id is None:
             raise Invalid("Die Angabe ist nicht lesbar.")
         async with request.app.state.engine.begin() as conn:
+            await access.require(conn, session.user.scope, "lease", lease_id)
             await claims.set_rent_level(conn, lease_id, month, fmt.parse_int(form.get("level"), default=0),
                                         str(form.get("note") or ""))
     except (Invalid, ValueError) as exc:

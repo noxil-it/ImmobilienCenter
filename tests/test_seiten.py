@@ -7,7 +7,7 @@ from datetime import date
 import pytest
 from sqlalchemy import text
 
-from app import docs
+from app import access, docs
 from tests.conftest import add_user, make_client
 from tools import beispieldaten
 
@@ -217,7 +217,7 @@ async def test_dokument_hochladen_zuordnen_finden(engine, tmp_path):
             await conn.execute(text("INSERT INTO document_pages (document_id, page, body) VALUES (:d, 1, :c)"),
                                {"d": row.id, "c": "Rechnung für das Öffnen der Wohnungstür"})
             await conn.execute(text("UPDATE documents SET state = 'ok', pages = 1 WHERE id = :d"), {"d": row.id})
-            found = await docs.search(conn, "wohnungstüren")
+            found = await docs.search(conn, "wohnungstüren", scope=access.ALL)
         assert found["total"] == 1 and "<mark>" in str(docs.highlight(found["rows"][0].snippet))
         page = (await client.get(f"/dokumente?q=Wohnungstür&d={row.id}")).text
         assert "Schlüsseldienst" in page and "<mark>" in page

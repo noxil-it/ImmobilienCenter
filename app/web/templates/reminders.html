@@ -52,7 +52,7 @@
       <div class="mt-4 grid gap-x-5 gap-y-4 sm:grid-cols-2">
         <div class="sm:col-span-2"><label class="field-label" for="title">Bezeichnung</label><input class="input" id="title" name="title" maxlength="160" placeholder="Wartung Heizung" value="{{ edit.title if edit }}" required></div>
         <div><label class="field-label" for="due_on">Fällig am</label><input class="input" id="due_on" name="due_on" type="date" value="{{ edit.due_on | iso if edit }}" required></div>
-        <div><label class="field-label" for="target">Haus oder Wohnung</label>{{ target_select(houses, units_by_house, target, blank="Alle Häuser") }}</div>
+        <div><label class="field-label" for="target">Haus oder Wohnung</label>{{ target_select(houses, units_by_house, target, blank="Haus oder Wohnung wählen" if user.limited else "Alle Häuser") }}</div>
         <div><label class="field-label" for="repeat_months">Wiederholen alle … Monate</label><input class="input" id="repeat_months" name="repeat_months" inputmode="numeric" maxlength="3" value="{{ edit.repeat_months if edit and edit.repeat_months }}"></div>
         <div><label class="field-label" for="note">Notiz</label><input class="input" id="note" name="note" maxlength="500" value="{{ edit.note if edit }}"></div>
         {% if edit and choices %}

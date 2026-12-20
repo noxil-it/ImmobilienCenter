@@ -73,7 +73,7 @@
       {% endif %}
 
       <div class="flex flex-col gap-2 md:mt-auto">
-        {% if user and nav and nav.shares %}
+        {% if user and nav and nav.shares and not user.limited %}
         {# Stand der Speicherorte: wie viele verbunden sind und wie viele Dateien die Suche kennt #}
         <{{ 'a href="/speicherorte"' if user.has("admin") else "div" }} class="side-status side-wide {{ 'hover:bg-side-hover' if user.has('admin') }}">
           <span class="flex items-center gap-2 font-medium"><span class="dot {{ 'dot-bad' if nav.shares_failed else ('dot-ok' if nav.shares_ok == nav.shares else 'dot-warn') }}"></span>{{ nav.shares_ok }} / {{ nav.shares }} Speicherorte verbunden</span>
@@ -125,6 +125,7 @@
             {{ icon("search") }}<span class="flex-1 truncate text-left">Volltextsuche – Dokumente, Mieter, Häuser …</span><kbd>Strg K</kbd>
           </button>
           <span class="flex-1"></span>
+          <button type="button" class="btn btn-quiet" data-print>{{ icon("printer", "h-4 w-4") }}Drucken</button>
           <a href="/fristen" class="icon-btn" title="Fristen und Hinweise" aria-label="Fristen und Hinweise">{{ icon("bell") }}</a>
           {% if user.has("verwalter") %}
           <div class="relative" x-data="{ open: false }" @keydown.escape="open = false" @click.outside="open = false">
@@ -134,15 +135,20 @@
               <a class="menu-item" href="/instandhaltung/neu">{{ icon("works", "h-4 w-4") }}Arbeit</a>
               <a class="menu-item" href="/dokumente#hochladen">{{ icon("upload", "h-4 w-4") }}Dokument hochladen</a>
               <a class="menu-item" href="/nebenkosten#neu">{{ icon("nk", "h-4 w-4") }}Nebenkostenabrechnung</a>
-              <a class="menu-item" href="/haeuser/neu">{{ icon("houses", "h-4 w-4") }}Haus</a>
+              {% if not user.limited %}<a class="menu-item" href="/haeuser/neu">{{ icon("houses", "h-4 w-4") }}Haus</a>{% endif %}
               <a class="menu-item" href="/fristen#neu">{{ icon("bell", "h-4 w-4") }}Termin</a>
             </div>
           </div>
           {% endif %}
         </div>
         {% endif %}
+        {# nur auf Papier: Kopf des Berichts; die Zeile darunter füllt app.js mit dem, was gefiltert ist #}
+        {% if user %}
+        <div class="print-head"><strong>ImmobilienCenter</strong><span>Stand {{ today | day }} · {{ user.display_name }}</span></div>
+        <p class="print-filter" data-print-filter hidden></p>
+        {% endif %}
         {% if flash %}
-        <p role="{{ 'status' if flash.kind == 'ok' else 'alert' }}" class="notice {{ 'notice-ok' if flash.kind == 'ok' else 'notice-error' }} mb-6">{{ flash.text }}</p>
+        <p data-flash role="{{ 'status' if flash.kind == 'ok' else 'alert' }}" class="notice {{ 'notice-ok' if flash.kind == 'ok' else 'notice-error' }} mb-6">{{ flash.text }}</p>
         {% endif %}
         {% block content %}{% endblock %}
       </div>
