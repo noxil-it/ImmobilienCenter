@@ -24,9 +24,11 @@ class Settings(BaseSettings):
     admin_password: str = ""  # nur für die Erstanlage; danach ohne Wirkung
     password_min_length: int = 10
     session_hours: int = 12  # so lange nach der Anmeldung endet die Sitzung, auch wenn sie genutzt wird
-    cookie_secure: bool = False  # true, sobald die Anwendung hinter HTTPS läuft
+    # Die Anwendung steht hinter einem Reverse-Proxy mit HTTPS: Cookies gehen nur über HTTPS, Aufrufe über HTTP
+    # leitet sie um. Nur ohne HTTPS (Entwicklung, Test im eigenen Netz) ausschalten.
+    https: bool = True
     csp_enabled: bool = True
-    hsts_max_age: int = 0
+    hsts_max_age: int = 31536000  # Sekunden, für die sich Browser „nur noch HTTPS“ merken; 0: nicht senden
     login_max_failures: int = 5
     login_lock_minutes: int = 5
     login_address_failures: int = 20  # Fehlversuche je Minute und Adresse; 0: nicht zählen

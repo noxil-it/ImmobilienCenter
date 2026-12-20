@@ -51,8 +51,12 @@ dazu `PUID`/`PGID` des Benutzers, dem der Ordner für Uploads gehört.
 docker compose up -d
 ```
 
-Danach ist die Anwendung auf Port 8000 erreichbar (`APP_PORT`). Die erste Anmeldung erfolgt mit `ADMIN_USERNAME` und
-`ADMIN_PASSWORD`; das Kennwort muss dabei geändert werden. Hinter einem Proxy mit HTTPS: `COOKIE_SECURE=true`.
+Danach nimmt die Anwendung auf Port 8000 Anfragen an (`APP_PORT`). Sie gehört hinter einen Reverse-Proxy mit HTTPS
+und rechnet in der Vorgabe damit (`HTTPS=true`): Anmelden geht dann nur über die Adresse des Proxys. Was dort und in
+`.env` einzustellen ist, steht in [docs/HTTPS.md](docs/HTTPS.md). Ohne HTTPS, etwa zum Ausprobieren im eigenen Netz:
+`HTTPS=false`.
+
+Die erste Anmeldung erfolgt mit `ADMIN_USERNAME` und `ADMIN_PASSWORD`; das Kennwort muss dabei geändert werden.
 
 Erste Schritte in der Oberfläche: Häuser und Wohnungen anlegen, Mietverträge eintragen, unter „Speicherorte“ die
 Freigabe mit den Unterlagen einbinden, unter „Einstellungen“ den Absender der Abrechnungen eintragen.
@@ -68,4 +72,4 @@ docker compose exec db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > ic.s
 
 ## Entwicklung
 
-Tests, Beispieldaten und Übungsfreigabe: [docs/ENTWICKLUNG.md](docs/ENTWICKLUNG.md). Änderungen: [CHANGES.md](CHANGES.md).
+Tests, Beispieldaten und Übungsfreigabe: [docs/ENTWICKLUNG.md](docs/ENTWICKLUNG.md). Reverse-Proxy: [docs/HTTPS.md](docs/HTTPS.md). Änderungen: [CHANGES.md](CHANGES.md).

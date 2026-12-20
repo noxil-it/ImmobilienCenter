@@ -1,5 +1,12 @@
 # ImmobilienCenter – Änderungen
 
+## 0.2.0 (20.12.2026)
+
+- Betrieb hinter einem Reverse-Proxy mit HTTPS ist die Vorgabe (`HTTPS=true`): alle Cookies nur über HTTPS,
+  `Strict-Transport-Security`, Umleitung von Aufrufen über HTTP, Hinweis auf der Anmeldeseite ([docs/HTTPS.md](docs/HTTPS.md))
+- `COOKIE_SECURE` entfällt. Wer ohne HTTPS arbeitet, setzt `HTTPS=false`
+- Fehlgeschlagene Anmeldungen stehen mit der Adresse des Aufrufers im Protokoll
+
 ## 0.1.0 (20.12.2026)
 
 Erster Stand.

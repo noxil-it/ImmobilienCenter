@@ -2,6 +2,7 @@
 
 import logging
 import mimetypes
+import re
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from urllib.parse import quote
@@ -59,6 +60,30 @@ CSP = "; ".join((
     "img-src 'self' data:", "font-src 'self' data:", "connect-src 'self'", "frame-src 'self'", "object-src 'none'",
     "base-uri 'self'", "form-action 'self'",
 ))
+
+
+_HOST = re.compile(r"[A-Za-z0-9.-]{1,253}(:\d{1,5})?|\[[0-9A-Fa-f:.]{2,45}\](:\d{1,5})?")
+
+
+def _forwarded_http(request: Request) -> bool:
+    """Der Reverse-Proxy meldet, dass der Aufruf bei ihm über HTTP ankam (X-Forwarded-Proto: http).
+
+    Gelesen wird die Kopfzeile selbst, nicht das von uvicorn übernommene Protokoll: Fehlt sie oder steht der Proxy
+    nicht in FORWARDED_ALLOW_IPS, wird nicht umgeleitet. Eine Schleife aus Umleitungen kann so nicht entstehen, und
+    wer die Kopfzeile fälscht, leitet nur sich selbst auf HTTPS um.
+    """
+    return request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "http"
+
+
+def _https_url(request: Request) -> str:
+    """Dieselbe Adresse über HTTPS. Der Name kommt vom Proxy (X-Forwarded-Host) oder aus der Anfrage."""
+    host = request.headers.get("x-forwarded-host", "").split(",")[0].strip() or request.headers.get("host", "")
+    if not _HOST.fullmatch(host):
+        host = request.url.netloc
+    if host.endswith(":80"):
+        host = host[:-3]
+    query = f"?{request.url.query}" if request.url.query else ""
+    return f"https://{host}{request.url.path}{query}"
 
 
 def _wants_json(request: Request) -> bool:
@@ -145,14 +170,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
-        response = await call_next(request)
+        if settings.https and _forwarded_http(request):
+            # Der Proxy hat den Aufruf über HTTP angenommen: auf dieselbe Adresse über HTTPS umleiten
+            response = RedirectResponse(_https_url(request), status_code=308)
+        else:
+            response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "same-origin")
         if settings.csp_enabled and response.headers.get("content-type", "").startswith("text/html"):
             framed = "'self'" if response.headers["X-Frame-Options"].upper() == "SAMEORIGIN" else "'none'"
             response.headers.setdefault("Content-Security-Policy", f"{CSP}; frame-ancestors {framed}")
-        if settings.hsts_max_age > 0:  # Browser beachten das nur über HTTPS und nur unter einem Namen
+        if settings.https:
+            # jedes Cookie nur über HTTPS, auch die Meldung nach einem Formular und das Löschen beim Abmelden
+            response.raw_headers[:] = [
+                (name, value + b"; Secure") if name == b"set-cookie" and b"; secure" not in value.lower()
+                else (name, value) for name, value in response.raw_headers]
+        if settings.https and settings.hsts_max_age > 0:  # Browser beachten das nur über HTTPS und unter einem Namen
             response.headers.setdefault("Strict-Transport-Security", f"max-age={settings.hsts_max_age}")
         return response
 

@@ -48,9 +48,9 @@ async def _login_page(request: Request, *, target: str, error: str | None = None
     token = _login_token(request)
     response = await render(request, "login.html", {
         "login_token": token, "target": target, "error": error, "username": username,
-        "has_users": request.app.state.has_users}, status_code=status_code)
+        "has_users": request.app.state.has_users, "https": request.app.state.settings.https}, status_code=status_code)
     response.set_cookie(LOGIN_CSRF_COOKIE, token, max_age=3600, httponly=True, samesite="lax",
-                        secure=request.app.state.settings.cookie_secure)
+                        secure=request.app.state.settings.https)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -83,14 +83,14 @@ async def login(request: Request, username: str = Form(""), password: str = Form
         user = await authenticate(conn, name, password)
         if user is None:
             state.throttle.failed(name, address)
-            log.warning("Anmeldung fehlgeschlagen", extra={"username": name[:64]})
+            log.warning("Anmeldung fehlgeschlagen", extra={"username": name[:64], "client": address})
             return await _login_page(request, target=target, error=WRONG, username=username, status_code=401)
         state.throttle.succeeded(name)
         token = await create_session(conn, user.id, state.settings.session_hours)
     log.info("Angemeldet", extra={"username": user.username})
     response = redirect("/konto" if user.must_change_password else target)
     response.set_cookie(SESSION_COOKIE, token, max_age=state.settings.session_hours * 3600, httponly=True,
-                        samesite="lax", secure=state.settings.cookie_secure)
+                        samesite="lax", secure=state.settings.https)
     response.delete_cookie(LOGIN_CSRF_COOKIE)
     return response
 

@@ -14,6 +14,8 @@
 Datenbankzugriffe sind SQL (`sqlalchemy.text`), kein ORM. Das Stylesheet `app/web/static/css/input.css` wird beim
 Bau des Images mit Tailwind zu `app.css`; Farben und Abstände stehen dort als Variablen (`--ic-…`).
 
+Die Entwicklung läuft ohne HTTPS: in `.env` `HTTPS=false` setzen.
+
 ## Tests und Lint
 
 ```bash

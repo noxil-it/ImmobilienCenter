@@ -91,6 +91,9 @@ class Client(httpx.AsyncClient):
 
 
 def make_client(engine, tmp_path=None, **settings) -> Client:
+    """Ohne Angabe läuft die App wie in der Entwicklung über HTTP; https=True prüft den Betrieb hinter einem Proxy."""
+    settings.setdefault("https", False)
     app = create_app(make_settings(tmp_path, **settings))
     app.state.engine = engine
-    return Client(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    scheme = "https" if settings["https"] else "http"
+    return Client(transport=httpx.ASGITransport(app=app), base_url=f"{scheme}://test")
