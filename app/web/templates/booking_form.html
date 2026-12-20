@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, target_select %}
+{% block title %}{{ "Buchung ändern" if booking else "Buchung erfassen" }}{% endblock %}
+{% block content %}
+<header>
+  <p class="text-sm text-muted"><a class="link" href="{{ back }}">Zurück</a></p>
+  <h1 class="page-title mt-2">{{ "Buchung ändern" if booking else "Buchung erfassen" }}</h1>
+</header>
+{% if error %}<p role="alert" class="notice notice-error mt-6">{{ error }}</p>{% endif %}
+<form method="post" class="card mt-6 p-6" x-data='{ category: {{ (f.category or "instandhaltung") | tojson }} }'>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="back" value="{{ back }}">
+  <div class="form-grid">
+    <div><label class="field-label" for="category">Art</label>
+      <select class="input" id="category" name="category" x-model="category">
+        <optgroup label="Einnahmen">{% for key, entry in booking_categories.items() if entry[1] %}<option value="{{ key }}" {{ "selected" if f.category == key }}>{{ entry[0] }}</option>{% endfor %}</optgroup>
+        <optgroup label="Ausgaben">{% for key, entry in booking_categories.items() if not entry[1] %}<option value="{{ key }}" {{ "selected" if f.category == key }}>{{ entry[0] }}</option>{% endfor %}</optgroup>
+      </select></div>
+    <div><label class="field-label" for="booked_on">Datum</label><input class="input" id="booked_on" name="booked_on" type="date" value="{{ f.booked_on }}" required></div>
+    <div class="sm:col-span-2"><label class="field-label" for="target">Objekt</label>{{ target_select(houses, units_by_house, f.target | string, blank="Haus oder Wohnung wählen") }}</div>
+    <div x-show="category !== 'miete'"><label class="field-label" for="amount">Betrag in €</label><input class="input" id="amount" name="amount" value="{{ f.amount }}" inputmode="decimal" :required="category !== 'miete'"></div>
+    <div x-show="category === 'miete'" x-cloak><label class="field-label" for="rent_cold">Kaltmiete in €</label><input class="input" id="rent_cold" name="rent_cold" value="{{ f.rent_cold }}" inputmode="decimal"></div>
+    <div x-show="category === 'miete'" x-cloak><label class="field-label" for="rent_nk">Nebenkosten in €</label><input class="input" id="rent_nk" name="rent_nk" value="{{ f.rent_nk }}" inputmode="decimal"></div>
+    <div x-show="category === 'miete'" x-cloak><label class="field-label" for="rent_heat">Heizung in €</label><input class="input" id="rent_heat" name="rent_heat" value="{{ f.rent_heat }}" inputmode="decimal"></div>
+    <div x-show="category === 'miete'" x-cloak><label class="field-label" for="rent_month">Für Monat</label><input class="input" id="rent_month" name="rent_month" value="{{ f.rent_month }}" placeholder="MM.JJJJ" inputmode="numeric" maxlength="7"></div>
+    <div x-show="category === 'miete'" x-cloak><label class="field-label" for="amount_rent">oder Gesamtbetrag in €</label><input class="input" id="amount_rent" value="{{ f.amount if f.category == 'miete' }}" inputmode="decimal" @input="document.getElementById('amount').value = $el.value"></div>
+    <div x-show="category === 'betriebskosten'" x-cloak><label class="field-label" for="cost_type_id">Kostenart</label><select class="input" id="cost_type_id" name="cost_type_id"><option value="">Keine</option>{% for c in cost_types %}<option value="{{ c.id }}" {{ "selected" if f.cost_type_id | string == c.id | string }}>{{ c.name }}</option>{% endfor %}</select></div>
+    <div class="sm:col-span-2"><label class="field-label" for="label">Bezeichnung</label><input class="input" id="label" name="label" value="{{ f.label }}" maxlength="200" placeholder="Wartung Heizung"></div>
+    <div class="sm:col-span-2"><label class="field-label" for="party">Empfänger / Zahler</label><input class="input" id="party" name="party" value="{{ f.party }}" maxlength="200"></div>
+  </div>
+  {% if document %}
+  <div class="mt-5 flex flex-wrap items-center gap-4 rounded-xl border border-line p-3 text-sm">
+    <input type="hidden" name="document_id" value="{{ document.id }}">
+    <span class="ext">{{ document.ext | ext }}</span>
+    <a class="link min-w-0 flex-1 truncate" href="/dokumente?d={{ document.id }}" target="_blank" rel="noopener">{{ document.name }}</a>
+    <label class="flex items-center gap-2 text-muted"><input type="checkbox" name="document_remove" value="1"> Beleg lösen</label>
+  </div>
+  {% endif %}
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">Speichern</button>
+    <a class="btn btn-quiet" href="{{ back }}">Abbrechen</a>
+  </div>
+</form>
+{% if booking %}
+<form method="post" action="/buchungen/{{ booking.id }}/loeschen" class="card mt-5 flex flex-wrap items-center justify-between gap-4 p-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="back" value="{{ back }}">
+  <p class="text-sm text-muted">Die Buchung verschwindet aus allen Auswertungen.</p>
+  <button type="submit" class="btn btn-danger" data-frage="Diese Buchung löschen?">Buchung löschen</button>
+</form>
+{% endif %}
+{% endblock %}

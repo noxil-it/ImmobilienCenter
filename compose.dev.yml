@@ -1,0 +1,68 @@
+# Nur für die Entwicklung, nicht Teil des veröffentlichten Stands.
+# Tests:  docker compose -f compose.yml -f compose.dev.yml --profile test run --rm tests
+# testdb ist eine Wegwerf-Datenbank im Arbeitsspeicher in einem eigenen Netz.
+# Beispieldaten in die Datenbank der laufenden Instanz (nur, wenn sie leer ist):
+#   docker compose -f compose.yml -f compose.dev.yml --profile werkzeug run --rm werkzeug python -m tools.beispieldaten daten
+# Übungsfreigabe:  docker compose -f compose.yml -f compose.dev.yml --profile smb up -d smb
+#   (Server "smb", Freigabe "immobilien", Benutzer "verwalter", Kennwort "verwalter"; nur im Netz der Container)
+
+services:
+  testdb:
+    profiles: [test]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ic_test
+      POSTGRES_USER: ic_test
+      POSTGRES_PASSWORD: ic_test
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ic_test -d ic_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [testnet]
+
+  tests:
+    profiles: [test]
+    build:
+      context: .
+      dockerfile: tools/Dockerfile.dev
+    image: immobiliencenter-dev:local
+    environment:
+      TEST_DATABASE_URL: postgresql+psycopg://ic_test:ic_test@testdb:5432/ic_test
+    volumes:
+      - ./app:/srv/ic/app:ro
+      - ./indexer:/srv/ic/indexer:ro
+      - ./shared:/srv/ic/shared:ro
+      - ./tests:/srv/ic/tests:ro
+      - ./tools:/srv/ic/tools:ro
+    depends_on:
+      testdb:
+        condition: service_healthy
+    networks: [testnet]
+
+  werkzeug:
+    profiles: [werkzeug]
+    image: immobiliencenter-dev:local
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ic}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-ic}
+    volumes:
+      - ./tools:/srv/ic/tools:ro
+      - ${SMB_DEV_DIR:-./data/smb}:/freigabe
+    networks: [backend]
+
+  smb:
+    profiles: [smb]
+    image: dperson/samba:latest
+    command: ["-u", "verwalter;verwalter", "-s", "immobilien;/freigabe;no;no;no;verwalter"]
+    environment:
+      USERID: ${PUID:-1000}    # der Dienst schreibt unter dieser Kennung, wie die Anwendung
+      GROUPID: ${PGID:-1000}
+    volumes:
+      - ${SMB_DEV_DIR:-./data/smb}:/freigabe
+    networks: [dateien]
+
+networks:
+  testnet:
+    internal: true

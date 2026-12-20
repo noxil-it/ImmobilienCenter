@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Mein Konto{% endblock %}
+{% block content %}
+<div>
+  <h1 class="page-title">Mein Konto</h1>
+  <p class="page-sub">{{ user.display_name }} · {{ user.username }} · {{ role_labels[user.role] }}</p>
+  {% if user.must_change_password %}
+  <p class="notice notice-error mt-6" role="alert">Bitte wählen Sie zuerst ein eigenes Kennwort.</p>
+  {% endif %}
+  <form method="post" action="/konto/kennwort" class="card mt-6 p-6">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h2 class="heading text-lg">Kennwort ändern</h2>
+    <div class="mt-5 grid gap-x-5 gap-y-4 md:grid-cols-3">
+      <div><label class="field-label" for="current">Bisheriges Kennwort</label><input class="input" id="current" name="current" type="password" autocomplete="current-password" required></div>
+      <div><label class="field-label" for="new">Neues Kennwort</label><input class="input" id="new" name="new" type="password" autocomplete="new-password" required></div>
+      <div><label class="field-label" for="repeat">Neues Kennwort wiederholen</label><input class="input" id="repeat" name="repeat" type="password" autocomplete="new-password" required></div>
+    </div>
+    <div class="form-actions"><button type="submit" class="btn btn-primary">Kennwort ändern</button></div>
+  </form>
+</div>
+{% endblock %}

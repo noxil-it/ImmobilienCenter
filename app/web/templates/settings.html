@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, tab_bar %}
+{% block title %}Einstellungen{% endblock %}
+{% block content %}
+<header class="page-head"><div><h1 class="page-title">Einstellungen</h1></div></header>
+<div class="mt-6">{{ tab_bar(tabs, tab, "Bereiche der Einstellungen") }}</div>
+{% if tab == "stammdaten" %}
+<form method="post" action="/einstellungen/stammdaten" class="card mt-5 p-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2 class="heading text-lg">Absender der Abrechnungen</h2>
+  <div class="form-grid mt-4">
+    {% for key, label in sender_fields.items() %}
+    <div class="{{ 'sm:col-span-2' if key in ('name', 'street', 'iban') }}"><label class="field-label" for="s-{{ key }}">{{ label }}</label><input class="input" id="s-{{ key }}" name="{{ key }}" value="{{ sender[key] }}" maxlength="200" {{ 'type=email' if key == 'email' }}></div>
+    {% endfor %}
+  </div>
+  <div class="form-actions"><button type="submit" class="btn btn-primary">Speichern</button></div>
+</form>
+{% else %}
+<section class="card mt-5">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Benutzer</th><th class="min-w-48">Name</th><th class="min-w-44">Rolle</th><th>Aktiv</th><th class="min-w-48">Neues Kennwort</th><th>Zuletzt angemeldet</th><th></th></tr></thead>
+      <tbody>
+        {% for u in users %}
+        <tr>
+          <td colspan="7" class="!p-0">
+            <form method="post" action="/einstellungen/benutzer/{{ u.id }}" class="grid grid-cols-[minmax(8rem,1fr)_minmax(12rem,1.4fr)_11rem_4rem_minmax(12rem,1.2fr)_9rem_auto] items-center gap-3 px-6 py-2">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <span class="font-medium">{{ u.username }}</span>
+              <input class="input-cell" name="display_name" value="{{ u.display_name }}" maxlength="120" aria-label="Name">
+              <select class="input-cell" name="role" aria-label="Rolle">{% for r in roles %}<option value="{{ r }}" {{ "selected" if u.role == r }}>{{ role_labels[r] }}</option>{% endfor %}</select>
+              <span><input type="checkbox" class="switch" name="active" value="1" aria-label="aktiv" {{ "checked" if u.active }}></span>
+              <input class="input-cell" name="password" type="password" autocomplete="new-password" placeholder="unverändert" aria-label="Neues Kennwort">
+              <span class="text-sm text-muted">{{ u.last_login_at | ago if u.last_login_at else "noch nie" }}</span>
+              <span class="flex justify-end gap-2"><button type="submit" class="btn btn-quiet btn-small">Speichern</button>{% if u.id != user.id %}<button type="submit" formaction="/einstellungen/benutzer/{{ u.id }}/loeschen" class="btn btn-remove btn-small" data-frage="Den Benutzer „{{ u.username }}“ löschen?" aria-label="Löschen">{{ icon("trash", "h-4 w-4") }}</button>{% endif %}</span>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+<form method="post" action="/einstellungen/benutzer" class="card mt-5 p-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2 class="heading text-lg">Benutzer anlegen</h2>
+  <div class="form-grid mt-4">
+    <div><label class="field-label" for="username">Benutzername</label><input class="input" id="username" name="username" maxlength="64" autocapitalize="none" spellcheck="false" autocomplete="off" required></div>
+    <div><label class="field-label" for="display_name">Name</label><input class="input" id="display_name" name="display_name" maxlength="120"></div>
+    <div><label class="field-label" for="role">Rolle</label><select class="input" id="role" name="role">{% for r in roles %}<option value="{{ r }}" {{ "selected" if r == "verwalter" }}>{{ role_labels[r] }}</option>{% endfor %}</select></div>
+    <div><label class="field-label" for="password">Erstes Kennwort (mind. {{ min_length }} Zeichen)</label><input class="input" id="password" name="password" type="password" autocomplete="new-password" required></div>
+  </div>
+  <div class="form-actions"><button type="submit" class="btn btn-primary">Anlegen</button></div>
+</form>
+{% endif %}
+{% endblock %}

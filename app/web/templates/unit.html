@@ -1,0 +1,256 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, money, target_select %}
+{% block title %}{{ unit.label }} · {{ unit.house_name }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="text-sm text-muted"><a class="link" href="/haeuser/{{ unit.house_id }}">{{ unit.house_name }}</a></p>
+    <h1 class="page-title mt-2">{{ unit.label }}{% if unit.tenant and unit.occupied %} <span class="text-muted">· {{ unit.tenant }}</span>{% endif %}</h1>
+    <p class="page-sub">{{ unit.position ~ " · " if unit.position }}{{ unit.area | area }}{% if unit.rooms %} · {{ unit.rooms | num(1) | replace(",0", "") }} Zimmer{% endif %}{% if unit.features %} · {{ unit.features }}{% endif %}{% if unit.extras %} · {{ unit.extras }}{% endif %}</p>
+  </div>
+  {% if user.has("verwalter") %}
+  <div class="flex flex-wrap gap-3">
+    <a class="btn btn-quiet" href="/wohnungen/{{ unit.id }}/bearbeiten">Bearbeiten</a>
+    <a class="btn btn-primary" href="/buchungen/neu?wohnung={{ unit.id }}&zurueck=/wohnungen/{{ unit.id }}">{{ icon("plus", "h-4 w-4") }}Buchung</a>
+  </div>
+  {% endif %}
+</header>
+<nav aria-label="Bereiche der Wohnung" class="mt-6 flex flex-wrap gap-2.5">
+  {% for key, label in tabs %}<a class="chip {{ 'chip-on' if key == tab }}" href="/wohnungen/{{ unit.id }}{{ '?tab=' ~ key if key != 'ueberblick' }}" {% if key == tab %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+</nav>
+
+{% if tab == "ueberblick" %}
+<section class="mt-5 grid gap-5 xl:grid-cols-3">
+  <div class="card p-6">
+    <h2 class="heading text-lg">Mieter</h2>
+    {% if unit.lease_id %}
+    <p class="mt-4 font-heading text-xl font-semibold">{{ unit.tenant }}</p>
+    <p class="mt-1 text-sm text-muted">{{ unit.persons }} {{ "Person" if unit.persons == 1 else "Personen" }}{% if unit.phone %} · {{ unit.phone }}{% endif %}{% if unit.email %} · <a class="link" href="mailto:{{ unit.email }}">{{ unit.email }}</a>{% endif %}</p>
+    {% if timeline %}
+    <div class="mt-7">
+      <div class="flex items-baseline justify-between text-sm"><span class="text-muted">Mietdauer</span><span class="font-heading text-lg font-semibold">{{ duration(unit.start_on, timeline.end) }}</span></div>
+      <div class="span-track mt-4" aria-hidden="true"><span class="bar-fill" style="width: 100%"></span>{% for mark in timeline.marks %}<span class="span-mark" style="left: {{ mark.pos }}%" title="Miete ab {{ mark.on | day }}: {{ mark.cold | eur2 }}"></span>{% endfor %}<span class="span-now"></span></div>
+      <div class="mt-3 flex justify-between text-xs text-muted"><span>seit {{ unit.start_on | day }}</span><span>{{ "heute" if timeline.open else "bis " ~ (timeline.end | day) }}</span></div>
+      {% if timeline.marks %}<p class="mt-3 text-xs text-muted">{{ timeline.marks | length }} {{ "Mietanpassung" if timeline.marks | length == 1 else "Mietanpassungen" }}, zuletzt {{ timeline.marks[-1].on | day }}</p>{% endif %}
+    </div>
+    {% else %}
+    <p class="mt-5"><span class="badge badge-off">Mietbeginn {{ unit.start_on | day }}</span></p>
+    {% endif %}
+    {% if unit.end_on %}<p class="mt-4"><span class="badge badge-warn">Mietende {{ unit.end_on | day }}</span></p>{% endif %}
+    {% else %}
+    <p class="empty mt-5 text-sm">Die Wohnung steht leer.</p>
+    {% if user.has("verwalter") %}<p class="mt-5"><a class="btn btn-primary" href="/wohnungen/{{ unit.id }}/vertrag/neu">Mietvertrag anlegen</a></p>{% endif %}
+    {% endif %}
+  </div>
+  <div class="card p-6">
+    <div class="flex items-baseline justify-between gap-3"><h2 class="heading text-lg">Mietvertrag</h2>{% if unit.lease_id %}<a class="link text-sm" href="/wohnungen/{{ unit.id }}?tab=vertrag">Einzelheiten</a>{% endif %}</div>
+    {% if unit.lease_id %}
+    <dl class="facts mt-3">
+      <div><dt>Kaltmiete</dt><dd>{{ unit.cold | eur2 }}</dd></div>
+      <div><dt>Nebenkosten-Vorauszahlung</dt><dd>{{ unit.nk | eur2 }}</dd></div>
+      <div><dt>Heizkosten-Vorauszahlung</dt><dd>{{ unit.heat | eur2 }}</dd></div>
+      <div><dt>Gesamtmiete</dt><dd class="font-semibold">{{ (unit.cold + unit.nk + unit.heat) | eur2 }}</dd></div>
+      <div><dt>Mietart</dt><dd>{{ rent_types[unit.rent_type] }}</dd></div>
+      <div><dt>Kaution</dt><dd>{{ unit.deposit | eur2 if unit.deposit is not none else "–" }}{% if unit.deposit_note %} · {{ unit.deposit_note }}{% endif %}</dd></div>
+      <div><dt>Kündigungsfrist</dt><dd>{{ unit.notice_months }} {{ "Monat" if unit.notice_months == 1 else "Monate" }}</dd></div>
+    </dl>
+    {% else %}<p class="empty mt-5 text-sm">Kein laufender Vertrag.</p>{% endif %}
+  </div>
+  <div class="card p-6">
+    <h2 class="heading text-lg">Auf einen Blick</h2>
+    <dl class="facts mt-3">
+      <div><dt>Kaltmiete je m²</dt><dd>{{ ((unit.cold / unit.area) | num(2)) ~ " €" if unit.lease_id and unit.area else "–" }}</dd></div>
+      <div><dt>Einnahmen · 12 Monate</dt><dd>{{ totals.income | eur }}</dd></div>
+      <div><dt>Ausgaben · 12 Monate</dt><dd>{{ totals.expenses | eur }}</dd></div>
+      <div><dt>Ergebnis · 12 Monate</dt><dd class="font-semibold">{{ money(totals.result) }}</dd></div>
+      <div><dt>Mieten gebucht · 12 Monate</dt><dd>{% if due %}<span class="{{ 'text-warning' if paid < due }}">{{ paid }} von {{ due }}</span>{% else %}–{% endif %}</dd></div>
+      <div><dt>Vorauszahlungen · 12 Monate</dt><dd>{{ totals.advances | eur }}</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="mt-5 grid gap-5 xl:grid-cols-3">
+  <div class="card xl:col-span-2">
+    <div class="flex flex-wrap items-baseline justify-between gap-3 px-6 pt-6 pb-3">
+      <h2 class="heading text-lg">Gewinn und Verlust je Jahr</h2>
+      <a class="link text-sm" href="/wohnungen/{{ unit.id }}/ergebnis.csv">CSV</a>
+    </div>
+    {% if by_year %}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Jahr</th><th class="num">Kaltmiete</th><th class="num">Sonstige</th><th class="num">Instandh.</th><th class="num">Modern.</th><th class="num">Reparat.</th><th class="num">Verwaltung</th><th class="num">Ergebnis</th></tr></thead>
+        <tbody>
+          {% for year, t in by_year %}
+          <tr><td>{{ year }}</td><td class="num">{{ t.cold | eur }}</td><td class="num">{{ t.other | eur }}</td><td class="num">{{ t.instandhaltung | eur }}</td><td class="num">{{ t.modernisierung | eur }}</td><td class="num">{{ t.reparatur | eur }}</td><td class="num">{{ t.verwaltung | eur }}</td><td class="num font-semibold">{{ money(t.result) }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}<p class="empty px-6 pb-6 text-sm">Noch nichts gebucht.</p>{% endif %}
+  </div>
+  <div class="card-stack">
+    <div class="card">
+      <div class="flex items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Letzte Buchungen</h2><a class="link text-sm" href="/wohnungen/{{ unit.id }}?tab=zahlungen">alle {{ booking_count }}</a></div>
+      {% if bookings %}
+      <div class="table-wrap"><table class="data-table"><tbody>
+        {% for b in bookings %}<tr><td class="whitespace-nowrap text-muted">{{ b.booked_on | day }}</td><td>{{ b.label or booking_categories[b.category][0] }}</td><td class="num font-medium">{{ money(b.amount, 2) }}</td></tr>{% endfor %}
+      </tbody></table></div>
+      {% else %}<p class="empty px-6 pb-6 text-sm">Noch nichts gebucht.</p>{% endif %}
+    </div>
+    <div class="card">
+      <div class="flex items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Dokumente</h2><a class="link text-sm" href="/wohnungen/{{ unit.id }}?tab=dokumente">alle {{ document_count }}</a></div>
+      {% if documents %}
+      <ul class="px-3 pb-3">
+        {% for d in documents %}<li><a class="flex items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-accent-surface" href="/dokumente?wohnung={{ unit.id }}&d={{ d.id }}"><span class="ext">{{ d.ext | ext }}</span><span class="min-w-0 flex-1 truncate">{{ d.name }}</span><span class="shrink-0 text-xs text-muted">{{ (d.doc_date or d.mtime) | day }}</span></a></li>{% endfor %}
+      </ul>
+      {% else %}<p class="empty px-6 pb-6 text-sm">Noch keine Dokumente.</p>{% endif %}
+    </div>
+  </div>
+</section>
+
+{% elif tab == "vertrag" %}
+{% if not leases %}
+<section class="card mt-5 p-6">
+  <p class="empty text-sm">Für diese Wohnung gibt es noch keinen Mietvertrag.</p>
+  {% if user.has("verwalter") %}<p class="mt-5"><a class="btn btn-primary" href="/wohnungen/{{ unit.id }}/vertrag/neu">Mietvertrag anlegen</a></p>{% endif %}
+</section>
+{% endif %}
+{% for lease in leases %}
+{% set current = lease.id == unit.lease_id %}
+<section class="card mt-5 p-6">
+  <div class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <h2 class="heading text-xl">{{ lease.tenant }}</h2>
+      <p class="mt-1 text-sm text-muted">{{ lease.start_on | day }} – {{ lease.end_on | day if lease.end_on else "unbefristet" }} · {{ duration(lease.start_on, lease.end_on) }} · {{ lease.persons }} {{ "Person" if lease.persons == 1 else "Personen" }}</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-3">
+      <span class="badge {{ 'badge-ok' if current and unit.occupied else 'badge-off' }}">{{ "laufend" if current and unit.occupied else ("künftig" if lease.start_on > today else "beendet") }}</span>
+      {% if user.has("verwalter") %}<a class="btn btn-quiet btn-small" href="/vertraege/{{ lease.id }}/bearbeiten">Bearbeiten</a>{% endif %}
+    </div>
+  </div>
+  <div class="mt-5 grid gap-x-10 gap-y-6 xl:grid-cols-2">
+    <dl class="facts">
+      <div><dt>Mietart</dt><dd>{{ rent_types[lease.rent_type] }}</dd></div>
+      <div><dt>Kaution</dt><dd>{{ lease.deposit | eur2 if lease.deposit is not none else "–" }}{% if lease.deposit_note %} · {{ lease.deposit_note }}{% endif %}</dd></div>
+      <div><dt>Kündigungsfrist</dt><dd>{{ lease.notice_months }} {{ "Monat" if lease.notice_months == 1 else "Monate" }}</dd></div>
+      <div><dt>Kontakt</dt><dd>{{ lease.phone or "–" }}{% if lease.email %} · {{ lease.email }}{% endif %}</dd></div>
+      {% if lease.notes %}<div><dt>Notizen</dt><dd>{{ lease.notes }}</dd></div>{% endif %}
+    </dl>
+    <div>
+      <p class="label-quiet">Miete im Verlauf</p>
+      <div class="table-wrap mt-2"><table class="data-table">
+        <thead><tr><th>Gültig ab</th><th class="num">Kaltmiete</th><th class="num">Nebenkosten</th><th class="num">Heizung</th><th>Anlass</th><th></th></tr></thead>
+        <tbody>
+          {% for term in terms[lease.id] | reverse %}
+          <tr><td class="whitespace-nowrap">{{ term.valid_from | day }}</td><td class="num">{{ term.cold | eur2 }}</td><td class="num">{{ term.nk | eur2 }}</td><td class="num">{{ term.heat | eur2 }}</td><td class="text-muted">{{ term.note }}</td>
+            <td class="text-right">{% if user.has("verwalter") and not loop.last %}<form method="post" action="/vertraege/{{ lease.id }}/miete/{{ term.id }}/loeschen"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-remove btn-small" data-frage="Die Anpassung ab {{ term.valid_from | day }} zurücknehmen?" aria-label="Anpassung löschen">{{ icon("trash", "h-4 w-4") }}</button></form>{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+    </div>
+  </div>
+  {% if user.has("verwalter") and (lease.end_on is none or lease.end_on >= today) %}
+  {% set last = terms[lease.id][-1] if terms[lease.id] else none %}
+  <form method="post" action="/vertraege/{{ lease.id }}/miete" class="mt-6 border-t border-line pt-5">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p class="label-quiet">Miete anpassen</p>
+    <div class="mt-3 grid gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-6">
+      <div><label class="field-label" for="vf{{ lease.id }}">Gültig ab</label><input class="input" id="vf{{ lease.id }}" name="valid_from" type="date" required></div>
+      <div><label class="field-label" for="co{{ lease.id }}">Kaltmiete in €</label><input class="input" id="co{{ lease.id }}" name="cold" inputmode="decimal" value="{{ last.cold | input_amount if last }}" required></div>
+      <div><label class="field-label" for="nk{{ lease.id }}">Nebenkosten in €</label><input class="input" id="nk{{ lease.id }}" name="nk" inputmode="decimal" value="{{ last.nk | input_amount if last }}" required></div>
+      <div><label class="field-label" for="he{{ lease.id }}">Heizung in €</label><input class="input" id="he{{ lease.id }}" name="heat" inputmode="decimal" value="{{ last.heat | input_amount if last }}" required></div>
+      <div><label class="field-label" for="no{{ lease.id }}">Anlass</label><input class="input" id="no{{ lease.id }}" name="note" maxlength="120" placeholder="Mieterhöhung"></div>
+      <div class="flex items-end"><button type="submit" class="btn btn-quiet w-full">Anpassen</button></div>
+    </div>
+  </form>
+  {% endif %}
+</section>
+{% endfor %}
+{% if leases and user.has("verwalter") and not unit.lease_id %}
+<p class="mt-5"><a class="btn btn-primary" href="/wohnungen/{{ unit.id }}/vertrag/neu">Neuen Mietvertrag anlegen</a></p>
+{% elif leases and user.has("verwalter") and unit.end_on %}
+<p class="mt-5"><a class="btn btn-quiet" href="/wohnungen/{{ unit.id }}/vertrag/neu">Nachmieter anlegen</a></p>
+{% endif %}
+
+{% elif tab == "zahlungen" %}
+{% if months %}
+<section class="card mt-5 p-6">
+  <h2 class="heading text-lg">Mieten der letzten 12 Monate</h2>
+  <div class="mt-4 grid grid-cols-4 gap-2 sm:grid-cols-6 xl:grid-cols-12">
+    {% for m in months %}
+    <div class="month-cell month-{{ m.state }}" title="{{ m.month | month_name }}: {{ {'paid': 'gebucht', 'open': 'nicht gebucht', 'none': 'kein Vertrag'}[m.state] }}">
+      <span class="font-medium">{{ months_short[m.month.month - 1] }}</span><span class="text-muted">{{ m.month.strftime("%y") }}</span>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="legend mt-4"><span class="inline-flex items-center gap-1.5"><span class="dot dot-ok"></span>gebucht</span><span class="inline-flex items-center gap-1.5"><span class="dot dot-warn"></span>nicht gebucht</span></p>
+</section>
+{% endif %}
+<section class="card mt-5">
+  <div class="flex flex-wrap items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Buchungen</h2><span class="text-sm text-muted">{{ booking_count }} · Summe {{ total | signed(2) }}</span></div>
+  {% if bookings %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Datum</th><th>Art</th><th>Bezeichnung</th><th>Empfänger / Zahler</th><th class="num">Betrag</th><th></th></tr></thead>
+      <tbody>
+        {% for b in bookings %}
+        <tr><td class="whitespace-nowrap">{{ b.booked_on | day }}</td><td>{{ booking_categories[b.category][0] }}</td><td>{{ b.label }}{% if b.document_id %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="/dokumente?d={{ b.document_id }}" title="Beleg: {{ b.document_name }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}</td><td>{{ b.party }}</td><td class="num font-medium">{{ money(b.amount, 2) }}</td>
+          <td class="text-right">{% if user.has("verwalter") %}<a class="link text-sm" href="/buchungen/{{ b.id }}/bearbeiten?zurueck=/wohnungen/{{ unit.id }}?tab=zahlungen">Ändern</a>{% endif %}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<p class="empty px-6 pb-6 text-sm">Noch nichts gebucht.</p>{% endif %}
+</section>
+
+{% elif tab == "nebenkosten" %}
+<section class="card mt-5">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Abrechnungen</h2></div>
+  {% if results %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Zeitraum</th><th>Mieter</th><th class="num">Tage</th><th class="num">Kosten</th><th class="num">Vorauszahlungen</th><th class="num">Ergebnis</th><th></th></tr></thead>
+      <tbody>
+        {% for r in results %}
+        <tr><td class="whitespace-nowrap"><a class="row-link" href="/nebenkosten/{{ r.statement_id }}">{{ r.period_start | day }} – {{ r.period_end | day }}</a></td><td>{{ r.tenant }}</td><td class="num">{{ r.days }}</td><td class="num">{{ r.costs | eur2 }}</td><td class="num">{{ r.advances | eur2 }}</td>
+          <td class="num font-semibold"><span class="{{ 'gain' if r.balance >= 0 else 'loss' }}">{{ "Guthaben" if r.balance >= 0 else "Nachzahlung" }} {{ (r.balance | abs) | eur2 }}</span></td>
+          <td class="text-right">{% if r.document_id %}<a class="link text-sm" href="/dokumente/{{ r.document_id }}/datei" target="_blank" rel="noopener">PDF</a>{% endif %}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<p class="empty px-6 pb-6 text-sm">Für diese Wohnung ist noch keine Abrechnung abgeschlossen.</p>{% endif %}
+</section>
+
+{% elif tab == "dokumente" %}
+<section class="card mt-5">
+  <div class="flex flex-wrap items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Dokumente zur Wohnung</h2><a class="link text-sm" href="/dokumente?wohnung={{ unit.id }}">In der Suche öffnen</a></div>
+  {% if documents %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Dokument</th><th>Art</th><th>Datum</th><th class="num">Seiten</th><th></th></tr></thead>
+      <tbody>
+        {% for d in documents %}
+        <tr><td><a class="row-link inline-flex items-center gap-3" href="/dokumente?wohnung={{ unit.id }}&d={{ d.id }}"><span class="ext">{{ d.ext | ext }}</span>{{ d.name }}</a></td><td>{{ doc_category.get(d.category, d.category) }}</td><td class="whitespace-nowrap">{{ (d.doc_date or d.mtime) | day }}</td><td class="num">{{ d.pages or "–" }}</td>
+          <td class="text-right"><a class="link text-sm" href="/dokumente/{{ d.id }}/datei" target="_blank" rel="noopener">Öffnen</a></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<p class="empty px-6 pb-6 text-sm">Noch keine Dokumente zu dieser Wohnung.</p>{% endif %}
+</section>
+{% if user.has("verwalter") %}
+<form method="post" action="/dokumente/hochladen" enctype="multipart/form-data" class="card mt-5 p-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="target" value="u:{{ unit.id }}">
+  <input type="hidden" name="back" value="/wohnungen/{{ unit.id }}?tab=dokumente">
+  <h2 class="heading text-lg">Dokument hochladen</h2>
+  <div class="mt-4 flex flex-wrap items-end gap-4">
+    <div class="min-w-64 flex-1"><label class="field-label" for="files">Dateien</label><input class="file-input" id="files" name="files" type="file" multiple required></div>
+    <div class="min-w-48"><label class="field-label" for="category">Art</label><select class="input" id="category" name="category"><option value="">Automatisch erkennen</option>{% for key, label in doc_category.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></div>
+    <button type="submit" class="btn btn-primary">Hochladen</button>
+  </div>
+</form>
+{% endif %}
+{% endif %}
+{% endblock %}

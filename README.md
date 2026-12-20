@@ -1,0 +1,71 @@
+# NOXIL ImmobilienCenter
+
+Zentrale Anlaufstelle für die Verwaltung von Mietshäusern: Häuser, Wohnungen und Mietverträge, Einnahmen und Ausgaben,
+Nebenkostenabrechnungen und alle Dokumente mit Volltextsuche. Die Anwendung läuft vollständig in Docker auf einem
+eigenen Server.
+
+## Was es kann
+
+| Bereich | Kurz |
+|---|---|
+| Übersicht | Einnahmen, Ausgaben und Ergebnis im gewählten Zeitraum, Belegung, Verlauf je Monat oder Jahr, Fristen und Hinweise |
+| Häuser | Kennzahlen je Haus, Wohnungen mit Mieter, Miete je m², Mietdauer und Ergebnis; Gewinn und Verlust je Jahr |
+| Wohnungen & Mieter | Mietvertrag auf einen Blick (Miete, Vorauszahlungen, Kaution, Kündigungsfrist), Mietdauer, Mietanpassungen im Verlauf, Zahlungen, Abrechnungen und Dokumente der Wohnung |
+| Buchungen | Mieten (aufgeteilt in Kaltmiete und Vorauszahlungen), Betriebskosten, Instandhaltung, Modernisierung, Reparaturen, Verwaltung; Mieten eines Monats mit einem Klick buchen; Beleg an der Buchung; Export als CSV |
+| Nebenkosten | Abrechnung je Haus in vier Schritten: Zeitraum, Kosten, Verteilung, Abschluss. Positionen frei wählbar (Bezeichnung, Umlageschlüssel, umlagefähig ja/nein, Beleg), eigener Katalog der Kostenarten. Verteilung nach Wohnfläche, Personen, Einheiten, Verbrauch, Miteigentumsanteilen oder direkt je Wohnung, bei Mieterwechsel nach Tagen; Leerstand trägt der Eigentümer. Ergebnis als PDF je Mietverhältnis, auf Wunsch mit Belegübersicht und Ablage im Ordner des Hauses |
+| Dokumente | Volltextsuche über alle Dateien der Speicherorte und alle hochgeladenen Dateien (PDF, Word, Excel, Text, Bilder; Scans über Texterkennung), Filter nach Art, Haus und Jahr, Vorschau, Zuordnung zu Haus und Wohnung |
+| Statistiken | Auswertung über alle Häuser, je Haus und je Wohnung: Ergebnis im Vergleich, Kostenstruktur, Ergebnis je m², Gewinn und Verlust der Jahre; Export als CSV |
+| Speicherorte | SMB-Freigaben in der Oberfläche einbinden, mit Verbindungstest; die Ordner der obersten Ebene werden den Häusern zugeordnet |
+
+**Ergebnis** heißt überall: Kaltmiete und sonstige Einnahmen abzüglich Instandhaltung, Modernisierung, Reparaturen,
+Verwaltung und nicht umlagefähiger Kosten. Umlagefähige Betriebskosten und die Vorauszahlungen der Mieter laufen durch
+und zählen nicht mit.
+
+**Rollen:** Leser sehen alles, Verwalter pflegen Daten, Administratoren verwalten zusätzlich Speicherorte, Benutzer und
+Stammdaten und dürfen Häuser, Wohnungen und Verträge löschen.
+
+## Aufbau
+
+| Dienst | Aufgabe |
+|---|---|
+| `app` | Oberfläche; bringt die Datenbank beim Start auf den aktuellen Stand |
+| `db` | PostgreSQL 16 |
+| `indexer` | gleicht die Freigaben ab und liest den Text der Dokumente, bei Scans mit Texterkennung |
+
+`app` und `indexer` laufen aus demselben Image. Die Freigaben werden nicht am Server eingehängt: Beide Dienste
+sprechen SMB 2/3 direkt, die Container brauchen dafür keine Sonderrechte. Kennwörter der Freigaben liegen
+verschlüsselt in der Datenbank (Schlüssel: `SETTINGS_KEY` in `.env`).
+
+## Installation
+
+Voraussetzung: Linux auf x86-64 mit Docker Engine und Docker Compose v2.
+
+```bash
+cp .env.example .env
+```
+
+In `.env` mindestens setzen: `POSTGRES_PASSWORD`, `SETTINGS_KEY` (`openssl rand -base64 48`), `ADMIN_PASSWORD`,
+dazu `PUID`/`PGID` des Benutzers, dem der Ordner für Uploads gehört.
+
+```bash
+docker compose up -d
+```
+
+Danach ist die Anwendung auf Port 8000 erreichbar (`APP_PORT`). Die erste Anmeldung erfolgt mit `ADMIN_USERNAME` und
+`ADMIN_PASSWORD`; das Kennwort muss dabei geändert werden. Hinter einem Proxy mit HTTPS: `COOKIE_SECURE=true`.
+
+Erste Schritte in der Oberfläche: Häuser und Wohnungen anlegen, Mietverträge eintragen, unter „Speicherorte“ die
+Freigabe mit den Unterlagen einbinden, unter „Einstellungen“ den Absender der Abrechnungen eintragen.
+
+## Sicherung
+
+Zu sichern sind das Volume `pgdata` (Datenbank), der Ordner `UPLOAD_DIR` (hochgeladene Dateien und erzeugte
+Abrechnungen) und die Datei `.env` (ohne `SETTINGS_KEY` sind die Kennwörter der Freigaben nicht lesbar).
+
+```bash
+docker compose exec db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > ic.sql
+```
+
+## Entwicklung
+
+Tests, Beispieldaten und Übungsfreigabe: [docs/ENTWICKLUNG.md](docs/ENTWICKLUNG.md). Änderungen: [CHANGES.md](CHANGES.md).

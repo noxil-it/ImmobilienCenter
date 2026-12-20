@@ -1,0 +1,184 @@
+"""ImmobilienCenter: Start der Web-Anwendung."""
+
+import logging
+import mimetypes
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+from urllib.parse import quote
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+from starlette.exceptions import HTTPException
+
+from app.auth.deps import SESSION_COOKIE, Forbidden, NotAuthenticated, PasswordChangeRequired, current_session
+from app.auth.service import LoginThrottle, ensure_first_admin
+from app.bodylimit import BodyLimit, role_of
+from app.config import Settings, get_settings
+from app.logsetup import RequestContextMiddleware, setup_logging
+from app.web.auth_pages import router as auth_router
+from app.web.booking_pages import router as booking_router
+from app.web.common import STATIC_DIR, render
+from app.web.doc_pages import router as doc_router
+from app.web.estate_pages import router as estate_router
+from app.web.nk_pages import router as nk_router
+from app.web.overview_pages import router as overview_router
+from app.web.settings_pages import router as settings_router
+from app.web.share_pages import router as share_router
+from shared.secretbox import SecretBox
+
+mimetypes.add_type("font/woff2", ".woff2")  # fehlt in der Typliste von Python 3.12
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+log = logging.getLogger("ic.app")
+ENGINE_ARGS = {"options": "-c jit=off"}
+
+
+def read_version() -> str:
+    path = Path(__file__).resolve().parent.parent / "VERSION"
+    return path.read_text(encoding="utf-8").strip() if path.exists() else "unbekannt"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings: Settings = app.state.settings
+    if getattr(app.state, "engine", None) is None:  # Tests setzen ihre eigene Verbindung
+        app.state.engine = create_async_engine(settings.database_url, pool_pre_ping=True, connect_args=ENGINE_ARGS,
+                                                hide_parameters=True)  # keine Inhalte in Fehlermeldungen und Logs
+    app.state.has_users = await ensure_first_admin(app.state.engine, settings)
+    try:
+        yield
+    finally:
+        await app.state.engine.dispose()
+
+
+CSP = "; ".join((
+    "default-src 'self'", "script-src 'self' 'unsafe-inline' 'unsafe-eval'", "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:", "font-src 'self' data:", "connect-src 'self'", "frame-src 'self'", "object-src 'none'",
+    "base-uri 'self'", "form-action 'self'",
+))
+
+
+def _wants_json(request: Request) -> bool:
+    return request.url.path.startswith("/api/") or "application/json" in request.headers.get("accept", "")
+
+
+async def _session_for_page(request: Request):
+    """Die Sitzung für eine Fehlerseite. Bei einer Adresse, die es nicht gibt, hat keine Route sie geladen: Ohne
+    sie stünde die Fehlerseite ohne Navigation da, als wäre niemand angemeldet."""
+    if getattr(request.state, "session", None) is None and request.cookies.get(SESSION_COOKIE):
+        with suppress(Exception):
+            await current_session(request)
+    return getattr(request.state, "session", None)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    setup_logging(settings.log_level)
+
+    app = FastAPI(title="ImmobilienCenter", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.settings = settings
+    app.state.box = SecretBox(settings.settings_key)
+    app.state.version = read_version()
+    app.state.engine = None
+    app.state.has_users = True
+    app.state.throttle = LoginThrottle(settings.login_max_failures, settings.login_lock_minutes,
+                                       settings.login_address_failures)
+    app.add_middleware(BodyLimit)  # Größe der Anfragen, noch vor dem Lesen des Inhalts
+    app.add_middleware(RequestContextMiddleware)
+
+    @app.exception_handler(NotAuthenticated)
+    async def not_authenticated(request: Request, exc: NotAuthenticated):
+        if _wants_json(request):
+            return JSONResponse({"detail": "Nicht angemeldet"}, status_code=401)
+        target = request.url.path if request.method == "GET" else "/"
+        if request.method == "GET" and request.url.query:
+            target += "?" + request.url.query
+        return RedirectResponse(f"/anmelden?weiter={quote(target)}", status_code=303)
+
+    @app.exception_handler(PasswordChangeRequired)
+    async def password_change_required(request: Request, exc: PasswordChangeRequired):
+        if _wants_json(request):
+            return JSONResponse({"detail": "Bitte zuerst das Kennwort ändern"}, status_code=403)
+        return RedirectResponse("/konto", status_code=303)
+
+    @app.exception_handler(Forbidden)
+    async def forbidden(request: Request, exc: Forbidden):
+        if _wants_json(request):
+            return JSONResponse({"detail": exc.message}, status_code=403)
+        return await render(request, "error.html", {"title": "Kein Zugriff", "message": exc.message},
+                            session=getattr(request.state, "session", None), status_code=403)
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request: Request, exc: HTTPException):
+        if _wants_json(request):
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+        title = "Nicht gefunden" if exc.status_code == 404 else "Das hat nicht geklappt"
+        message = {"Not Found": "Diese Seite gibt es nicht.",
+                   "Method Not Allowed": "Diese Adresse lässt sich so nicht aufrufen."}.get(exc.detail, str(exc.detail))
+        return await render(request, "error.html", {"title": title, "message": message},
+                            session=await _session_for_page(request), status_code=exc.status_code)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError):
+        """Ein Wert in der Adresse oder im Formular passt nicht (etwa ?haus=abc): Fehlerseite statt JSON."""
+        message = "Die Anfrage enthält einen ungültigen oder unvollständigen Wert."
+        if _wants_json(request):
+            return JSONResponse({"detail": message}, status_code=422)
+        return await render(request, "error.html", {"title": "Das hat nicht geklappt", "message": message},
+                            session=await _session_for_page(request), status_code=422)
+
+    @app.exception_handler(Exception)
+    async def unexpected(request: Request, exc: Exception):
+        """Unerwarteter Fehler: Die Ursache steht mit der Request-ID im Log, die Seite bleibt freundlich."""
+        log.error("Unerwarteter Fehler", extra={"path": request.url.path, "error_type": type(exc).__name__}, exc_info=exc)
+        if _wants_json(request):
+            return JSONResponse({"detail": "Interner Fehler"}, status_code=500)
+        message = "Ein unerwarteter Fehler ist aufgetreten. Bitte versuchen Sie es noch einmal."
+        try:
+            return await render(request, "error.html", {"title": "Das hat nicht geklappt", "message": message},
+                                session=getattr(request.state, "session", None), status_code=500)
+        except Exception:  # auch die Fehlerseite ließ sich nicht aufbauen
+            return PlainTextResponse(message, status_code=500)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        if settings.csp_enabled and response.headers.get("content-type", "").startswith("text/html"):
+            framed = "'self'" if response.headers["X-Frame-Options"].upper() == "SAMEORIGIN" else "'none'"
+            response.headers.setdefault("Content-Security-Policy", f"{CSP}; frame-ancestors {framed}")
+        if settings.hsts_max_age > 0:  # Browser beachten das nur über HTTPS und nur unter einem Namen
+            response.headers.setdefault("Strict-Transport-Security", f"max-age={settings.hsts_max_age}")
+        return response
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon():
+        return FileResponse(STATIC_DIR / "img" / "favicon.svg", media_type="image/svg+xml",
+                            headers={"Cache-Control": "public, max-age=86400"})
+
+    @app.get("/api/health", include_in_schema=False)
+    async def health(request: Request) -> JSONResponse:
+        """Zustandsabfrage für Docker und Betreiber. Ohne Anmeldung erreichbar, deshalb ohne Einzelheiten; die
+        Version nennt sie nur einer angemeldeten Sitzung."""
+        try:
+            async with app.state.engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+            db_ok = True
+        except Exception:
+            db_ok = False
+        answer = {"status": "ok" if db_ok else "degraded", "db": db_ok}
+        with suppress(Exception):
+            if db_ok and await role_of(request):
+                answer["version"] = app.state.version
+        return JSONResponse(answer, status_code=200 if db_ok else 503)
+
+    for router in (auth_router, overview_router, estate_router, booking_router, nk_router, doc_router, share_router,
+                   settings_router):
+        app.include_router(router)
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    return app

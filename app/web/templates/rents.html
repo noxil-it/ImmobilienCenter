@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Mieten buchen{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="text-sm text-muted"><a class="link" href="/buchungen">Buchungen</a></p>
+    <h1 class="page-title mt-2">Mieten {{ month | month_name }}</h1>
+    <p class="page-sub">{{ booked | length }} gebucht · {{ due | length }} offen{% if due %} · {{ total | eur2 }} erwartet{% endif %}</p>
+  </div>
+  <nav aria-label="Monat" class="flex gap-2">
+    <a class="btn btn-quiet" href="/buchungen/mieten?monat={{ previous.strftime('%Y-%m') }}">{{ icon("left", "h-4 w-4") }}{{ previous | month_name }}</a>
+    <a class="btn btn-quiet" href="/buchungen/mieten?monat={{ following.strftime('%Y-%m') }}">{{ following | month_name }}{{ icon("right", "h-4 w-4") }}</a>
+  </nav>
+</header>
+<form method="post" action="/buchungen/mieten" class="card mt-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="month" value="{{ month | iso }}">
+  <div class="flex flex-wrap items-center justify-between gap-3 px-6 pt-6 pb-3">
+    <h2 class="heading text-lg">Noch nicht gebucht</h2>
+    {% if due and user.has("verwalter") %}<button type="submit" class="btn btn-primary">Gewählte als eingegangen buchen</button>{% endif %}
+  </div>
+  {% if due %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th class="w-10"><span class="sr-only">Wählen</span></th><th>Mieter</th><th>Objekt</th><th class="num">Kaltmiete</th><th class="num">Nebenkosten</th><th class="num">Heizung</th><th class="num">Gesamt</th></tr></thead>
+      <tbody>
+        {% for item in due %}
+        <tr><td><input type="checkbox" name="lease" value="{{ item.lease_id }}" id="l{{ item.lease_id }}" checked {{ "disabled" if not user.has("verwalter") }}></td>
+          <td><label for="l{{ item.lease_id }}" class="font-medium">{{ item.tenant }}</label></td><td><a class="hover:underline" href="/wohnungen/{{ item.unit_id }}">{{ item.house_name }} · {{ item.unit_label }}</a></td>
+          <td class="num">{{ item.cold | eur2 }}</td><td class="num">{{ item.nk | eur2 }}</td><td class="num">{{ item.heat | eur2 }}</td><td class="num font-semibold">{{ (item.cold + item.nk + item.heat) | eur2 }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty empty-done px-6 pb-6 text-sm">Für diesen Monat ist nichts offen.</p>
+  {% endif %}
+</form>
+{% if booked %}
+<section class="card mt-5">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Gebucht</h2></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Datum</th><th>Mieter</th><th>Objekt</th><th class="num">Betrag</th></tr></thead>
+      <tbody>{% for b in booked %}<tr><td class="whitespace-nowrap">{{ b.booked_on | day }}</td><td>{{ b.party }}</td><td>{{ b.house_name }} · {{ b.unit_label }}</td><td class="num font-medium">{{ b.amount | eur2 }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

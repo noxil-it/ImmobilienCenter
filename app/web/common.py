@@ -1,0 +1,171 @@
+"""Gemeinsames für die serverseitig gerenderten Seiten: Vorlagen, Filter, Meldungen, Weiterleitungen."""
+
+import json
+import time
+from datetime import date
+from pathlib import Path
+from typing import Annotated
+from urllib.parse import quote, unquote, urlencode
+
+from fastapi import Depends, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from pydantic import BeforeValidator
+
+from app import docs, estate, fmt, hints, ledger, nk, shares
+from app.auth.deps import require
+from app.auth.service import ROLE_LABELS, ROLES, Session
+from shared import match
+
+
+def _blank_as(default):
+    return BeforeValidator(lambda value: default if isinstance(value, str) and not value.strip() else value)
+
+
+# Zahlen aus der Adresse (?haus=7). Ein leerer Wert (?haus=), wie ihn eine Auswahl mit „Alle Häuser“ beim Absenden
+# schickt, zählt wie nicht angegeben statt als Fehler.
+OptInt = Annotated[int | None, _blank_as(None)]
+
+WEB_DIR = Path(__file__).parent
+STATIC_DIR = WEB_DIR / "static"
+STATIC_VERSION = str(int(time.time()))  # hängt an den Asset-URLs, damit Browser nach einem Update neu laden
+FLASH_COOKIE = "ic_flash"
+
+templates = Jinja2Templates(directory=WEB_DIR / "templates")
+
+
+def local_target(target: str | None, fallback: str = "/") -> str:
+    """Ziel innerhalb der Anwendung, sonst fallback: für jede Adresse, die aus der Anfrage kommt und als Verweis
+    oder Weiterleitung zurückgeht. Browser lesen einen Rückstrich wie einen Schrägstrich und streichen Tab und
+    Zeilenumbruch aus Adressen."""
+    target = target or ""
+    if (target.startswith("/") and not target.startswith("//") and "\\" not in target
+            and not any(ch < " " or ch == "\x7f" for ch in target)):
+        return target
+    return fallback
+
+
+def _initials(name: str | None) -> str:
+    parts = [part for part in (name or "").replace(",", " ").split() if part[:1].isalpha()]
+    return "".join(part[0] for part in (parts[:1] + parts[-1:] if len(parts) > 1 else parts)).upper() or "?"
+
+
+def _query(base: dict, **changes) -> str:
+    """Adresszusatz aus den laufenden Filtern mit Änderungen; leere Werte fallen weg. Listen werden wiederholt."""
+    merged = {**base, **changes}
+    pairs = []
+    for key, value in merged.items():
+        if isinstance(value, (list, tuple, set)):
+            pairs.extend((key, item) for item in value)
+        elif value not in (None, "", False):
+            pairs.append((key, value))
+    return ("?" + urlencode(pairs)) if pairs else "?"
+
+
+EXT_KIND = {"pdf": "PDF", "docx": "DOCX", "doc": "DOC", "xlsx": "XLSX", "xls": "XLS", "txt": "TXT", "csv": "CSV",
+            "jpg": "JPG", "jpeg": "JPG", "png": "PNG", "tif": "TIF", "tiff": "TIF", "eml": "MAIL", "msg": "MAIL"}
+DOC_STATES = {"pending": "wird gelesen", "ok": "durchsuchbar", "ocr": "Texterkennung", "skipped": "ohne Text",
+              "error": "Fehler"}
+
+env = templates.env
+env.filters.update({
+    "eur": fmt.eur, "eur2": fmt.eur2, "signed": fmt.signed, "percent": fmt.percent, "area": fmt.area, "num": fmt.number,
+    "day": fmt.day, "month_year": fmt.month_year, "month_name": fmt.month_name, "ago": fmt.ago,
+    "filesize": fmt.filesize, "initials": _initials, "highlight": docs.highlight,
+    "ext": lambda value: EXT_KIND.get((value or "").lower(), (value or "?").upper()[:5]),
+    "input_amount": lambda value: "" if value is None else fmt.number(value, 2),
+    "input_number": lambda value: "" if value is None else fmt.number(value, 2).removesuffix(",00"),
+    "iso": lambda value: value.isoformat() if value else "",
+})
+env.globals.update({
+    "role_labels": ROLE_LABELS, "roles": ROLES, "duration": fmt.duration, "query": _query,
+    "booking_categories": ledger.CATEGORIES, "cost_groups": ledger.COST_GROUPS, "nk_keys": nk.KEYS,
+    "nk_key_units": nk.KEY_UNITS, "doc_categories": match.CATEGORIES, "doc_category": match.CATEGORY_SINGULAR,
+    "doc_states": DOC_STATES, "rent_types": estate.RENT_TYPES, "share_purposes": shares.PURPOSES,
+    "share_intervals": shares.INTERVALS, "months_short": fmt.MONTHS_SHORT,
+})
+
+# Seitenleiste: Gruppe -> (Schlüssel, Adresse, Beschriftung, mindestens diese Rolle)
+NAV = (
+    ("Verwaltung", (("overview", "/", "Übersicht", "leser"), ("houses", "/haeuser", "Häuser", "leser"),
+                    ("units", "/wohnungen", "Wohnungen & Mieter", "leser"),
+                    ("bookings", "/buchungen", "Buchungen", "leser"),
+                    ("nk", "/nebenkosten", "Nebenkosten", "leser"))),
+    ("Daten", (("documents", "/dokumente", "Dokumente", "leser"), ("stats", "/statistiken", "Statistiken", "leser"),
+               ("shares", "/speicherorte", "Speicherorte", "admin"))),
+    ("System", (("settings", "/einstellungen", "Einstellungen", "admin"),)),
+)
+
+
+def need(role: str):
+    """Abhängigkeit einer Seite: die Sitzung eines Kontos mit mindestens dieser Rolle."""
+
+    async def dependency(request: Request, _user=Depends(require(role))) -> Session:
+        return request.state.session
+
+    return dependency
+
+
+Reader = Annotated[Session, Depends(need("leser"))]
+Manager = Annotated[Session, Depends(need("verwalter"))]
+Admin = Annotated[Session, Depends(need("admin"))]
+
+
+async def render(request: Request, name: str, context: dict | None = None, *, session: Session | None = None,
+                 active: str = "", status_code: int = 200) -> HTMLResponse:
+    """Seite rendern. Eine wartende Meldung (siehe redirect) wird angezeigt und danach verworfen."""
+    flash = None
+    raw = request.cookies.get(FLASH_COOKIE)
+    if raw:
+        try:
+            flash = json.loads(unquote(raw))
+        except ValueError:
+            flash = None
+    nav_groups, counts = [], None
+    if session is not None:
+        for label, entries in NAV:
+            shown = [(key, href, title) for key, href, title, role in entries if session.user.has(role)]
+            if shown:
+                nav_groups.append((label, shown))
+        try:
+            async with request.app.state.engine.connect() as conn:
+                counts = await hints.nav(conn, date.today())
+        except Exception:  # noqa: BLE001 - die Seite (auch die Fehlerseite) steht auch ohne die Zahlen
+            counts = None
+    values = {
+        "active": active, "v": STATIC_VERSION, "version": request.app.state.version if session else "",
+        "flash": flash, "user": session.user if session else None,
+        "csrf_token": session.csrf_token if session else "",
+        "theme_pref": session.user.theme if session else "", "nav_groups": nav_groups, "nav": counts,
+        "today": date.today(),
+        **(context or {}),
+    }
+    response = templates.TemplateResponse(request, name, values, status_code=status_code)
+    if raw:
+        response.delete_cookie(FLASH_COOKIE)
+    return response
+
+
+def redirect(url: str, *, ok: str | None = None, error: str | None = None) -> RedirectResponse:
+    """Nach einem Formular zurück auf eine Seite (POST-Redirect-GET), optional mit einer Meldung."""
+    response = RedirectResponse(url, status_code=303)
+    if ok or error:
+        value = quote(json.dumps({"kind": "ok" if ok else "error", "text": ok or error}))
+        response.set_cookie(FLASH_COOKIE, value, max_age=60, httponly=True, samesite="lax")
+    return response
+
+
+def csv_response(name: str, header: list[str], rows: list[list]):
+    """Tabelle als CSV für Excel: Semikolon, deutsche Zahlen, UTF-8 mit Kennung."""
+    import csv
+    import io
+
+    from fastapi.responses import Response
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
+    writer.writerow(header)
+    for row in rows:
+        writer.writerow(["" if cell is None else cell for cell in row])
+    return Response("\ufeff" + buffer.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})

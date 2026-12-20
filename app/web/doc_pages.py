@@ -1,0 +1,159 @@
+"""Dokumente: Volltextsuche mit Filtern, Vorschau, Öffnen, Zuordnen und Hochladen."""
+
+import asyncio
+from datetime import date
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response, StreamingResponse
+from sqlalchemy import text
+
+from app import docs, estate, fmt, shares
+from app.auth.deps import csrf_protect
+from app.estate import Invalid
+from app.web.common import Manager, OptInt, Reader, local_target, redirect, render
+from shared import smb
+
+router = APIRouter(include_in_schema=False)
+
+
+def _filters(q, haus, art, jahr, ocr, ohne, sort) -> dict:
+    return {"q": q.strip(), "haus": haus, "art": [a for a in art if a in docs.CATEGORIES], "jahr": jahr,
+            "ocr": "" if ocr else "0", "ohne": "1" if ohne else "", "sort": sort if sort in docs.SORTS else ""}
+
+
+@router.get("/dokumente")
+async def documents(request: Request, session: Reader, q: str = "", haus: list[int] = Query(default=[]),
+                    art: list[str] = Query(default=[]), jahr: list[int] = Query(default=[]), ocr: str = "1",
+                    ohne: str = "", sort: str = "", seite: int = 1, d: OptInt = None, wohnung: OptInt = None):
+    today = date.today()
+    page = max(1, seite)
+    filters = _filters(q[:200], haus, art, jahr, ocr != "0", bool(ohne), sort)
+    async with request.app.state.engine.connect() as conn:
+        result = await docs.search(conn, filters["q"], houses=haus, unit_id=wohnung, categories=filters["art"],
+                                   years=jahr, ocr=ocr != "0", unassigned=bool(ohne), sort=filters["sort"] or "relevanz",
+                                   offset=(page - 1) * docs.PAGE_SIZE)
+        houses = await estate.houses(conn, today)
+        counts = await docs.counts(conn)
+        selected = await docs.get(conn, d) if d else None
+        if selected is None and result["rows"] and not d:
+            selected = await docs.get(conn, result["rows"][0].id)
+        bookings = await docs.linked_bookings(conn, selected.id) if selected else []
+        units = await estate.units(conn, today) if selected and session.user.has("verwalter") else []
+    if wohnung:
+        filters["wohnung"] = wohnung
+    return await render(request, "documents.html", {
+        **result, "filters": filters, "houses": houses, "counts": counts, "selected": selected,
+        "selected_path": docs.display_path(selected) if selected else "", "bookings": bookings, "page": page,
+        "pages": max(1, -(-result["total"] // docs.PAGE_SIZE)),
+        "units_by_house": {house.id: [unit for unit in units if unit.house_id == house.id] for house in houses},
+        "years": sorted(result["facets"]["year"], reverse=True)[:8], "sorts": docs.SORTS,
+        "upload_max_mb": request.app.state.settings.upload_max_mb,
+    }, session=session, active="documents")
+
+
+async def _document(request: Request, document_id: int):
+    async with request.app.state.engine.connect() as conn:
+        row = await docs.get(conn, document_id)
+        share = await shares.get(conn, row.share_id) if row is not None and row.share_id else None
+    if row is None:
+        raise HTTPException(404, "Dieses Dokument gibt es nicht.")
+    return row, share
+
+
+@router.get("/dokumente/{document_id}/datei")
+async def document_file(request: Request, session: Reader, document_id: int, laden: str = ""):
+    """Die Datei selbst: PDF, Bilder und Text zeigt der Browser, alles andere lädt er herunter."""
+    row, share = await _document(request, document_id)
+    state = request.app.state
+    if row.share_id is None and not docs.local_path(state.settings.upload_dir, row).is_file():
+        raise HTTPException(404, "Die Datei liegt nicht mehr in der Ablage.")
+    if row.share_id is not None:
+        try:
+            exists = await asyncio.to_thread(smb.is_file, shares.target(share, state.box), row.path)
+        except Exception as exc:  # noqa: BLE001 - Meldung für die Fehlerseite
+            raise HTTPException(502, f"Der Speicherort antwortet nicht: {str(exc) if isinstance(exc, smb.SmbError) else smb.describe(exc)}") from None
+        if not exists:
+            raise HTTPException(404, "Die Datei liegt nicht mehr auf der Freigabe. Der nächste Abgleich trägt sie aus.")
+    media = docs.INLINE_TYPES.get(row.ext.lower())
+    inline = media is not None and not laden
+    headers = {"Content-Disposition": f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quote(row.name)}",
+               "X-Frame-Options": "SAMEORIGIN", "Cache-Control": "private, no-store",
+               # eine Datei aus fremder Hand führt im Browser nichts aus
+               "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
+                                          "object-src 'self'; frame-ancestors 'self'; sandbox"}
+    if inline and row.ext.lower() == "pdf":
+        del headers["Content-Security-Policy"]  # die PDF-Anzeige des Browsers braucht ihre eigenen Mittel
+    return StreamingResponse(docs.chunks(row, share, state.box, state.settings.upload_dir),
+                             media_type=media if inline else "application/octet-stream", headers=headers)
+
+
+@router.get("/dokumente/{document_id}/vorschau.jpg")
+async def document_thumb(request: Request, session: Reader, document_id: int):
+    async with request.app.state.engine.connect() as conn:
+        image = (await conn.execute(text("SELECT image FROM document_thumbs WHERE document_id = :id"),
+                                    {"id": document_id})).scalar_one_or_none()
+    if image is None:
+        raise HTTPException(404, "Keine Vorschau")
+    return Response(bytes(image), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
+
+
+@router.post("/dokumente/{document_id}/zuordnen", dependencies=[Depends(csrf_protect)])
+async def document_assign(request: Request, session: Manager, document_id: int):
+    form = await request.form()
+    back = local_target(str(form.get("back") or ""), "/dokumente")
+    kind, _, number = str(form.get("target") or "").partition(":")
+    try:
+        value = fmt.parse_int(number)
+        async with request.app.state.engine.begin() as conn:
+            await docs.assign(conn, document_id, house_id=value if kind == "h" else None,
+                              unit_id=value if kind == "u" else None, category=str(form.get("category") or ""),
+                              doc_date=fmt.parse_date(form.get("doc_date")))
+    except (Invalid, ValueError) as exc:
+        return redirect(back, error=str(exc) if isinstance(exc, Invalid) else "Das Datum ist nicht lesbar.")
+    return redirect(back, ok="Das Dokument ist zugeordnet.")
+
+
+@router.post("/dokumente/{document_id}/neu-lesen", dependencies=[Depends(csrf_protect)])
+async def document_reindex(request: Request, session: Manager, document_id: int):
+    form = await request.form()
+    async with request.app.state.engine.begin() as conn:
+        await conn.execute(text("UPDATE documents SET state = 'pending', error = '', tries = 0 WHERE id = :id"),
+                           {"id": document_id})
+    return redirect(local_target(str(form.get("back") or ""), "/dokumente"), ok="Das Dokument wird neu gelesen.")
+
+
+@router.post("/dokumente/{document_id}/loeschen", dependencies=[Depends(csrf_protect)])
+async def document_delete(request: Request, session: Manager, document_id: int):
+    state = request.app.state
+    async with state.engine.begin() as conn:
+        done = await docs.delete(conn, state.settings.upload_dir, document_id)
+    if not done:
+        return redirect("/dokumente", error="Dateien auf einer Freigabe löscht die Anwendung nicht.")
+    return redirect("/dokumente", ok="Das Dokument ist gelöscht.")
+
+
+@router.post("/dokumente/hochladen", dependencies=[Depends(csrf_protect)])
+async def document_upload(request: Request, session: Manager):
+    state = request.app.state
+    form = await request.form()
+    back = local_target(str(form.get("back") or ""), "/dokumente")
+    kind, _, number = str(form.get("target") or "").partition(":")
+    value = int(number) if number.isdigit() else None
+    files = [item for item in form.getlist("files") if getattr(item, "filename", "")]
+    if not files:
+        return redirect(back, error="Bitte mindestens eine Datei wählen.")
+    limit = state.settings.upload_max_mb << 20
+    stored = 0
+    async with state.engine.begin() as conn:
+        for upload in files:
+            data = await upload.read(limit + 1)
+            if len(data) > limit:
+                return redirect(back, error=f"„{upload.filename}“ ist größer als {state.settings.upload_max_mb} MB.")
+            if not data:
+                continue
+            await docs.store(conn, state.settings.upload_dir, name=upload.filename, data=data,
+                             house_id=value if kind == "h" else None, unit_id=value if kind == "u" else None,
+                             category=str(form.get("category") or "") or None, user_id=session.user.id)
+            stored += 1
+    return redirect(back, ok=f"{stored} {'Datei' if stored == 1 else 'Dateien'} hochgeladen. Der Text wird gleich gelesen.")

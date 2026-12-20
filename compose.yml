@@ -1,0 +1,101 @@
+# NOXIL ImmobilienCenter: Anwendung, Datenbank und Indexer.
+# Einstellungen stehen in .env (Vorlage: .env.example).
+name: immobiliencenter
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ic}
+      POSTGRES_USER: ${POSTGRES_USER:-ic}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD in .env setzen}
+      TZ: ${TZ:-Europe/Berlin}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    mem_limit: ${DB_MEM_LIMIT:-1g}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [backend]
+
+  app:
+    image: ghcr.io/noxil-it/immobiliencenter:${IC_VERSION:-latest}
+    build:
+      context: .
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    # Härtung: Dateisystem des Containers nur lesbar, keine Sonderrechte. Geschrieben wird nur in den
+    # eingehängten Ordner und nach /tmp (Zwischenablage beim Hochladen).
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment: &umgebung
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ic}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-ic}
+      SETTINGS_KEY: ${SETTINGS_KEY:-}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      PASSWORD_MIN_LENGTH: ${PASSWORD_MIN_LENGTH:-10}
+      SESSION_HOURS: ${SESSION_HOURS:-12}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      CSP_ENABLED: ${CSP_ENABLED:-true}
+      HSTS_MAX_AGE: ${HSTS_MAX_AGE:-0}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+      LOGIN_MAX_FAILURES: ${LOGIN_MAX_FAILURES:-5}
+      LOGIN_LOCK_MINUTES: ${LOGIN_LOCK_MINUTES:-5}
+      LOGIN_ADDRESS_FAILURES: ${LOGIN_ADDRESS_FAILURES:-20}
+      UPLOAD_MAX_MB: ${UPLOAD_MAX_MB:-100}
+      UPLOAD_REQUEST_MAX_MB: ${UPLOAD_REQUEST_MAX_MB:-512}
+      OCR_ENABLED: ${OCR_ENABLED:-true}
+      OCR_LANGS: ${OCR_LANGS:-deu+eng}
+      OCR_MAX_PAGES: ${OCR_MAX_PAGES:-40}
+      INDEX_MAX_MB: ${INDEX_MAX_MB:-200}
+      PARSE_TIMEOUT_S: ${PARSE_TIMEOUT_S:-300}
+      TZ: ${TZ:-Europe/Berlin}
+    volumes:
+      - /tmp
+      - ${UPLOAD_DIR:-./data/uploads}:/data/uploads
+    ports:
+      - "${APP_BIND:-0.0.0.0}:${APP_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=5)"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+      start_period: 20s
+    # dateien: zu den Dateiservern (Verbindung testen, Dokumente öffnen, Abrechnungen ablegen)
+    networks: [backend, frontend, dateien]
+
+  indexer:
+    image: ghcr.io/noxil-it/immobiliencenter:${IC_VERSION:-latest}
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["python", "-m", "indexer.service"]
+    environment: *umgebung
+    volumes:
+      - /tmp
+      - ${UPLOAD_DIR:-./data/uploads}:/data/uploads:ro
+    mem_limit: ${INDEXER_MEM_LIMIT:-2g}
+    depends_on:
+      app:
+        condition: service_healthy   # die App legt das Datenbankschema an
+    networks: [backend, dateien]
+
+volumes:
+  pgdata:
+
+networks:
+  backend:
+    internal: true
+  frontend: {}
+  # Netz nach außen zu den Dateiservern (Freigaben über SMB)
+  dateien: {}

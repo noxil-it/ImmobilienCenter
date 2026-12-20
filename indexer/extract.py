@@ -1,0 +1,169 @@
+"""Text und Vorschaubild einer Datei lesen. Läuft als eigener Prozess, damit eine kaputte Datei den Dienst nicht
+aufhält (indexer/service.py startet ihn mit einer Frist):
+
+    python -m indexer.extract <Datei> <Endung> <Ergebnis.json> <Vorschau.jpg> <ocr 0|1> <Sprachen> <höchstens Seiten>
+
+Ergebnis: {"pages": [Text je Seite], "count": Seiten der Datei, "ocr": Texterkennung benutzt?, "skipped": Grund}.
+PDF: der enthaltene Text; Seiten ohne Text (Scans) gehen durch die Texterkennung. Bilder: Texterkennung.
+Word, Excel und Textdateien: ihr Text als eine Seite je Blatt bzw. als ganzes Dokument.
+"""
+
+import io
+import json
+import subprocess
+import sys
+
+TEXT_EXTS = {"txt", "md", "csv", "log", "eml"}
+IMAGE_EXTS = {"jpg", "jpeg", "png", "tif", "tiff", "bmp", "gif", "webp"}
+SUPPORTED = TEXT_EXTS | IMAGE_EXTS | {"pdf", "docx", "xlsx"}
+MIN_TEXT = 24  # weniger Zeichen auf einer PDF-Seite: vermutlich ein Scan
+THUMB_WIDTH = 560
+OCR_SCALE = 2.0
+PAGE_CHARS = 200_000
+
+
+def clean(text: str) -> str:
+    return text.replace("\x00", " ").strip()[:PAGE_CHARS]
+
+
+def ocr_image(image, langs: str) -> str:
+    """Texterkennung mit Tesseract; ohne Programm oder bei einem Fehler kein Text."""
+    buffer = io.BytesIO()
+    image.convert("RGB").save(buffer, format="PNG")
+    try:
+        done = subprocess.run(["tesseract", "stdin", "stdout", "-l", langs, "--psm", "3"], input=buffer.getvalue(),  # noqa: S603, S607
+                              capture_output=True, timeout=120, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else ""
+
+
+def save_thumb(image, target: str) -> None:
+    image = image.convert("RGB")
+    if image.width > THUMB_WIDTH:
+        image = image.resize((THUMB_WIDTH, max(1, round(image.height * THUMB_WIDTH / image.width))))
+    image.save(target, format="JPEG", quality=78, optimize=True)
+
+
+def read_pdf(path: str, thumb: str, ocr: bool, langs: str, max_ocr_pages: int) -> dict:
+    import pypdfium2
+    from pypdf import PdfReader
+
+    texts: list[str] = []
+    try:
+        reader = PdfReader(path)
+        if reader.is_encrypted:
+            reader.decrypt("")
+        for page in reader.pages:
+            try:
+                texts.append(clean(page.extract_text() or ""))
+            except Exception:  # noqa: BLE001 - eine kaputte Seite soll die übrigen nicht verlieren
+                texts.append("")
+    except Exception as exc:  # noqa: BLE001
+        if not texts:
+            return {"pages": [], "count": 0, "ocr": False, "skipped": f"PDF nicht lesbar ({type(exc).__name__})"}
+    used_ocr = False
+    try:
+        document = pypdfium2.PdfDocument(path)
+    except Exception:  # noqa: BLE001
+        return {"pages": texts, "count": len(texts), "ocr": False, "skipped": ""}
+    try:
+        if len(document):
+            save_thumb(document[0].render(scale=1.0).to_pil(), thumb)
+        if ocr:
+            done = 0
+            for index in range(min(len(document), len(texts) or len(document))):
+                if index < len(texts) and len(texts[index]) >= MIN_TEXT:
+                    continue
+                if done >= max_ocr_pages:
+                    break
+                found = clean(ocr_image(document[index].render(scale=OCR_SCALE).to_pil(), langs))
+                done += 1
+                if found:
+                    used_ocr = True
+                    if index < len(texts):
+                        texts[index] = found
+                    else:
+                        texts.append(found)
+    finally:
+        document.close()
+    return {"pages": texts, "count": len(texts), "ocr": used_ocr, "skipped": ""}
+
+
+def read_image(path: str, thumb: str, ocr: bool, langs: str) -> dict:
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as image:
+        image = ImageOps.exif_transpose(image)
+        save_thumb(image, thumb)
+        text = clean(ocr_image(image, langs)) if ocr else ""
+    return {"pages": [text] if text else [], "count": 1, "ocr": bool(text), "skipped": ""}
+
+
+def read_docx(path: str) -> dict:
+    import docx
+
+    document = docx.Document(path)
+    parts = [paragraph.text for paragraph in document.paragraphs]
+    for table in document.tables:
+        for row in table.rows:
+            parts.append(" | ".join(cell.text for cell in row.cells))
+    return {"pages": [clean("\n".join(part for part in parts if part.strip()))], "count": 1, "ocr": False, "skipped": ""}
+
+
+def read_xlsx(path: str) -> dict:
+    import openpyxl
+
+    book = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    pages = []
+    for sheet in book.worksheets:
+        lines = [sheet.title]
+        for row in sheet.iter_rows(values_only=True):
+            cells = [str(cell) for cell in row if cell is not None and str(cell).strip()]
+            if cells:
+                lines.append(" | ".join(cells))
+            if sum(len(line) for line in lines) > PAGE_CHARS:
+                break
+        pages.append(clean("\n".join(lines)))
+    return {"pages": pages, "count": len(pages), "ocr": False, "skipped": ""}
+
+
+def read_text(path: str) -> dict:
+    with open(path, "rb") as handle:
+        raw = handle.read(PAGE_CHARS * 4)
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            return {"pages": [clean(raw.decode(encoding))], "count": 1, "ocr": False, "skipped": ""}
+        except UnicodeDecodeError:
+            continue
+    return {"pages": [clean(raw.decode("latin-1"))], "count": 1, "ocr": False, "skipped": ""}
+
+
+def extract(path: str, ext: str, thumb: str, ocr: bool, langs: str, max_ocr_pages: int) -> dict:
+    ext = ext.lower()
+    if ext == "pdf":
+        return read_pdf(path, thumb, ocr, langs, max_ocr_pages)
+    if ext in IMAGE_EXTS:
+        return read_image(path, thumb, ocr, langs)
+    if ext == "docx":
+        return read_docx(path)
+    if ext == "xlsx":
+        return read_xlsx(path)
+    if ext in TEXT_EXTS:
+        return read_text(path)
+    return {"pages": [], "count": 0, "ocr": False, "skipped": "Dateityp ohne Text"}
+
+
+def main(argv: list[str]) -> int:
+    path, ext, result_path, thumb, ocr, langs, max_pages = argv
+    try:
+        result = extract(path, ext, thumb, ocr == "1", langs, int(max_pages))
+    except Exception as exc:  # noqa: BLE001 - die Meldung steht danach am Dokument
+        result = {"pages": [], "count": 0, "ocr": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
+    with open(result_path, "w", encoding="utf-8") as handle:
+        json.dump(result, handle)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

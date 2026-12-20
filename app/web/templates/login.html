@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Anmelden{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-md pt-6 md:pt-16">
+  <h1 class="page-title">Anmelden</h1>
+  {% if not has_users %}
+  <p class="notice notice-error mt-6">Es ist noch kein Benutzer angelegt. Bitte <code class="font-mono">ADMIN_PASSWORD</code> in der Datei <code class="font-mono">.env</code> setzen und die Anwendung neu starten.</p>
+  {% endif %}
+  {% if error %}<p role="alert" class="notice notice-error mt-6">{{ error }}</p>{% endif %}
+  <form method="post" action="/anmelden" class="card mt-6 space-y-5 p-6">
+    <input type="hidden" name="login_token" value="{{ login_token }}">
+    <input type="hidden" name="weiter" value="{{ target }}">
+    <div>
+      <label class="field-label" for="username">Benutzername</label>
+      <input class="input" id="username" name="username" value="{{ username }}" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+    </div>
+    <div>
+      <label class="field-label" for="password">Kennwort</label>
+      <input class="input" id="password" name="password" type="password" autocomplete="current-password" required>
+    </div>
+    <button type="submit" class="btn btn-primary w-full">Anmelden</button>
+  </form>
+</div>
+{% endblock %}

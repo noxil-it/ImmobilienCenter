@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, money, pager %}
+{% block title %}Buchungen{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">Buchungen</h1>
+    <p class="page-sub">{{ count | num }} {{ "Buchung" if count == 1 else "Buchungen" }} · Summe {{ total | signed(2) }}</p>
+  </div>
+  <div class="flex flex-wrap gap-3">
+    <a class="btn btn-quiet" href="/buchungen/export{{ query(filters) }}">{{ icon("download", "h-4 w-4") }}CSV</a>
+    <a class="btn btn-quiet" href="/buchungen/mieten">Mieten buchen{% if due %}<span class="badge badge-warn">{{ due }} offen</span>{% endif %}</a>
+    {% if user.has("verwalter") %}<a class="btn btn-primary" href="/buchungen/neu{{ query({'haus': filters.haus, 'wohnung': filters.wohnung}) }}">{{ icon("plus", "h-4 w-4") }}Buchung</a>{% endif %}
+  </div>
+</header>
+<form method="get" class="mt-6 flex flex-wrap items-end gap-3">
+  <div class="min-w-56 flex-1"><label class="field-label" for="q">Suche</label><input class="input" id="q" name="q" value="{{ filters.q }}" placeholder="Bezeichnung, Empfänger" type="search"></div>
+  <div class="min-w-44"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" onchange="this.form.submit()"><option value="">Alle Häuser</option>{% for house in houses %}<option value="{{ house.id }}" {{ "selected" if filters.haus == house.id }}>{{ house.name }}</option>{% endfor %}</select></div>
+  <div class="min-w-52"><label class="field-label" for="art">Art</label><select class="input" id="art" name="art" onchange="this.form.submit()"><option value="">Alle Arten</option>{% for key, label in groups %}<option value="{{ key }}" {{ "selected" if filters.art == key }}>{{ label }}</option>{% endfor %}<optgroup label="Einzelne Art">{% for key, entry in booking_categories.items() %}<option value="{{ key }}" {{ "selected" if filters.art == key }}>{{ entry[0] }}</option>{% endfor %}</optgroup></select></div>
+  <div class="min-w-32"><label class="field-label" for="jahr">Jahr</label><select class="input" id="jahr" name="jahr" onchange="this.form.submit()"><option value="">Alle</option>{% for year in years %}<option value="{{ year }}" {{ "selected" if filters.jahr == year }}>{{ year }}</option>{% endfor %}</select></div>
+  {% if filters.wohnung %}<input type="hidden" name="wohnung" value="{{ filters.wohnung }}">{% endif %}
+  <button type="submit" class="btn btn-quiet">Suchen</button>
+</form>
+<section class="card mt-5">
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Datum</th><th>Objekt</th><th>Art</th><th>Bezeichnung</th><th>Empfänger / Zahler</th><th class="num">Betrag</th><th></th></tr></thead>
+      <tbody>
+        {% for b in rows %}
+        <tr>
+          <td class="whitespace-nowrap">{{ b.booked_on | day }}</td>
+          <td><a class="hover:underline" href="{{ '/wohnungen/' ~ b.unit_id if b.unit_id else '/haeuser/' ~ b.house_id }}">{{ b.house_name }}{% if b.unit_label %} · {{ b.unit_label }}{% endif %}</a></td>
+          <td>{{ booking_categories[b.category][0] }}{% if b.cost_type %}<span class="block text-xs text-muted">{{ b.cost_type }}</span>{% endif %}</td>
+          <td>{{ b.label }}{% if b.document_id %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="/dokumente?d={{ b.document_id }}" title="Beleg: {{ b.document_name }}" aria-label="Beleg {{ b.document_name }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}</td>
+          <td>{{ b.party }}</td>
+          <td class="num font-medium">{{ money(b.amount, 2) }}</td>
+          <td class="text-right">{% if user.has("verwalter") %}<a class="link text-sm" href="/buchungen/{{ b.id }}/bearbeiten?zurueck={{ ('/buchungen' ~ query(filters, seite=page if page > 1 else none)) | urlencode }}">Ändern</a>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty {{ 'empty-search' if filters.q or filters.haus or filters.art or filters.jahr }} p-6">{{ "Nichts gefunden." if filters.q or filters.haus or filters.art or filters.jahr else "Noch nichts gebucht." }}</p>
+  {% endif %}
+</section>
+{{ pager(page, pages, filters) }}
+{% endblock %}

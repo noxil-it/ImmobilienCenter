@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Wohnungen & Mieter{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">Wohnungen & Mieter</h1>
+    <p class="page-sub">{{ units | length }} {{ "Wohnung" if units | length == 1 else "Wohnungen" }} · {{ area | area }} · {{ cold | eur }} Kaltmiete im Monat</p>
+  </div>
+</header>
+<form method="get" class="mt-6 flex flex-wrap items-end gap-3">
+  <div class="min-w-56 flex-1"><label class="field-label" for="q">Suche</label><input class="input" id="q" name="q" value="{{ filters.q }}" placeholder="Mieter, Wohnung, Haus" type="search"></div>
+  <div class="min-w-48"><label class="field-label" for="haus">Haus</label>
+    <select class="input" id="haus" name="haus" onchange="this.form.submit()"><option value="">Alle Häuser</option>{% for house in houses %}<option value="{{ house.id }}" {{ "selected" if filters.haus == house.id }}>{{ house.name }}</option>{% endfor %}</select></div>
+  <div class="min-w-40"><label class="field-label" for="stand">Stand</label>
+    <select class="input" id="stand" name="stand" onchange="this.form.submit()"><option value="">Alle</option><option value="vermietet" {{ "selected" if filters.stand == "vermietet" }}>Vermietet</option><option value="leer" {{ "selected" if filters.stand == "leer" }}>Leerstand</option></select></div>
+  <button type="submit" class="btn btn-quiet">Suchen</button>
+</form>
+<section class="card mt-5">
+  {% if units %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Wohnung</th><th>Haus</th><th>Mieter</th><th class="num">Fläche</th><th class="num">Kaltmiete</th><th class="num">Nebenkosten</th><th class="num">€ / m²</th><th>Mietbeginn</th><th>Mietdauer</th></tr></thead>
+      <tbody>
+        {% for unit in units %}
+        <tr>
+          <td class="pt-3"><a class="row-link" href="/wohnungen/{{ unit.id }}">{{ unit.label }}</a>{% if unit.position %}<span class="block text-xs text-muted">{{ unit.position }}</span>{% endif %}</td>
+          <td><a class="hover:underline" href="/haeuser/{{ unit.house_id }}">{{ unit.house_name }}</a></td>
+          <td>{% if unit.occupied %}{{ unit.tenant }}{% if unit.end_on %}<span class="badge badge-warn ml-2">bis {{ unit.end_on | day }}</span>{% endif %}{% elif unit.lease_id %}{{ unit.tenant }}<span class="badge badge-off ml-2">ab {{ unit.start_on | day }}</span>{% else %}<span class="badge badge-warn">Leerstand</span>{% endif %}</td>
+          <td class="num">{{ unit.area | area }}</td>
+          <td class="num">{{ unit.cold | eur2 if unit.lease_id else "–" }}</td>
+          <td class="num">{{ (unit.nk + unit.heat) | eur2 if unit.lease_id else "–" }}</td>
+          <td class="num">{{ (unit.cold / unit.area) | num(2) if unit.lease_id and unit.area else "–" }}</td>
+          <td class="whitespace-nowrap">{{ unit.start_on | day if unit.lease_id else "–" }}</td>
+          <td class="whitespace-nowrap">{{ duration(unit.start_on, none, true) if unit.occupied else "–" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty {{ 'empty-search' if filters.q or filters.haus or filters.stand }} p-6">{{ "Nichts gefunden." if filters.q or filters.haus or filters.stand else "Noch keine Wohnung angelegt. Wohnungen gehören zu einem Haus." }}</p>
+  {% endif %}
+</section>
+{% endblock %}

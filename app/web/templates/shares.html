@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Speicherorte{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">Speicherorte</h1>
+    <p class="page-sub">{{ summary.ok }} von {{ summary.total }} verbunden · {{ summary.documents | num }} Dateien im Volltextindex{% if summary.pending %} · {{ summary.pending | num }} werden gelesen{% endif %}{% if summary.last_scan %} · letzter Abgleich {{ summary.last_scan | ago }}{% endif %}</p>
+  </div>
+  <a class="btn btn-primary" href="#freigabe">{{ icon("plus", "h-4 w-4") }}Freigabe einbinden</a>
+</header>
+{% if box_problem %}<p class="notice notice-error mt-6" role="alert">Kennwörter lassen sich nicht speichern: {{ box_problem }}</p>{% endif %}
+
+<section class="card mt-6">
+  {% if shares %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Freigabe</th><th>Zuordnung</th><th>Zugriff</th><th>Stand</th><th class="num">Dateien</th><th>Abgleich</th><th></th></tr></thead>
+      <tbody>
+        {% for s, location in shares %}
+        <tr>
+          <td><span class="font-medium">{{ s.name }}</span><span class="block font-mono text-xs text-muted [overflow-wrap:anywhere]">{{ location }}</span></td>
+          <td>{{ share_purposes[s.purpose] }}</td>
+          <td>{{ "Lesen und Schreiben" if s.writable else "Nur lesen" }}<span class="block text-xs text-muted">{{ "Volltext" if s.fulltext else "nur Namen" }}{{ " · Texterkennung" if s.fulltext and s.ocr }}</span></td>
+          <td>{% if s.status == "ok" %}<span class="inline-flex items-center gap-2"><span class="dot dot-ok"></span>Verbunden</span>
+              {% elif s.status == "fehler" %}<span class="inline-flex items-center gap-2 text-danger"><span class="dot dot-bad"></span>Fehler</span><span class="block max-w-64 text-xs text-muted">{{ s.status_text }}</span>
+              {% else %}<span class="inline-flex items-center gap-2 text-muted"><span class="dot"></span>Wartet auf den ersten Abgleich</span>{% endif %}</td>
+          <td class="num">{{ s.documents | num }}{% if s.pending %}<span class="block text-xs text-muted">{{ s.pending | num }} in Arbeit</span>{% endif %}</td>
+          <td class="whitespace-nowrap">{{ s.last_scan_at | ago if s.last_scan_at else "–" }}{% if s.scan_requested %}<span class="block text-xs text-muted">angefordert</span>{% endif %}</td>
+          <td>
+            <form method="post" class="flex justify-end gap-2">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" formaction="/speicherorte/{{ s.id }}/abgleich" class="btn btn-quiet btn-small" title="Jetzt abgleichen" aria-label="Jetzt abgleichen">{{ icon("refresh", "h-4 w-4") }}</button>
+              <a class="btn btn-quiet btn-small" href="/speicherorte?bearbeiten={{ s.id }}#freigabe">Bearbeiten</a>
+              <button type="submit" formaction="/speicherorte/{{ s.id }}/loeschen" class="btn btn-remove btn-small" data-frage="„{{ s.name }}“ entfernen? Die Dateien auf dem Server bleiben, aus der Suche verschwinden sie." aria-label="Entfernen">{{ icon("trash", "h-4 w-4") }}</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty p-6">Noch keine Freigabe eingebunden.</p>
+  {% endif %}
+</section>
+
+<section class="mt-5 grid gap-5 xl:grid-cols-3" id="freigabe">
+  <form method="post" action="{{ '/speicherorte/' ~ editing.id if editing else '/speicherorte' }}" class="card p-6 xl:col-span-2" x-data="icShareTest('/speicherorte/test')" x-ref="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if editing %}<input type="hidden" name="id" value="{{ editing.id }}">{% endif %}
+    <h2 class="heading text-lg">{{ "Freigabe bearbeiten" if editing else "Neue SMB-Freigabe einbinden" }}</h2>
+    <div class="mt-4 grid gap-x-5 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div class="sm:col-span-2"><label class="field-label" for="name">Bezeichnung</label><input class="input" id="name" name="name" value="{{ f.name }}" maxlength="80" placeholder="Hausverwaltung"></div>
+      <div class="sm:col-span-2"><label class="field-label" for="purpose">Inhalt</label><select class="input" id="purpose" name="purpose">{% for key, label in share_purposes.items() %}<option value="{{ key }}" {{ "selected" if f.purpose == key }}>{{ label }}</option>{% endfor %}</select></div>
+      <div><label class="field-label" for="host">Server</label><input class="input" id="host" name="host" value="{{ f.host }}" maxlength="255" placeholder="server.example.local" autocapitalize="none" spellcheck="false" required></div>
+      <div><label class="field-label" for="share">Freigabe</label><input class="input" id="share" name="share" value="{{ f.share }}" maxlength="120" placeholder="Immobilien" autocapitalize="none" spellcheck="false" required></div>
+      <div class="sm:col-span-2"><label class="field-label" for="subfolder">Unterordner</label><input class="input" id="subfolder" name="subfolder" value="{{ f.subfolder }}" maxlength="400" placeholder="Objekte" spellcheck="false"></div>
+      <div><label class="field-label" for="username">Benutzer</label><input class="input" id="username" name="username" value="{{ f.username }}" maxlength="120" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+      <div><label class="field-label" for="password">Kennwort</label><input class="input" id="password" name="password" type="password" maxlength="200" autocomplete="new-password" placeholder="{{ 'unverändert' if editing }}"></div>
+      <div class="sm:col-span-2"><label class="field-label" for="domain">Domäne</label><input class="input" id="domain" name="domain" value="{{ f.domain }}" maxlength="120" autocapitalize="none" spellcheck="false"></div>
+      <div class="sm:col-span-2"><label class="field-label" for="access">Zugriff</label><select class="input" id="access" name="access"><option value="ro" {{ "selected" if f.access == "ro" }}>Nur lesen</option><option value="rw" {{ "selected" if f.access == "rw" }}>Lesen und Schreiben</option></select></div>
+      <div class="sm:col-span-2"><label class="field-label" for="interval_min">Abgleich</label><select class="input" id="interval_min" name="interval_min">{% for minutes, label in share_intervals %}<option value="{{ minutes }}" {{ "selected" if f.interval_min == minutes }}>{{ label }}</option>{% endfor %}</select></div>
+    </div>
+    <div class="mt-5 flex flex-wrap gap-x-8 gap-y-3 text-sm">
+      <label class="flex items-center gap-2.5"><input type="checkbox" class="switch" name="fulltext" value="1" {{ "checked" if f.fulltext }}> Volltext lesen</label>
+      <label class="flex items-center gap-2.5"><input type="checkbox" class="switch" name="ocr" value="1" {{ "checked" if f.ocr }} {{ "disabled" if not ocr_available }}> Texterkennung für Scans</label>
+      <label class="flex items-center gap-2.5"><input type="checkbox" class="switch" name="auto_assign" value="1" {{ "checked" if f.auto_assign }}> Wohnungen automatisch zuordnen</label>
+      <label class="flex items-center gap-2.5"><input type="checkbox" class="switch" name="recursive" value="1" {{ "checked" if f.recursive }}> Unterordner einbeziehen</label>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">{{ "Speichern" if editing else "Einbinden" }}</button>
+      <button type="button" class="btn btn-quiet" :class="{ 'btn-busy': busy }" :disabled="busy" @click="run($refs.form)">Verbindung testen</button>
+      {% if editing %}<a class="btn btn-quiet" href="/speicherorte">Abbrechen</a>{% endif %}
+    </div>
+    <div x-show="result" x-cloak class="mt-5">
+      <p class="notice" :class="result && result.ok ? 'notice-ok' : 'notice-error'" role="status" x-text="result ? result.message : ''"></p>
+      <ul class="mt-3 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2" x-show="result && result.folders.length">
+        <template x-for="entry in (result ? result.folders : [])" :key="entry.folder">
+          <li class="flex items-baseline justify-between gap-3 border-b border-line py-1.5"><span class="truncate font-mono text-xs" x-text="entry.folder"></span><span class="shrink-0" :class="entry.house ? '' : 'text-muted'" x-text="entry.house || 'kein Haus erkannt'"></span></li>
+        </template>
+      </ul>
+    </div>
+  </form>
+  <div class="card p-6">
+    <h2 class="heading text-lg">So wird zugeordnet</h2>
+    <dl class="facts mt-3">
+      <div><dt>Ordner</dt><dd>oberste Ebene = Haus</dd></div>
+      <div><dt>Wohnung</dt><dd>Bezeichnung im Ordner- oder Dateinamen</dd></div>
+      <div><dt>Posteingang</dt><dd>Adresse oder Mieter im Text</dd></div>
+      <div><dt>Kennwort</dt><dd>verschlüsselt gespeichert</dd></div>
+      <div><dt>Schreiben</dt><dd>nur Abrechnungen, in den Ordner des Hauses</dd></div>
+      <div><dt>Verbindung</dt><dd>direkt über SMB 2/3, ohne Einhängen am Server</dd></div>
+    </dl>
+  </div>
+</section>
+
+{% if folders %}
+<section class="card mt-5" id="ordner">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Ordner und Häuser</h2></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Ordner</th><th>Freigabe</th><th class="num">Dateien</th><th class="min-w-72">Haus</th></tr></thead>
+      <tbody>
+        {% for folder in folders %}
+        <tr>
+          <td class="pt-4 font-mono text-xs">{{ folder.folder }}</td><td class="pt-4">{{ folder.share_name }}</td><td class="num pt-4">{{ folder.documents | num }}</td>
+          <td>
+            <form method="post" action="/speicherorte/ordner/{{ folder.id }}" class="flex items-center gap-2">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <select class="input-cell" name="house_id" aria-label="Haus für {{ folder.folder }}" onchange="this.form.submit()"><option value="">Kein Haus</option>{% for house in houses %}<option value="{{ house.id }}" {{ "selected" if folder.house_id == house.id }}>{{ house.name }}</option>{% endfor %}</select>
+              <span class="badge {{ 'badge-off' if folder.manual or not folder.house_id else 'badge-ok' }} whitespace-nowrap">{{ "von Hand" if folder.manual else ("erkannt" if folder.house_id else "offen") }}</span>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}{{ "Haus bearbeiten" if house else "Haus anlegen" }}{% endblock %}
+{% block content %}
+<header>
+  <p class="text-sm text-muted"><a class="link" href="/haeuser">Häuser</a>{% if house %} › <a class="link" href="/haeuser/{{ house.id }}">{{ house.name }}</a>{% endif %}</p>
+  <h1 class="page-title mt-2">{{ "Haus bearbeiten" if house else "Haus anlegen" }}</h1>
+</header>
+{% if error %}<p role="alert" class="notice notice-error mt-6">{{ error }}</p>{% endif %}
+<form method="post" class="card mt-6 p-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="form-grid">
+    <div class="sm:col-span-2"><label class="field-label" for="name">Name</label><input class="input" id="name" name="name" value="{{ f.name }}" maxlength="120" placeholder="Musterstraße 1" required></div>
+    <div class="sm:col-span-2"><label class="field-label" for="street">Straße und Hausnummer</label><input class="input" id="street" name="street" value="{{ f.street }}" maxlength="120"></div>
+    <div><label class="field-label" for="zip">PLZ</label><input class="input" id="zip" name="zip" value="{{ f.zip }}" maxlength="10" inputmode="numeric"></div>
+    <div><label class="field-label" for="city">Ort</label><input class="input" id="city" name="city" value="{{ f.city }}" maxlength="80"></div>
+    <div><label class="field-label" for="year_built">Baujahr</label><input class="input" id="year_built" name="year_built" value="{{ f.year_built }}" inputmode="numeric" maxlength="4"></div>
+    <div><label class="field-label" for="purchased_on">Gekauft am</label><input class="input" id="purchased_on" name="purchased_on" type="date" value="{{ f.purchased_on }}"></div>
+    <div><label class="field-label" for="purchase_price">Kaufpreis in €</label><input class="input" id="purchase_price" name="purchase_price" value="{{ f.purchase_price }}" inputmode="decimal"></div>
+    <div class="sm:col-span-2 xl:col-span-3"><label class="field-label" for="notes">Notizen</label><input class="input" id="notes" name="notes" value="{{ f.notes }}" maxlength="500"></div>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">Speichern</button>
+    <a class="btn btn-quiet" href="{{ '/haeuser/' ~ house.id if house else '/haeuser' }}">Abbrechen</a>
+  </div>
+</form>
+{% if house and user.has("admin") %}
+<form method="post" action="/haeuser/{{ house.id }}/loeschen" class="card mt-5 flex flex-wrap items-center justify-between gap-4 p-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <p class="text-sm text-muted">Löscht das Haus mit Wohnungen, Verträgen, Buchungen und Abrechnungen. Dokumente bleiben erhalten.</p>
+  <button type="submit" class="btn btn-danger" data-frage="„{{ house.name }}“ mit allen Wohnungen, Verträgen und Buchungen löschen?" data-halten>Haus löschen</button>
+</form>
+{% endif %}
+{% endblock %}

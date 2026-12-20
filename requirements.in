@@ -1,0 +1,22 @@
+# Direkte Abhängigkeiten von App und Indexer. Gepinnt wird in requirements.txt (Kommando in docs/ENTWICKLUNG.md).
+fastapi
+uvicorn[standard]
+sqlalchemy[asyncio]
+psycopg[binary]
+alembic
+pydantic
+pydantic-settings
+jinja2
+python-multipart
+argon2-cffi
+# Speicherorte: SMB 2/3 ohne Einhängen am Server, Kennwörter verschlüsselt
+smbprotocol
+cryptography
+# Nebenkostenabrechnung als PDF
+reportlab
+# Text und Vorschaubilder der Dokumente
+pypdf
+pypdfium2
+pillow
+python-docx
+openpyxl

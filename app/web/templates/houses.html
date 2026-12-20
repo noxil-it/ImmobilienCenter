@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, money, meter %}
+{% block title %}Häuser{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">Häuser</h1>
+    <p class="page-sub">Ergebnis der letzten 12 Monate je Haus</p>
+  </div>
+  {% if user.has("verwalter") %}<a class="btn btn-primary" href="/haeuser/neu">{{ icon("plus", "h-4 w-4") }}Haus anlegen</a>{% endif %}
+</header>
+{% if houses %}
+<section class="mt-6 grid gap-5 md:grid-cols-2 2xl:grid-cols-3">
+  {% for house, t in houses %}
+  <a class="card flex flex-col p-6 hover:border-link" href="/haeuser/{{ house.id }}">
+    <div class="flex items-start justify-between gap-4">
+      <div class="min-w-0">
+        <h2 class="heading truncate text-xl">{{ house.name }}</h2>
+        <p class="mt-0.5 truncate text-sm text-muted">{{ house.street if house.street != house.name else "" }}{{ ", " if house.street != house.name and (house.zip or house.city) }}{{ house.zip }} {{ house.city }}</p>
+      </div>
+      <span class="badge {{ 'badge-ok' if house.units and house.occupied == house.units else ('badge-warn' if house.units else 'badge-off') }}">{{ "voll vermietet" if house.units and house.occupied == house.units else (((house.units - house.occupied) ~ " frei") if house.units else "ohne Wohnungen") }}</span>
+    </div>
+    <dl class="mt-5 grid grid-cols-3 gap-4 text-sm">
+      <div><dt class="text-muted">Wohnungen</dt><dd class="mt-0.5 font-heading text-lg font-semibold tabular-nums">{{ house.occupied }} / {{ house.units }}</dd></div>
+      <div><dt class="text-muted">Fläche</dt><dd class="mt-0.5 font-heading text-lg font-semibold tabular-nums">{{ house.area | area }}</dd></div>
+      <div><dt class="text-muted">Kaltmiete / Monat</dt><dd class="mt-0.5 font-heading text-lg font-semibold tabular-nums">{{ house.cold | eur }}</dd></div>
+    </dl>
+    <div class="mt-auto flex items-baseline justify-between gap-3 border-t border-line pt-4 text-sm" style="margin-top: 1.25rem">
+      <span class="text-muted">Einnahmen {{ t.income | eur }} · Ausgaben {{ t.expenses | eur }}</span>
+      <span class="font-heading text-lg font-semibold tabular-nums">{{ money(t.result) }}</span>
+    </div>
+  </a>
+  {% endfor %}
+</section>
+{% else %}
+<p class="card empty mt-6 p-6">Noch kein Haus angelegt.</p>
+{% endif %}
+{% endblock %}

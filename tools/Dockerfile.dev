@@ -1,0 +1,12 @@
+# Image für Tests und Lint: das Image der Anwendung plus Entwicklungswerkzeuge.
+# Vorher das Image bauen: docker compose build app
+ARG APP_IMAGE=ghcr.io/noxil-it/immobiliencenter:latest
+FROM ${APP_IMAGE}
+USER root
+COPY requirements-dev.txt .
+RUN pip install --require-hashes -r requirements-dev.txt
+COPY tests ./tests
+COPY tools ./tools
+COPY ruff.toml .
+USER 10001
+CMD ["pytest", "-q", "-p", "no:cacheprovider"]

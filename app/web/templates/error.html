@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<div class="max-w-2xl">
+  <h1 class="page-title">{{ title }}</h1>
+  <p class="mt-4 text-muted">{{ message }}</p>
+  <p class="mt-8"><a class="btn btn-quiet" href="/">Zur Übersicht</a></p>
+</div>
+{% endblock %}

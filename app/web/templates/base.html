@@ -1,0 +1,174 @@
+{% from "_macros.html" import icon, logo %}
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{% block title %}Übersicht{% endblock %} – ImmobilienCenter</title>
+  <link rel="icon" type="image/svg+xml" href="/static/img/favicon.svg">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  {# Farbmodus vor dem ersten Zeichnen setzen: Wahl aus dem Benutzerprofil, sonst die im Browser gemerkte, sonst das System #}
+  <script>(function(){var p={{ theme_pref | tojson }},d=document.documentElement;try{if(p)localStorage.setItem("ic-theme",p);else p=localStorage.getItem("ic-theme")}catch(e){}if(p!=="light"&&p!=="dark")p="system";d.dataset.themePref=p;d.dataset.theme=p==="system"?(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):p})()</script>
+  {# Seitenleiste eingeklappt? Der Browser merkt es sich; gesetzt vor dem ersten Zeichnen, damit sie nicht erst breit aufblitzt #}
+  {% if user %}<script>try{if(localStorage.getItem("ic-side")==="schmal")document.documentElement.dataset.side="schmal"}catch(e){}</script>{% endif %}
+  <script src="/static/js/theme.js?v={{ v }}"></script>
+  <link rel="stylesheet" href="/static/css/app.css?v={{ v }}">
+  <script defer src="/static/js/app.js?v={{ v }}"></script>
+  <script defer src="/static/vendor/alpine-3.17.5.min.js"></script>
+  {% block head %}{% endblock %}
+</head>
+<body class="font-sans antialiased">
+  <a href="#inhalt" class="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-[60] focus:rounded focus:bg-surface focus:px-3 focus:py-2 focus:text-fg">Zum Inhalt springen</a>
+  <div class="flex min-h-screen flex-col md:flex-row" {% if user %}x-data="{ menu: false }" @keydown.escape.window="menu = false" x-effect="document.documentElement.classList.toggle('menu-open', menu)"{% endif %}>
+
+    {% if user %}
+    {# Handybreite: schmale Leiste oben mit Suche und Hinweisen; das Menü öffnet „Mehr“ in der Leiste unten #}
+    <header class="top-bar print:hidden md:hidden">
+      <a href="/" class="mr-auto flex min-w-0 items-center gap-2.5 rounded px-1 text-side-fg" aria-label="ImmobilienCenter, Übersicht">
+        {{ logo("h-8 w-8") }}
+        <span class="truncate font-brand text-lg font-bold">Immobilien<span class="font-normal text-side-muted">Center</span></span>
+      </a>
+      <a href="/fristen" class="top-btn" title="Fristen und Hinweise" aria-label="Fristen und Hinweise">{{ icon("bell") }}</a>
+      <button type="button" class="top-btn" data-quick-open title="Suche" aria-label="Suche">{{ icon("search") }}</button>
+    </header>
+    {% endif %}
+
+    {# Seitenleiste: hell im hellen, dunkel im dunklen Modus; auf Handybreite öffnet sie sich als Menü #}
+    <aside class="side {{ 'side-drawer' if user }} flex flex-col gap-4 border-side-line bg-sidebar p-4 text-side-fg print:hidden md:sticky md:top-0 md:h-screen md:w-72 md:shrink-0 md:gap-5 md:border-r md:px-4 md:py-6" id="seitenleiste" {% if user %}:class="{ 'side-open': menu }"{% endif %}>
+      <div class="side-head {{ 'hidden md:flex' if user else 'flex' }} items-center gap-1">
+        <a href="/" class="flex min-w-0 flex-1 items-center gap-3 rounded px-2" aria-label="ImmobilienCenter, Übersicht">
+          {{ logo() }}
+          <span class="side-wide flex flex-col font-brand text-xl leading-[1.05]">
+            <span class="font-bold">Immobilien</span>
+            <span class="font-normal text-side-muted">Center</span>
+          </span>
+        </a>
+        {% if user %}<button type="button" data-side-toggle aria-controls="seitenleiste" aria-expanded="true" title="Seitenleiste ein- oder ausklappen" aria-label="Seitenleiste ein- oder ausklappen" class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-side-muted hover:bg-side-hover hover:text-side-fg">{{ icon("panel") }}</button>{% endif %}
+      </div>
+
+      {% if user %}
+      <nav aria-label="Hauptnavigation" data-hauptnavigation class="flex flex-col gap-1 md:overflow-x-hidden md:overflow-y-auto">
+        {% for group, items in nav_groups %}
+        <div class="flex flex-col gap-1">
+          <p class="side-group px-3.5 pt-2.5 text-xs font-medium text-side-muted">{{ group }}</p>
+          {% for key, href, label in items %}
+          <a href="{{ href }}" {% if active == key %}aria-current="page"{% endif %}
+             class="side-item flex min-h-11 shrink-0 items-center gap-3 rounded-xl border px-3.5 text-base md:min-h-10 md:text-[0.9375rem] {{ 'nav-on font-semibold text-side-fg' if active == key else 'border-transparent text-side-muted hover:bg-side-hover hover:text-side-fg' }}">
+            {% if active == key %}<span class="nav-pill" aria-hidden="true"></span>{% endif %}{{ icon(key) }}<span class="side-label min-w-0 truncate">{{ label }}</span>
+            {% if nav %}
+            {% if key == "houses" and nav.houses %}<span class="side-count side-badge">{{ nav.houses }}</span>
+            {% elif key == "units" and nav.units %}<span class="side-count side-badge">{{ nav.units }}</span>
+            {% elif key == "nk" and nav.nk_open %}<span class="side-count side-count-alert side-badge" aria-label="{{ nav.nk_open }} offen">{{ nav.nk_open }} offen</span>
+            {% elif key == "shares" and nav.shares_failed %}<span class="side-count side-count-bad side-badge" aria-label="{{ nav.shares_failed }} mit Fehler">{{ nav.shares_failed }} Fehler</span>
+            {% endif %}
+            {% endif %}
+          </a>
+          {% endfor %}
+        </div>
+        {% endfor %}
+      </nav>
+      {% endif %}
+
+      <div class="flex flex-col gap-2 md:mt-auto">
+        {% if user and nav and nav.shares %}
+        {# Stand der Speicherorte: wie viele verbunden sind und wie viele Dateien die Suche kennt #}
+        <{{ 'a href="/speicherorte"' if user.has("admin") else "div" }} class="side-status side-wide {{ 'hover:bg-side-hover' if user.has('admin') }}">
+          <span class="flex items-center gap-2 font-medium"><span class="dot {{ 'dot-bad' if nav.shares_failed else ('dot-ok' if nav.shares_ok == nav.shares else 'dot-warn') }}"></span>{{ nav.shares_ok }} / {{ nav.shares }} Speicherorte verbunden</span>
+          <span class="mt-1 block text-xs text-side-muted">{{ nav.documents | num }} Dateien im Index{% if nav.pending %} · {{ nav.pending | num }} in Arbeit{% endif %}</span>
+        </{{ "a" if user.has("admin") else "div" }}>
+        {% endif %}
+        <div class="side-foot flex items-center justify-between gap-2">
+          <div x-data="icTheme" role="radiogroup" aria-label="Farbmodus" class="side-theme flex rounded-lg border border-side-line p-0.5">
+            {% for key, label in (("system", "wie das System"), ("light", "Hell"), ("dark", "Dunkel")) %}
+            <button type="button" role="radio" :aria-checked="(pref === '{{ key }}').toString()" @click="choose('{{ key }}')"
+                    title="Farbmodus: {{ label }}" aria-label="Farbmodus: {{ label }}"
+                    class="flex h-8 w-9 items-center justify-center rounded-md text-side-muted hover:text-side-fg"
+                    :class="{ 'bg-side-hover !text-side-fg': pref === '{{ key }}' }">{{ icon("theme-" ~ key) }}</button>
+            {% endfor %}
+          </div>
+          {% if version %}<p class="side-wide pr-2 text-xs text-side-muted" title="Version {{ version }}"><span class="sr-only">Version </span>v{{ version }}</p>{% endif %}
+        </div>
+        {% if user %}
+        {% set role = role_labels[user.role] %}
+        {% set show_role = not (role | lower).startswith(user.display_name | lower) %}
+        <div class="side-user flex items-center gap-1 rounded-xl border border-side-line p-1">
+          <a href="/konto" title="Mein Konto: {{ user.display_name }}{% if show_role %} · {{ role }}{% endif %}"
+             {% if active == "account" %}aria-current="page"{% endif %}
+             class="side-account flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-1 pr-1.5 pl-1.5 hover:bg-side-hover {{ 'bg-side-hover' if active == 'account' }}">
+            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-side-hover text-xs font-semibold" aria-hidden="true">{{ user.display_name | initials }}</span>
+            <span class="side-wide min-w-0 flex-1 leading-tight">
+              <span class="block truncate text-sm font-medium"><span class="sr-only">Mein Konto, angemeldet als </span>{{ user.display_name }}</span>
+              {% if show_role %}<span class="block truncate text-xs text-side-muted">{{ role }}</span>{% endif %}
+            </span>
+          </a>
+          <form method="post" action="/abmelden" class="shrink-0">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" title="Abmelden" aria-label="Abmelden" class="flex h-9 w-9 items-center justify-center rounded-lg text-side-muted hover:bg-side-hover hover:text-side-fg">{{ icon("logout") }}</button>
+          </form>
+        </div>
+        {% endif %}
+      </div>
+      {# Rollt die Leiste, bleibt sie beim Seitenwechsel stehen (icNavScroll in theme.js): vor dem ersten Bild #}
+      <script>icNavScroll(document.currentScript.parentElement.querySelector("nav[data-hauptnavigation]"))</script>
+    </aside>
+
+    <main id="inhalt" class="min-w-0 flex-1 px-4 pt-6 pb-24 md:px-10 md:py-8">
+      {# bis 1920 px die ganze Breite, darüber 90 %: breite Bildschirme werden genutzt, ohne randlos zu werden #}
+      <div class="mx-auto max-w-[max(120rem,90%)]">
+        {% if user and not user.must_change_password %}
+        {# Leiste über der Seite: Suche über alles, Hinweise, Neues anlegen #}
+        <div class="page-bar">
+          <button type="button" data-quick-open class="quick-open flex max-w-xl flex-1" title="Suche (Strg+K)">
+            {{ icon("search") }}<span class="flex-1 truncate text-left">Volltextsuche – Dokumente, Mieter, Häuser …</span><kbd>Strg K</kbd>
+          </button>
+          <span class="flex-1"></span>
+          <a href="/fristen" class="icon-btn" title="Fristen und Hinweise" aria-label="Fristen und Hinweise">{{ icon("bell") }}</a>
+          {% if user.has("verwalter") %}
+          <div class="relative" x-data="{ open: false }" @keydown.escape="open = false" @click.outside="open = false">
+            <button type="button" class="btn btn-primary" @click="open = !open" :aria-expanded="open.toString()" aria-expanded="false" aria-haspopup="true">{{ icon("plus", "h-4 w-4") }}Neu</button>
+            <div class="menu pop" x-show="open" x-cloak>
+              <a class="menu-item" href="/buchungen/neu">{{ icon("bookings", "h-4 w-4") }}Buchung</a>
+              <a class="menu-item" href="/dokumente#hochladen">{{ icon("upload", "h-4 w-4") }}Dokument hochladen</a>
+              <a class="menu-item" href="/nebenkosten#neu">{{ icon("nk", "h-4 w-4") }}Nebenkostenabrechnung</a>
+              <a class="menu-item" href="/haeuser/neu">{{ icon("houses", "h-4 w-4") }}Haus</a>
+              <a class="menu-item" href="/fristen#neu">{{ icon("bell", "h-4 w-4") }}Termin</a>
+            </div>
+          </div>
+          {% endif %}
+        </div>
+        {% endif %}
+        {% if flash %}
+        <p role="{{ 'status' if flash.kind == 'ok' else 'alert' }}" class="notice {{ 'notice-ok' if flash.kind == 'ok' else 'notice-error' }} mb-6">{{ flash.text }}</p>
+        {% endif %}
+        {% block content %}{% endblock %}
+      </div>
+    </main>
+  {% if user %}
+  {# Leiste unten auf Handybreite #}
+  <nav class="tab-bar" aria-label="Schnellwahl">
+    <a href="/" {% if active == "overview" %}aria-current="page"{% endif %}>{{ icon("overview") }}Übersicht</a>
+    <a href="/haeuser" {% if active in ("houses", "units") %}aria-current="page"{% endif %}>{{ icon("houses") }}Objekte</a>
+    <button type="button" data-quick-open>{{ icon("search") }}Suche</button>
+    <a href="/nebenkosten" {% if active == "nk" %}aria-current="page"{% endif %}>{{ icon("nk") }}Nebenkosten</a>
+    <button type="button" @click="menu = !menu" :aria-expanded="menu.toString()" aria-expanded="false" aria-controls="seitenleiste">{{ icon("more") }}Mehr</button>
+  </nav>
+  {% endif %}
+  </div>
+  {% if user %}
+  {# Schnellzugriff (app.js): Punkte der Seitenleiste, dazu Treffer von /schnellzugriff #}
+  <dialog class="quick" id="ic-quick" aria-label="Suche" data-search="/dokumente">
+    <p hidden><span data-quick-text="pages">Seiten</span><span data-quick-text="ask">In allen Dokumenten suchen</span><span data-quick-text="none">Nichts gefunden.</span><span data-quick-text="account">Mein Konto</span></p>
+    <div class="quick-head">
+      {{ icon("search") }}
+      <input type="text" enterkeyhint="go" class="quick-input" placeholder="Haus, Mieter, Dokument …" maxlength="200" autocomplete="off" spellcheck="false"
+             role="combobox" aria-expanded="true" aria-controls="ic-quick-list" aria-autocomplete="list" aria-label="Suche">
+      <button type="button" class="quick-close" data-quick-close aria-label="Schließen">Esc</button>
+    </div>
+    <div class="quick-list" id="ic-quick-list" role="listbox" aria-label="Treffer"></div>
+  </dialog>
+  {% endif %}
+</body>
+</html>

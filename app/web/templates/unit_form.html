@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}{{ "Wohnung bearbeiten" if unit else "Wohnung anlegen" }}{% endblock %}
+{% block content %}
+<header>
+  <p class="text-sm text-muted"><a class="link" href="/haeuser/{{ house.id }}">{{ house.name }}</a>{% if unit %} › <a class="link" href="/wohnungen/{{ unit.id }}">{{ unit.label }}</a>{% endif %}</p>
+  <h1 class="page-title mt-2">{{ "Wohnung bearbeiten" if unit else "Wohnung anlegen" }}</h1>
+</header>
+{% if error %}<p role="alert" class="notice notice-error mt-6">{{ error }}</p>{% endif %}
+<form method="post" class="card mt-6 p-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="form-grid">
+    <div><label class="field-label" for="label">Bezeichnung</label><input class="input" id="label" name="label" value="{{ f.label }}" maxlength="40" placeholder="WE 1" required autofocus></div>
+    <div><label class="field-label" for="position">Lage</label><input class="input" id="position" name="position" value="{{ f.position }}" maxlength="80" placeholder="1. OG links"></div>
+    <div><label class="field-label" for="area">Wohnfläche in m²</label><input class="input" id="area" name="area" value="{{ f.area }}" inputmode="decimal" required></div>
+    <div><label class="field-label" for="rooms">Zimmer</label><input class="input" id="rooms" name="rooms" value="{{ f.rooms }}" inputmode="decimal"></div>
+    <div><label class="field-label" for="mea">Miteigentumsanteile</label><input class="input" id="mea" name="mea" value="{{ f.mea }}" inputmode="decimal"></div>
+    <div class="xl:col-span-2"><label class="field-label" for="features">Ausstattung</label><input class="input" id="features" name="features" value="{{ f.features }}" maxlength="200" placeholder="Balkon, Einbauküche"></div>
+    <div><label class="field-label" for="extras">Zubehör</label><input class="input" id="extras" name="extras" value="{{ f.extras }}" maxlength="200" placeholder="Keller, Stellplatz"></div>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">Speichern</button>
+    <a class="btn btn-quiet" href="{{ '/wohnungen/' ~ unit.id if unit else '/haeuser/' ~ house.id }}">Abbrechen</a>
+  </div>
+</form>
+{% if unit and user.has("admin") %}
+<form method="post" action="/wohnungen/{{ unit.id }}/loeschen" class="card mt-5 flex flex-wrap items-center justify-between gap-4 p-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <p class="text-sm text-muted">Löscht die Wohnung mit ihren Verträgen und Buchungen.</p>
+  <button type="submit" class="btn btn-danger" data-frage="„{{ unit.label }}“ mit Verträgen und Buchungen löschen?" data-halten>Wohnung löschen</button>
+</form>
+{% endif %}
+{% endblock %}

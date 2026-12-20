@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Kostenarten{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="text-sm text-muted"><a class="link" href="/nebenkosten">Nebenkosten</a></p>
+    <h1 class="page-title mt-2">Kostenarten</h1>
+    <p class="page-sub">Vorlage für neue Abrechnungen. In jeder Abrechnung lassen sich die Positionen frei ändern.</p>
+  </div>
+</header>
+<section class="card mt-6">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Bezeichnung</th><th>Umlageschlüssel</th><th>Umlagefähig</th><th>In neuen Abrechnungen</th><th></th></tr></thead>
+      <tbody>
+        {% for c in cost_types %}
+        <tr>
+          <td colspan="5" class="!p-0">
+            <form method="post" action="/nebenkosten/kostenarten" class="grid grid-cols-[minmax(12rem,2fr)_minmax(10rem,1fr)_8rem_10rem_auto] items-center gap-3 px-6 py-2">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="id" value="{{ c.id }}">
+              <input class="input-cell" name="name" value="{{ c.name }}" maxlength="120" aria-label="Bezeichnung" required {{ "disabled" if not user.has("verwalter") }}>
+              <select class="input-cell" name="dist_key" aria-label="Umlageschlüssel" {{ "disabled" if not user.has("verwalter") }}>{% for key, label in nk_keys.items() %}<option value="{{ key }}" {{ "selected" if c.dist_key == key }}>{{ label }}</option>{% endfor %}</select>
+              <span><input type="checkbox" class="switch" name="allocable" value="1" aria-label="umlagefähig" {{ "checked" if c.allocable }} {{ "disabled" if not user.has("verwalter") }}></span>
+              <span><input type="checkbox" class="switch" name="active" value="1" aria-label="in neuen Abrechnungen" {{ "checked" if c.active }} {{ "disabled" if not user.has("verwalter") }}></span>
+              <span class="flex justify-end gap-2">{% if user.has("verwalter") %}<button type="submit" class="btn btn-quiet btn-small">Speichern</button>{% if not c.builtin %}<button type="submit" formaction="/nebenkosten/kostenarten/{{ c.id }}/loeschen" class="btn btn-remove btn-small" data-frage="„{{ c.name }}“ löschen?" aria-label="Löschen">{{ icon("trash", "h-4 w-4") }}</button>{% endif %}{% endif %}</span>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% if user.has("verwalter") %}
+<form method="post" action="/nebenkosten/kostenarten" class="card mt-5 p-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2 class="heading text-lg">Eigene Kostenart</h2>
+  <div class="mt-4 flex flex-wrap items-end gap-4">
+    <div class="min-w-56 flex-1"><label class="field-label" for="name">Bezeichnung</label><input class="input" id="name" name="name" maxlength="120" required></div>
+    <div class="min-w-48"><label class="field-label" for="dist_key">Umlageschlüssel</label><select class="input" id="dist_key" name="dist_key">{% for key, label in nk_keys.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></div>
+    <label class="flex min-h-11 items-center gap-2.5 text-sm"><input type="checkbox" class="switch" name="allocable" value="1" checked> umlagefähig</label>
+    <button type="submit" class="btn btn-primary">Hinzufügen</button>
+  </div>
+</form>
+{% endif %}
+{% endblock %}

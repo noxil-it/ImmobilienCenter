@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, period_switch, delta, money, bar_chart, meter %}
+{% block title %}Statistiken{% endblock %}
+{% block content %}
+{% set base = {"haus": house.id if house and not unit else none, "wohnung": unit.id if unit else none} %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">Statistiken</h1>
+    <p class="page-sub">{% if unit %}<a class="link" href="/statistiken?zeitraum={{ period.key }}">Alle Häuser</a> › <a class="link" href="/statistiken?haus={{ house.id }}&zeitraum={{ period.key }}">{{ house.name }}</a> › {{ unit.label }}{% if unit.tenant %} · {{ unit.tenant }}{% endif %}{% elif house %}<a class="link" href="/statistiken?zeitraum={{ period.key }}">Alle Häuser</a> › {{ house.name }}{% else %}Alle Häuser{% endif %} · {{ period.start | day }} – {{ period.end | day }}</p>
+  </div>
+  <a class="btn btn-quiet" href="/statistiken/export{{ query(base, zeitraum=period.key) }}">{{ icon("download", "h-4 w-4") }}CSV</a>
+</header>
+<form method="get" class="mt-6 flex flex-wrap items-end gap-3">
+  <input type="hidden" name="zeitraum" value="{{ period.key }}">
+  <div class="min-w-52"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" onchange="this.form.submit()"><option value="">Alle Häuser</option>{% for h in houses %}<option value="{{ h.id }}" {{ "selected" if house and house.id == h.id }}>{{ h.name }}</option>{% endfor %}</select></div>
+  {% if house %}
+  <div class="min-w-52"><label class="field-label" for="wohnung">Wohnung</label><select class="input" id="wohnung" name="wohnung" onchange="this.form.submit()"><option value="">Alle Wohnungen</option>{% for u in units %}<option value="{{ u.id }}" {{ "selected" if unit and unit.id == u.id }}>{{ u.label }}{% if u.tenant %} · {{ u.tenant }}{% endif %}</option>{% endfor %}</select></div>
+  {% endif %}
+  <span class="flex-1"></span>
+  {{ period_switch(period, base) }}
+</form>
+
+<section class="mt-5 grid gap-5 sm:grid-cols-2 xl:grid-cols-4" aria-label="Kennzahlen">
+  <div class="card kpi"><p class="label-quiet">Einnahmen</p><p class="kpi-value">{{ totals.income | eur }}</p><p class="kpi-note">{{ delta(change.income) }}</p></div>
+  <div class="card kpi"><p class="label-quiet">Ausgaben</p><p class="kpi-value">{{ totals.expenses | eur }}</p><p class="kpi-note">{{ delta(change.expenses, good_up=false) }}</p></div>
+  <div class="card kpi"><p class="label-quiet">Ergebnis</p><p class="kpi-value {{ 'loss' if totals.result < 0 }}">{{ totals.result | signed(0) if totals.result < 0 else totals.result | eur }}</p><p class="kpi-note">{% if totals.margin is not none %}{{ totals.margin | num(1) }} % der Einnahmen{% else %}{{ delta(change.result) }}{% endif %}</p></div>
+  <div class="card kpi"><p class="label-quiet">Ergebnis je m²</p><p class="kpi-value">{{ ((per_area | num(2)) ~ " €") if per_area is not none else "–" }}</p><p class="kpi-note">{{ area | area }}{% if totals.upkeep_share is not none %} · Instandhaltung {{ totals.upkeep_share | num(1) }} % der Kaltmiete{% endif %}</p></div>
+</section>
+
+<section class="mt-5 grid gap-5 xl:grid-cols-3">
+  <div class="card p-6 xl:col-span-2">
+    {% if compare_chart %}
+    <h2 class="heading text-lg">Ergebnis je {{ "Haus" if scope == "gesamt" else "Wohnung" }} und Jahr</h2>
+    <div class="mt-5">{{ bar_chart(compare_chart, "Ergebnis je " ~ ("Haus" if scope == "gesamt" else "Wohnung") ~ " und Jahr", "Haus" if scope == "gesamt" else "Wohnung") }}</div>
+    {% else %}
+    <h2 class="heading text-lg">Einnahmen und Ausgaben</h2>
+    <div class="mt-5">{{ bar_chart(trend, "Einnahmen und Ausgaben je " ~ trend.unit, trend.unit) }}</div>
+    {% endif %}
+  </div>
+  <div class="card p-6">
+    <h2 class="heading text-lg">Kostenstruktur</h2>
+    {% if totals.expenses %}
+    <ul class="mt-5 flex flex-col gap-4">
+      {% for c in costs %}
+      <li>
+        <div class="flex items-baseline justify-between gap-3 text-sm"><span class="min-w-0 truncate">{{ c.name }}</span><span class="shrink-0 whitespace-nowrap tabular-nums"><span class="font-medium">{{ c.amount | eur }}</span> <span class="text-muted">· {{ c.share | num(0) }} %</span></span></div>
+        <div class="hbar mt-1.5" aria-hidden="true"><span class="bar-fill" style="width: {{ c.width | round(1) }}%"></span></div>
+      </li>
+      {% endfor %}
+    </ul>
+    <dl class="facts mt-5">
+      <div><dt>Umlagefähige Betriebskosten</dt><dd>{{ totals.operating | eur }}</dd></div>
+      <div><dt>Vorauszahlungen der Mieter</dt><dd>{{ totals.advances | eur }}</dd></div>
+    </dl>
+    {% else %}<p class="empty mt-5 text-sm">Im Zeitraum sind keine Ausgaben gebucht.</p>{% endif %}
+  </div>
+</section>
+
+{% if compare_chart %}
+<section class="card mt-5 p-6">
+  <div class="flex flex-wrap items-baseline justify-between gap-3"><h2 class="heading text-lg">Einnahmen und Ausgaben</h2><p class="text-sm text-muted">je {{ trend.unit }}</p></div>
+  <div class="mt-5">{{ bar_chart(trend, "Einnahmen und Ausgaben je " ~ trend.unit, trend.unit) }}</div>
+</section>
+{% endif %}
+
+{% if rows %}
+<section class="card mt-5">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">{{ "Häuser" if scope == "gesamt" else "Wohnungen" }} im Vergleich · {{ period.title }}</h2></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>{{ "Haus" if scope == "gesamt" else "Wohnung" }}</th><th class="num">Fläche</th>{% if scope == "gesamt" %}<th>Vermietet</th>{% else %}<th class="num">Kaltmiete / m²</th>{% endif %}<th class="num">Einnahmen</th><th class="num">Instandh.</th><th class="num">Modern.</th><th class="num">Reparat.</th><th class="num">Verwaltung</th><th class="num">Ergebnis</th><th class="num">Ergebnis / m²</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+        {% set t = row.totals %}
+        <tr>
+          <td>{% if row.href %}<a class="row-link" href="{{ row.href }}">{{ row.name }}</a>{% else %}<span class="font-medium">{{ row.name }}</span>{% endif %}<span class="block text-xs text-muted">{{ row.sub }}</span></td>
+          <td class="num">{{ row.area | area if row.area else "–" }}</td>
+          {% if scope == "gesamt" %}<td class="whitespace-nowrap">{{ meter(row.occupied, row.units) }}{{ row.occupied }} / {{ row.units }}</td>{% else %}<td class="num">{{ ((row.cold_area | num(2)) ~ " €") if row.cold_area else "–" }}</td>{% endif %}
+          <td class="num">{{ t.income | eur }}</td><td class="num">{{ t.instandhaltung | eur }}</td><td class="num">{{ t.modernisierung | eur }}</td><td class="num">{{ t.reparatur | eur }}</td><td class="num">{{ t.verwaltung | eur }}</td>
+          <td class="num font-semibold">{{ money(t.result) }}</td>
+          <td class="num">{{ ((row.per_area | num(2)) ~ " €") if row.per_area is not none else "–" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot><tr><td>Gesamt</td><td class="num">{{ area | area }}</td><td></td><td class="num">{{ totals.income | eur }}</td><td class="num">{{ totals.instandhaltung | eur }}</td><td class="num">{{ totals.modernisierung | eur }}</td><td class="num">{{ totals.reparatur | eur }}</td><td class="num">{{ totals.verwaltung | eur }}</td><td class="num">{{ money(totals.result) }}</td><td class="num">{{ ((per_area | num(2)) ~ " €") if per_area is not none else "–" }}</td></tr></tfoot>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+<section class="card mt-5">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Gewinn und Verlust je Jahr</h2></div>
+  {% if by_year %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Jahr</th><th class="num">Kaltmiete</th><th class="num">Sonstige Einnahmen</th><th class="num">Instandhaltung</th><th class="num">Modernisierung</th><th class="num">Reparaturen</th><th class="num">Verwaltung</th><th class="num">Ergebnis</th><th class="num">Marge</th></tr></thead>
+      <tbody>
+        {% for year, t in by_year | reverse %}
+        <tr><td>{{ year }}</td><td class="num">{{ t.cold | eur }}</td><td class="num">{{ t.other | eur }}</td><td class="num">{{ t.instandhaltung | eur }}</td><td class="num">{{ t.modernisierung | eur }}</td><td class="num">{{ t.reparatur | eur }}</td><td class="num">{{ t.verwaltung | eur }}</td><td class="num font-semibold">{{ money(t.result) }}</td><td class="num">{{ ((t.margin | num(1)) ~ " %") if t.margin is not none else "–" }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<p class="empty px-6 pb-6 text-sm">Noch nichts gebucht.</p>{% endif %}
+</section>
+{% endblock %}

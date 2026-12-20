@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Nebenkosten{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">Nebenkostenabrechnungen</h1>
+    <p class="page-sub">Je Haus und Zeitraum eine Abrechnung; die Frist endet zwölf Monate nach dem Zeitraum.</p>
+  </div>
+  <a class="btn btn-quiet" href="/nebenkosten/kostenarten">Kostenarten</a>
+</header>
+{% if user.has("verwalter") %}
+<form method="post" action="/nebenkosten" class="card mt-6 p-6" id="neu">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2 class="heading text-lg">Neue Abrechnung</h2>
+  <div class="mt-4 flex flex-wrap items-end gap-4">
+    <div class="min-w-56 flex-1"><label class="field-label" for="house_id">Haus</label><select class="input" id="house_id" name="house_id" required><option value="">Haus wählen</option>{% for house in houses %}<option value="{{ house.id }}" {{ "selected" if f.house_id == house.id }}>{{ house.name }}</option>{% endfor %}</select></div>
+    <div class="min-w-44"><label class="field-label" for="start">Von</label><input class="input" id="start" name="start" type="date" value="{{ f.start }}" required></div>
+    <div class="min-w-44"><label class="field-label" for="end">Bis</label><input class="input" id="end" name="end" type="date" value="{{ f.end }}" required></div>
+    <button type="submit" class="btn btn-primary">Entwurf anlegen</button>
+  </div>
+</form>
+{% endif %}
+<section class="card mt-5">
+  {% if statements %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Haus</th><th>Zeitraum</th><th>Stand</th><th class="num">Umlagefähige Kosten</th><th class="num">Positionen</th><th>Frist</th></tr></thead>
+      <tbody>
+        {% for s, deadline in statements %}
+        {% set left = (deadline - today).days %}
+        <tr>
+          <td><a class="row-link" href="/nebenkosten/{{ s.id }}">{{ s.house_name }}</a></td>
+          <td class="whitespace-nowrap">{{ s.period_start | day }} – {{ s.period_end | day }}</td>
+          <td>{% if s.status == "abgeschlossen" %}<span class="badge badge-ok">abgeschlossen</span>{% else %}<span class="badge badge-off">Entwurf · Schritt {{ s.step }} von 4</span>{% endif %}</td>
+          <td class="num">{{ s.total | eur2 }}</td>
+          <td class="num">{{ s.positions }}{% if s.status == "entwurf" and s.missing %}<span class="block text-xs text-muted">{{ s.missing }} ohne Beleg</span>{% endif %}</td>
+          <td class="whitespace-nowrap">{% if s.status == "abgeschlossen" %}<span class="text-muted">{{ s.finalized_at | day }} erledigt</span>{% else %}<span class="badge {{ 'badge-bad' if left < 30 else ('badge-warn' if left < 90 else 'badge-off') }}">{{ deadline | day }}</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty p-6">Noch keine Abrechnung angelegt.</p>
+  {% endif %}
+</section>
+{% endblock %}

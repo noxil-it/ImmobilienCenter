@@ -1,0 +1,17 @@
+# Zugangsdaten und Dokumente gehören nie ins Repo
+.env
+/data/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+*.local.*
+*.pem
+*.key
+# beim Build erzeugt
+/app/web/static/css/app.css
+# Zwischendateien von Editoren
+*.swp
+*.swo
+*~

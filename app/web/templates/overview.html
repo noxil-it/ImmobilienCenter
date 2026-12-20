@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, period_switch, delta, money, bar_chart, meter %}
+{% block title %}Übersicht{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">Übersicht</h1>
+    <p class="page-sub">{{ counts.houses }} {{ "Haus" if counts.houses == 1 else "Häuser" }} · {{ counts.units }} {{ "Wohnung" if counts.units == 1 else "Wohnungen" }} · Stand {{ today | day }}</p>
+  </div>
+  {{ period_switch(period) }}
+</header>
+
+{% if not counts.houses %}
+<section class="card mt-6 p-6">
+  <h2 class="heading text-lg">Noch kein Haus angelegt</h2>
+  <p class="mt-2 text-sm text-muted">Mit dem ersten Haus und seinen Wohnungen füllt sich die Übersicht.</p>
+  {% if user.has("verwalter") %}<p class="mt-5"><a class="btn btn-primary" href="/haeuser/neu">Haus anlegen</a></p>{% endif %}
+</section>
+{% else %}
+<section class="mt-6 grid gap-5 sm:grid-cols-2 xl:grid-cols-4" aria-label="Kennzahlen">
+  <div class="card kpi">
+    <p class="label-quiet">Einnahmen · {{ period.title }}</p>
+    <p class="kpi-value">{{ now.income | eur }}</p>
+    <p class="kpi-note">{{ delta(change.income) }}</p>
+  </div>
+  <div class="card kpi">
+    <p class="label-quiet">Ausgaben · {{ period.title }}</p>
+    <p class="kpi-value">{{ now.expenses | eur }}</p>
+    <p class="kpi-note">{{ delta(change.expenses, good_up=false) }}</p>
+  </div>
+  <div class="card kpi">
+    <p class="label-quiet">Ergebnis · {{ period.title }}</p>
+    <p class="kpi-value {{ 'loss' if now.result < 0 }}">{{ now.result | signed(0) if now.result < 0 else now.result | eur }}</p>
+    <p class="kpi-note">{% if now.margin is not none %}{{ now.margin | num(1) }} % der Einnahmen{% if change.result is not none %} · {{ delta(change.result, note="") }}{% endif %}{% else %}{{ delta(change.result) }}{% endif %}</p>
+  </div>
+  <div class="card kpi">
+    <p class="label-quiet">Vermietet</p>
+    <p class="kpi-value">{{ counts.occupied }} <span class="text-lg font-medium text-muted">von {{ counts.units }}</span></p>
+    <p class="kpi-note">{{ cold_due | eur }} Kaltmiete im Monat</p>
+  </div>
+</section>
+
+<section class="mt-5 grid gap-5 xl:grid-cols-3">
+  <div class="card p-6 xl:col-span-2">
+    <div class="flex flex-wrap items-baseline justify-between gap-3">
+      <h2 class="heading text-lg">Einnahmen und Ausgaben</h2>
+      <p class="text-sm text-muted">je {{ trend.unit }} · ohne umlagefähige Nebenkosten</p>
+    </div>
+    <div class="mt-5">{{ bar_chart(trend, "Einnahmen und Ausgaben je " ~ trend.unit, trend.unit) }}</div>
+  </div>
+  <div class="card flex flex-col p-6">
+    <div class="flex items-baseline justify-between gap-3">
+      <h2 class="heading text-lg">Fristen und Hinweise</h2>
+      {% if hint_count > hints | length %}<a class="link text-sm" href="/fristen">alle {{ hint_count }}</a>{% endif %}
+    </div>
+    {% if hints %}
+    <ul class="-mx-3 mt-3 flex flex-col">
+      {% for hint in hints %}
+      <li><a class="hint-row" href="{{ hint.href }}">
+        <span class="dot {{ {'danger': 'dot-bad', 'warning': 'dot-warn'}.get(hint.level, '') }}"></span>
+        <span class="min-w-0"><span class="block text-sm font-medium">{{ hint.title }}</span><span class="block text-sm text-muted">{{ hint.text }}</span></span>
+      </a></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty empty-done mt-5 text-sm">Nichts zu tun.</p>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card mt-5">
+  <div class="flex flex-wrap items-baseline justify-between gap-3 px-6 pt-6 pb-3">
+    <h2 class="heading text-lg">Häuser · {{ period.title }}</h2>
+    <a class="link text-sm" href="/statistiken?zeitraum={{ period.key }}">Statistiken</a>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Haus</th><th>Vermietet</th><th class="num">Einnahmen</th><th class="num">Instandhaltung</th><th class="num">Modernisierung</th><th class="num">Reparaturen</th><th class="num">Verwaltung</th><th class="num">Ergebnis</th></tr></thead>
+      <tbody>
+        {% for house, t in houses %}
+        <tr>
+          <td><a class="row-link" href="/haeuser/{{ house.id }}">{{ house.name }}</a><span class="block text-xs text-muted">{{ house.zip }} {{ house.city }}</span></td>
+          <td class="whitespace-nowrap">{{ meter(house.occupied, house.units) }}{{ house.occupied }} / {{ house.units }}</td>
+          <td class="num">{{ t.income | eur }}</td>
+          <td class="num">{{ t.instandhaltung | eur }}</td>
+          <td class="num">{{ t.modernisierung | eur }}</td>
+          <td class="num">{{ t.reparatur | eur }}</td>
+          <td class="num">{{ t.verwaltung | eur }}</td>
+          <td class="num font-semibold">{{ money(t.result) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+      {% if houses | length > 1 %}
+      <tfoot><tr><td>Gesamt</td><td class="whitespace-nowrap">{{ counts.occupied }} / {{ counts.units }}</td><td class="num">{{ now.income | eur }}</td><td class="num">{{ now.instandhaltung | eur }}</td><td class="num">{{ now.modernisierung | eur }}</td><td class="num">{{ now.reparatur | eur }}</td><td class="num">{{ now.verwaltung | eur }}</td><td class="num">{{ money(now.result) }}</td></tr></tfoot>
+      {% endif %}
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

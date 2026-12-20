@@ -1,0 +1,73 @@
+# Entwicklung
+
+## Aufbau des Codes
+
+| Ordner | Inhalt |
+|---|---|
+| `app/` | Anwendung (FastAPI). Fachlogik in `estate.py` (Häuser, Wohnungen, Verträge), `ledger.py` (Buchungen, Auswertung), `nk.py` und `nkpdf.py` (Nebenkosten), `docs.py` (Dokumente, Suche), `shares.py` (Speicherorte), `hints.py` (Fristen) |
+| `app/web/` | Seiten (`*_pages.py`), Vorlagen (`templates/`), Stylesheet und Skripte (`static/`) |
+| `app/db/migrations/` | Schema als Alembic-Migrationen in SQL |
+| `indexer/` | Abgleich der Freigaben und Lesen der Dokumente (`service.py`); das Lesen einer Datei läuft in einem eigenen Prozess (`extract.py`) |
+| `shared/` | von beiden genutzt: SMB (`smb.py`), Verschlüsselung (`secretbox.py`), Zuordnung nach Namen und Text (`match.py`) |
+| `tests/`, `tools/` | Tests und Werkzeuge; nicht im Image der Anwendung |
+
+Datenbankzugriffe sind SQL (`sqlalchemy.text`), kein ORM. Das Stylesheet `app/web/static/css/input.css` wird beim
+Bau des Images mit Tailwind zu `app.css`; Farben und Abstände stehen dort als Variablen (`--ic-…`).
+
+## Tests und Lint
+
+```bash
+docker compose build app
+```
+
+```bash
+docker compose -f compose.yml -f compose.dev.yml --profile test build tests
+```
+
+```bash
+docker compose -f compose.yml -f compose.dev.yml --profile test run --rm tests
+```
+
+```bash
+docker compose -f compose.yml -f compose.dev.yml --profile test run --rm --no-deps tests ruff check --no-cache app indexer shared tests tools
+```
+
+Die Tests laufen gegen `testdb`, eine Wegwerf-Datenbank im Arbeitsspeicher in einem eigenen Netz; die echte Datenbank
+ist von dort nicht erreichbar. Code und Tests sind in den Test-Container eingehängt, neu gebaut werden muss er nur
+nach Änderungen an den Abhängigkeiten oder an `ruff.toml`.
+
+## Beispieldaten
+
+Drei Häuser mit Wohnungen, Mietern und Buchungen mehrerer Jahre, nur in eine leere Datenbank:
+
+```bash
+docker compose -f compose.yml -f compose.dev.yml --profile werkzeug run --rm werkzeug python -m tools.beispieldaten daten
+```
+
+## Übungsfreigabe
+
+Ein Samba-Dienst nur im Netz der Container, gefüllt mit Beispieldateien (Rechnungen, Mietverträge, Scans):
+
+```bash
+docker compose -f compose.yml -f compose.dev.yml --profile werkzeug run --rm werkzeug python -m tools.beispieldaten dateien /freigabe
+```
+
+```bash
+docker compose -f compose.yml -f compose.dev.yml --profile smb up -d smb
+```
+
+In der Oberfläche unter „Speicherorte“ einbinden: Server `smb`, Freigabe `immobilien`, Benutzer `verwalter`, Kennwort
+`verwalter`. Die Dateien liegen in `SMB_DEV_DIR` (Vorgabe `./data/smb`) und müssen `PUID`/`PGID` gehören.
+
+## Abhängigkeiten
+
+Direkte Abhängigkeiten stehen in `requirements.in` und `requirements-dev.in`, gepinnt mit Prüfsummen wird so:
+
+```bash
+docker run --rm -v "$PWD":/w -w /w python:3.12.16-slim-bookworm sh -c 'pip install -q uv && uv pip compile --generate-hashes --python-version 3.12 --python-platform x86_64-manylinux_2_28 -q requirements.in -o requirements.txt && uv pip compile --generate-hashes --python-version 3.12 --python-platform x86_64-manylinux_2_28 -q requirements-dev.in -o requirements-dev.txt'
+```
+
+## Veröffentlichen
+
+`VERSION` anheben, Eintrag in `CHANGES.md`, nach `main` schieben: Die Aktion `.github/workflows/docker-publish.yml`
+baut das Image und legt es als `ghcr.io/noxil-it/immobiliencenter` mit `latest` und der Version ab.
