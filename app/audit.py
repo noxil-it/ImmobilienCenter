@@ -50,6 +50,7 @@ ACTIONS = _table(
     (r"/buchungen/import(/.*)?", "Buchungen importiert"),
     (r"/buchungen/\d+/(teilen|aufteilen)", "Buchung aufgeteilt"),
     (r"/buchungen/\d+/belege", "Belege einer Buchung geändert"),
+    (r"/fristen/\d+/bearbeiten", "Termin geändert"),
     (r"/buchungen/offen", "Forderung gespeichert"),
     (r"/buchungen/offen/miete", "Mahnstufe einer Miete gesetzt"),
     (r"/buchungen/offen/\d+/zahlung", "Zahlung auf eine Forderung erfasst"),
@@ -59,6 +60,9 @@ ACTIONS = _table(
     (r"/vertraege/\d+/haushalt", "Personenzahl des Haushalts geändert"),
     (r"/vertraege/\d+/personen", "Personen des Mietverhältnisses geändert"),
     (r"/zaehler/ablesung", "Zählerstände erfasst"),
+    (r"/zaehler/import/vorschau", "Import von Zählerständen geprüft"),
+    (r"/zaehler/import", "Zählerstände importiert"),
+    (r"/zaehler/\d+/wechsel", "Zähler gewechselt"),
     (r"/zaehler/\d+/ablesung", "Zählerstand gespeichert"),
     (r"/zaehler/\d+/ablesung/\d+/loeschen", "Zählerstand gelöscht"),
     (r"/dokumente/hochladen", "Dokument hochgeladen"),
@@ -244,6 +248,21 @@ async def record(conn: AsyncConnection, *, user_id: int | None, username: str, p
          "details": details})
 
 
+async def note(conn: AsyncConnection, what: str, details: str = "", *, username: str = "Skript") -> None:
+    """Eintrag für einen Lauf ohne Oberfläche (Nachpflege per Skript, Import über die Funktionen der App): Die
+    Zeilen des Protokolls entstehen sonst nur aus Web-Anfragen. Ein Eintrag je Lauf, mit Zahlen in details.
+
+        await audit.note(conn, "Nachpflege Zähler", "18 Zähler, 168 Ablesungen", username="nachpflege")
+
+    Von der Kommandozeile: python -m app.audit "Nachpflege Zähler" "18 Zähler, 168 Ablesungen"
+    """
+    what = _cut(_clean(what), 160)
+    if not what:
+        raise ValueError("Der Vorgang braucht eine Bezeichnung.")
+    await record(conn, user_id=None, username=_cut(_clean(username), 80) or "Skript", path="", status=0,
+                 details=_cut(_clean(details), DETAILS_MAX), action_label=what)
+
+
 async def prune(conn: AsyncConnection, keep_days: int) -> int:
     """Zeilen löschen, die älter sind als keep_days Tage; 0 oder weniger: nichts löschen. Gibt ihre Zahl zurück."""
     if keep_days <= 0:
@@ -350,3 +369,39 @@ class AuditMiddleware:
                     await prune(conn, scope["app"].state.settings.audit_keep_days)
         except Exception:  # noqa: BLE001 - das Protokoll darf keine Anfrage stören
             log.exception("Das Änderungsprotokoll ließ sich nicht schreiben")
+
+
+def main(argv: list[str]) -> int:
+    """python -m app.audit "Vorgang" ["Einzelheiten"] [--benutzer NAME]: einen Lauf ohne Oberfläche festhalten."""
+    import asyncio
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.config import get_settings
+
+    args, username = list(argv), "Skript"
+    if "--benutzer" in args:
+        at = args.index("--benutzer")
+        username = args[at + 1] if at + 1 < len(args) else username
+        del args[at:at + 2]
+    if not 1 <= len(args) <= 2 or not args[0].strip():
+        print('Aufruf: python -m app.audit "Vorgang" ["Einzelheiten"] [--benutzer NAME]')
+        return 2
+
+    async def write() -> None:
+        engine = create_async_engine(get_settings().database_url)
+        try:
+            async with engine.begin() as conn:
+                await note(conn, args[0], args[1] if len(args) > 1 else "", username=username)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(write())
+    print("Eingetragen.")
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    raise SystemExit(main(sys.argv[1:]))

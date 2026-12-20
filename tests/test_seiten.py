@@ -63,8 +63,10 @@ PAGES = ("/", "/?zeitraum=jahr", "/?zeitraum=5j", "/haeuser", "/haeuser/1", "/ha
          "/nebenkosten/1", "/nebenkosten/1?schritt=2", "/nebenkosten/1?schritt=3", "/nebenkosten/1?schritt=4",
          "/nebenkosten/1/belege?q=a", "/dokumente", "/dokumente?q=mietvertrag", "/dokumente?ohne=1", "/statistiken",
          "/statistiken?haus=1", "/statistiken?haus=1&wohnung=3", "/statistiken?zeitraum=5j", "/statistiken/export",
-         "/fristen", "/fristen?wohnung=3", "/buchungen/offen", "/buchungen/offen/export", "/buchungen/import",
-         "/nebenkosten/kostenarten?haus=1", "/zaehler", "/zaehler?haus=1", "/einstellungen/protokoll", "/speicherorte", "/einstellungen", "/einstellungen?tab=benutzer", "/konto", "/schnellzugriff?q=lin")
+         "/fristen", "/fristen?wohnung=3", "/fristen?bearbeiten=1", "/haeuser?zeitraum=2020",
+         "/wohnungen/3?zeitraum=2020", "/wohnungen/3?tab=zahlungen&zeitraum=gesamt", "/statistiken?wohnung=3&zeitraum=2020", "/buchungen/offen", "/buchungen/offen/export", "/buchungen/import",
+         "/nebenkosten/kostenarten?haus=1", "/zaehler", "/zaehler?haus=1", "/zaehler/import", "/zaehler/import?haus=1",
+         "/zaehler/import/muster.csv?haus=1", "/zaehler/1", "/einstellungen/protokoll", "/speicherorte", "/einstellungen", "/einstellungen?tab=benutzer", "/konto", "/schnellzugriff?q=lin")
 
 
 async def test_alle_seiten_mit_beispieldaten(engine, tmp_path):

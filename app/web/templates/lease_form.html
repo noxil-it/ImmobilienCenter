@@ -20,7 +20,7 @@
   </div>
   <h2 class="heading mt-8 text-lg">Vertrag</h2>
   <div class="form-grid mt-4">
-    <div><label class="field-label" for="start_on">Mietbeginn</label><input class="input" id="start_on" name="start_on" type="date" value="{{ f.start_on }}"><label class="mt-2 flex items-center gap-2 text-sm text-muted"><input type="checkbox" name="start_unknown" value="1" {{ "checked" if f.start_unknown }}> Beginn unbekannt (Vormieter)</label></div>
+    <div><label class="field-label" for="start_on">Mietbeginn</label><input class="input" id="start_on" name="start_on" type="date" value="{{ f.start_on }}"><label class="mt-2 flex items-center gap-2 text-sm text-muted"><input type="checkbox" name="start_unknown" value="1" {{ "checked" if f.start_unknown }}> Beginn unbekannt (Vormieter); ein Datum gilt als „spätestens ab“</label></div>
     <div><label class="field-label" for="end_on">Mietende</label><input class="input" id="end_on" name="end_on" type="date" value="{{ f.end_on }}"></div>
     <div><label class="field-label" for="rent_type">Mietart</label><select class="input" id="rent_type" name="rent_type">{% for key, label in rent_types.items() %}<option value="{{ key }}" {{ "selected" if f.rent_type == key }}>{{ label }}</option>{% endfor %}</select></div>
     <div><label class="field-label" for="notice_months">Kündigungsfrist in Monaten</label><input class="input" id="notice_months" name="notice_months" value="{{ f.notice_months }}" inputmode="numeric" maxlength="2"></div>

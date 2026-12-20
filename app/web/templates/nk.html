@@ -182,7 +182,7 @@
     <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Werte je Wohnung</h2></div>
     <div class="table-wrap">
       <table class="data-table">
-        <thead><tr><th>Wohnung</th>{% for p in per_unit %}<th class="num min-w-36">{{ p.name }}{% if p.dist_key == "direkt" %}<span class="block font-normal">Betrag in €</span>{% else %}<span class="mt-1 flex items-center justify-end gap-2 font-normal">Verbrauch in <input class="input-cell w-16" name="u_{{ p.id }}" value="{{ p.unit }}" maxlength="12" placeholder="m³" aria-label="Einheit für {{ p.name }}" {{ "disabled" if not can }}></span>{% if meter_kinds %}<span class="mt-1 block font-normal"><select class="input-cell" name="mk_{{ p.id }}" aria-label="Zähler für {{ p.name }}" {{ "disabled" if not can }}><option value="">kein Zähler</option>{% for key, label in meter_kinds.items() %}<option value="{{ key }}" {{ "selected" if p.meter_kind == key }}>{{ label }}</option>{% endfor %}</select></span>{% endif %}{% endif %}</th>{% endfor %}</tr></thead>
+        <thead><tr><th>Wohnung</th>{% for p in per_unit %}<th class="num min-w-36" x-data="{ kind: '{{ p.meter_kind or '' }}', scale: '{{ p.meter_scale or '' }}' }">{{ p.name }}{% if p.dist_key == "direkt" %}<span class="block font-normal">Betrag in €</span>{% else %}<span class="mt-1 flex items-center justify-end gap-2 font-normal">Verbrauch in <input class="input-cell w-16" name="u_{{ p.id }}" value="{{ p.unit }}" maxlength="12" placeholder="m³" aria-label="Einheit für {{ p.name }}" {{ "disabled" if not can }}></span>{% if meter_kinds %}<span class="mt-1 block font-normal"><select class="input-cell" name="mk_{{ p.id }}" x-model="kind" aria-label="Zähler für {{ p.name }}" {{ "disabled" if not can }}><option value="">kein Zähler</option>{% for key, label in meter_kinds.items() %}<option value="{{ key }}" {{ "selected" if p.meter_kind == key }}>{{ label }}</option>{% endfor %}</select></span><span class="mt-1 block font-normal" x-show="kind" x-cloak><select class="input-cell" name="ms_{{ p.id }}" x-model="scale" aria-label="Hochrechnung für {{ p.name }}" {{ "disabled" if not can }}>{% for key, label in meter_scales.items() %}<option value="{{ key }}" {{ "selected" if p.meter_scale == key }}>{{ label }}</option>{% endfor %}</select></span><span class="mt-1 flex items-center justify-end gap-2 font-normal" x-show="kind && scale" x-cloak>Abzug <input class="input-cell num w-20" name="md_{{ p.id }}" value="{{ p.meter_deduct | input_number if p.meter_deduct }}" inputmode="decimal" aria-label="Abzug vom Hauptzähler für {{ p.name }}" {{ "disabled" if not can }}></span>{% if p.meter_main is not none %}<span class="mt-1 block text-xs font-normal">Hauptzähler {{ p.meter_main | input_number }} · Wohnungen {{ p.meter_sum | input_number }}</span>{% endif %}{% endif %}{% endif %}</th>{% endfor %}</tr></thead>
         <tbody>
           {% for unit in units %}
           <tr><td class="pt-4 font-medium">{{ unit.label }}</td>
@@ -193,6 +193,11 @@
             {% for p in per_unit %}<td><input class="input-cell num" name="lv_{{ p.id }}_{{ share.lease_id }}" value="{{ lease_values.get((p.id, share.lease_id)) | input_number if lease_values.get((p.id, share.lease_id)) is not none }}" inputmode="decimal" placeholder="nach Zeit" aria-label="{{ p.name }}, {{ share.tenant }}" {{ "disabled" if not can }}></td>{% endfor %}
           </tr>
           {% endfor %}
+          {% if unit.id in vacant %}
+          <tr class="text-sm"><td class="!pl-10 text-muted">davon Leerstand<span class="block text-xs">{% for share in vacant[unit.id] %}{{ share.start | day }} – {{ share.end | day }}{{ ", " if not loop.last }}{% endfor %}</span></td>
+            {% for p in per_unit %}<td><input class="input-cell num" name="vv_{{ p.id }}_{{ unit.id }}" value="{{ vacancy_values.get((p.id, unit.id)) | input_number if vacancy_values.get((p.id, unit.id)) is not none }}" inputmode="decimal" placeholder="nach Zeit" aria-label="{{ p.name }}, Leerstand {{ unit.label }}" {{ "disabled" if not can }}></td>{% endfor %}
+          </tr>
+          {% endif %}
           {% endfor %}
         </tbody>
       </table>
@@ -253,7 +258,13 @@
       <label class="flex items-center gap-2.5"><input type="radio" name="time_mode" value="tage" {{ "checked" if statement.time_mode == "tage" }} {{ "disabled" if not can }}> nach Tagen</label>
       <label class="flex items-center gap-2.5"><input type="radio" name="time_mode" value="monate" {{ "checked" if statement.time_mode == "monate" }} {{ "disabled" if not can }}> nach Monaten</label>
     </fieldset>
-    <div class="text-sm"><label class="label-quiet mb-2 block" for="vacancy_persons">Personen bei Leerstand</label><input class="input-cell w-20" id="vacancy_persons" name="vacancy_persons" value="{{ statement.vacancy_persons }}" inputmode="numeric" maxlength="2" {{ "disabled" if not can }}></div>
+    <fieldset class="text-sm">
+      <legend class="label-quiet mb-2">Personen bei Leerstand</legend>
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <input class="input-cell w-16" id="vacancy_persons" name="vacancy_persons" value="{{ statement.vacancy_persons }}" inputmode="numeric" maxlength="2" aria-label="Personen bei Leerstand, alle Wohnungen" {{ "disabled" if not can }}>
+        {% for unit in vacant_units %}<label class="flex items-center gap-2 text-muted">{{ unit.label }} <input class="input-cell w-16" name="vp_{{ unit.id }}" value="{{ vacancy[unit.id] if unit.id in vacancy }}" inputmode="numeric" maxlength="2" placeholder="{{ statement.vacancy_persons }}" {{ "disabled" if not can }}></label>{% endfor %}
+      </div>
+    </fieldset>
     <span class="flex-1"></span>
     {% if can %}
     <button type="submit" class="btn btn-quiet">Speichern und neu rechnen</button>

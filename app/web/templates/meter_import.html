@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Zählerstände importieren{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="text-sm text-muted"><a class="link" href="/zaehler{{ ('?haus=' ~ house.id) if house }}">Zähler</a></p>
+    <h1 class="page-title mt-2">Zählerstände importieren</h1>
+    {% if grid is none %}
+    <p class="page-sub">{{ house.name ~ " · " if house }}Tabelle mit einer Zeile je Zähler und einer Spalte je Stichtag</p>
+    {% else %}
+    <p class="page-sub">{{ house.name }}{% if name %} · {{ name }}{% endif %} · {{ grid.rows | length }} {{ "Zähler" if not grid.turned else ("Spalte" if grid.rows | length == 1 else "Spalten") }} · {{ grid.days | length }} {{ "Stichtag" if grid.days | length == 1 else "Stichtage" }}</p>
+    {% endif %}
+  </div>
+  {% if house %}
+  <div class="flex flex-wrap gap-3">
+    <a class="btn btn-quiet" href="/zaehler/import/muster.csv?haus={{ house.id }}">{{ icon("download", "h-4 w-4") }}Muster</a>
+  </div>
+  {% endif %}
+</header>
+{% if error %}<p role="alert" class="notice notice-error mt-6">{{ error }}</p>{% endif %}
+{% if grid is none %}
+<form method="post" action="/zaehler/import/vorschau" enctype="multipart/form-data" class="card mt-6 p-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2 class="heading text-lg">Datei wählen</h2>
+  <div class="mt-4 flex flex-wrap items-end gap-4">
+    {% if houses | length > 1 %}
+    <div class="min-w-44"><label class="field-label" for="house">Haus</label><select class="input" id="house" name="house" required><option value="">Haus wählen</option>{% for row in houses %}<option value="{{ row.id }}" {{ "selected" if house and house.id == row.id }}>{{ row.name }}</option>{% endfor %}</select></div>
+    {% elif house %}<input type="hidden" name="house" value="{{ house.id }}">{% endif %}
+    <div class="min-w-0 flex-1 basis-64"><label class="field-label" for="file">CSV oder Excel (.xlsx), bis {{ max_mb }} MB</label><input class="file-input" id="file" name="file" type="file" accept=".csv,.txt,.xlsx,text/csv" required></div>
+    <button type="submit" class="btn btn-primary">Vorschau</button>
+  </div>
+  <p class="mt-4 text-sm text-muted">Vorn die Zählernummer, sonst Wohnung und Zähler; Spaltenköpfe mit Datum oder Jahr. Gespeichert wird erst nach der Vorschau.</p>
+</form>
+{% else %}
+<form method="post" action="/zaehler/import" class="card mt-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="house" value="{{ house.id }}">
+  <p class="flex flex-wrap items-center gap-2 px-6 pt-5 pb-4 text-sm">
+    {% for key, entry in states.items() %}<span class="badge {{ entry[1] }}">{{ counts[key] | num }} {{ entry[0] }}</span>{% endfor %}
+    {% if unknown %}<span class="badge badge-bad">{{ unknown | num }} {{ "Zeile" if not grid.turned else "Spalte" }}{{ "n" if unknown != 1 }} nicht erkannt</span>{% endif %}
+  </p>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Zähler</th>{% for day in grid.days %}<th class="num whitespace-nowrap">{{ day | day }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for row in grid.rows %}
+        {% set m = row.meter %}
+        <tr>
+          <td class="min-w-44">
+            {% if m %}<a class="row-link" href="/zaehler/{{ m.id }}">{{ meter_name(m) }}</a>{% if m.number %}<span class="block text-xs text-muted">Nr. {{ m.number }}</span>{% endif %}
+            {% else %}<span class="font-medium">{{ row.text or "–" }}</span><span class="block text-xs text-danger">{{ "Zeile" if not grid.turned else "Spalte" }} {{ row.line }}: {{ row.error }}</span>{% endif %}
+          </td>
+          {% for day in grid.days %}
+          {% set c = row.cells.get(day) %}
+          <td class="num whitespace-nowrap">
+            {% if not c %}
+            {% elif not m %}<span class="text-muted">{{ c.shown }}</span>
+            {% elif c.state == "neu" %}<span class="font-medium">{{ c.shown }}</span><input type="hidden" name="s_{{ c.meter.id }}_{{ day | iso }}" value="{{ c.value | stand_input }}">
+            {% elif c.state == "geaendert" %}<span class="text-xs text-muted">{{ c.old | stand }} →</span> <span class="font-medium text-warning">{{ c.shown }}</span><input type="hidden" name="s_{{ c.meter.id }}_{{ day | iso }}" value="{{ c.value | stand_input }}">
+            {% elif c.state == "gleich" %}<span class="text-muted">{{ c.shown }}</span>
+            {% else %}<span class="text-danger line-through" title="{{ c.error }}">{{ c.shown }}</span>
+            {% endif %}
+          </td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="flex flex-wrap items-center gap-3 border-t border-line px-6 py-4">
+    {% if take %}<button type="submit" class="btn btn-primary">{{ take | num }} {{ "Stand" if take == 1 else "Stände" }} übernehmen</button>{% endif %}
+    <a class="btn btn-quiet" href="/zaehler/import?haus={{ house.id }}">Andere Datei</a>
+    {% if not take %}<span class="text-sm text-muted">Nichts zu übernehmen.</span>{% endif %}
+  </div>
+</form>
+{% if refused %}
+<section class="card mt-5">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Abgelehnt</h2></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Zähler</th><th>Stichtag</th><th class="num">Stand</th><th>Grund</th></tr></thead>
+      <tbody>
+        {% for row, c in refused %}
+        <tr><td>{{ meter_name(c.meter) }}{% if c.meter.number %}<span class="block text-xs text-muted">Nr. {{ c.meter.number }}</span>{% endif %}</td><td class="whitespace-nowrap">{{ c.day | day }}</td><td class="num">{{ c.shown }}</td><td class="min-w-48">{{ c.error }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

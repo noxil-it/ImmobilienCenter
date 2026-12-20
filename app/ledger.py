@@ -191,7 +191,7 @@ LIST_FROM = ("FROM bookings b JOIN houses h ON h.id = b.house_id LEFT JOIN units
 
 async def listing(conn: AsyncConnection, *, house_id: int | None = None, unit_id: int | None = None,
                   category: str = "", year: int | None = None, query: str = "", limit: int = 100,
-                  offset: int = 0) -> tuple[list, int, Decimal]:
+                  offset: int = 0, since: date | None = None, until: date | None = None) -> tuple[list, int, Decimal]:
     """Buchungen nach Filter, neueste zuerst; dazu ihre Zahl und Summe über alle Seiten."""
     params: dict = {"limit": limit, "offset": offset}
     where = "true" + _scope(house_id, unit_id, params)
@@ -205,6 +205,9 @@ async def listing(conn: AsyncConnection, *, house_id: int | None = None, unit_id
     if year:
         where += " AND extract(year FROM b.booked_on) = :year"
         params["year"] = year
+    if since and until:
+        where += " AND b.booked_on BETWEEN :since AND :until"
+        params.update(since=since, until=until)
     if query.strip():
         where += " AND (b.label ILIKE :q OR b.party ILIKE :q)"
         params["q"] = f"%{query.strip()}%"
@@ -392,25 +395,41 @@ class Period:
     end: date
     before: tuple[date, date] | None = None  # Vergleichszeitraum davor
     options: list[tuple[str, str]] = field(default_factory=list)
+    years: list[int] = field(default_factory=list)  # alle wählbaren Jahre, das laufende zuerst
+
+    @property
+    def link(self) -> str:
+        """Anhang für Verweise auf andere Seiten, damit der gewählte Zeitraum mitgeht („?zeitraum=2019“)."""
+        return "" if self.key == "12m" else f"?zeitraum={self.key}"
+
+    @property
+    def year(self) -> int | None:
+        """Das gewählte Jahr, wenn es nicht schon als eigener Knopf dasteht."""
+        return int(self.key) if self.key.isdigit() and self.key not in {key for key, _ in self.options} else None
 
 
 def period(key: str, today: date, earliest: date | None) -> Period:
-    """Zeitraum der Übersicht: „12m“ (die letzten zwölf Monate bis Monatsende), ein Jahr oder „gesamt“."""
+    """Zeitraum der Auswertungen: „12m“ (die letzten zwölf Monate bis Monatsende), ein Jahr oder „gesamt“.
+
+    Als Knöpfe stehen das laufende und das vorige Jahr da; jedes Jahr seit dem ersten mit Daten (earliest) lässt
+    sich aus der Liste wählen. Mit dem Jahreswechsel rückt das neue Jahr von selbst nach."""
     options = [("12m", "12 Monate"), (str(today.year), str(today.year)), (str(today.year - 1), str(today.year - 1)),
                ("gesamt", "Gesamt")]
+    first = min(earliest.year, today.year - 1) if earliest else today.year - 1
+    years = list(range(today.year, max(first, 1900) - 1, -1))
     if key.isdigit() and 1900 <= int(key) <= today.year + 1:
         year = int(key)
-        if key not in {option[0] for option in options}:
-            options.insert(3, (key, key))
+        if year not in years:  # ein Jahr außerhalb der Daten, von Hand aufgerufen
+            years = sorted({*years, year}, reverse=True)
         return Period(key, key, key, date(year, 1, 1), date(year, 12, 31),
-                      (date(year - 1, 1, 1), date(year - 1, 12, 31)), options)
+                      (date(year - 1, 1, 1), date(year - 1, 12, 31)), options, years)
     if key == "gesamt":
         start = earliest or date(today.year, 1, 1)
-        return Period(key, "Gesamt", "gesamt", start, fmt.month_end(today), None, options)
+        return Period(key, "Gesamt", "gesamt", start, fmt.month_end(today), None, options, years)
     end = fmt.month_end(today)
     start = fmt.add_months(today, -11)
     return Period("12m", "12 Monate", "12 Mon.", start, end,
-                  (fmt.add_months(start, -12), start - timedelta(days=1)), options)
+                  (fmt.add_months(start, -12), start - timedelta(days=1)), options, years)
 
 
 async def earliest(conn: AsyncConnection, house_id: int | None = None) -> date | None:

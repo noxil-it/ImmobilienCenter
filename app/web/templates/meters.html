@@ -16,6 +16,7 @@
     {% if lines %}<a class="btn btn-quiet" href="/zaehler/export{{ query(filters) }}">{{ icon("download", "h-4 w-4") }}CSV</a>{% endif %}
     {% if user.has("verwalter") %}
     <a class="btn btn-quiet" href="/zaehler/neu?haus={{ house.id }}">{{ icon("plus", "h-4 w-4") }}Zähler</a>
+    {% if lines %}<a class="btn btn-quiet" href="/zaehler/import?haus={{ house.id }}">Importieren</a>{% endif %}
     {% if lines %}<a class="btn btn-primary" href="/zaehler/ablesung?haus={{ house.id }}">Ablesung erfassen</a>{% endif %}
     {% endif %}
   </div>
@@ -61,11 +62,11 @@
         <tr><td colspan="{{ years | length + 3 }}" class="font-heading font-semibold">{% if m.unit_id %}<a class="hover:underline" href="/wohnungen/{{ m.unit_id }}">{{ m.unit_label }}</a>{% else %}Haus{% endif %}</td></tr>
         {% endif %}
         <tr class="{{ 'opacity-60' if m.removed_on }}">
-          <td><a class="row-link" href="/zaehler/{{ m.id }}">{{ meter_title(m) }}</a><span class="block text-xs text-muted">{{ m.unit }}{% if m.number %}<span class="md:hidden"> · Nr. {{ m.number }}</span>{% endif %}{% if m.removed_on %} · ausgebaut {{ m.removed_on | day }}{% endif %}</span></td>
+          <td><a class="row-link" href="/zaehler/{{ m.id }}">{{ meter_title(m) }}</a><span class="block text-xs text-muted">{{ m.unit }}{% if m.number %}<span class="md:hidden"> · Nr. {{ m.number }}</span>{% endif %}{% if m.removed_on %} · ausgebaut {{ m.removed_on | day }}{% endif %}{% if line.note %} · {{ line.note }}{% endif %}{% for year, gap in line.gaps.items() if year not in years %} · <span class="text-warning" title="{{ line.hints[year] }}">{{ gap }}</span>{% endfor %}</span></td>
           <td class="max-md:hidden">{{ m.number }}</td>
           {% for year in years %}
           {% set state = line.states[year] %}
-          <td class="num {{ 'max-md:hidden' if loop.revindex > 2 }}" {% if state %}title="abgelesen am {{ state.read_on | day }}"{% endif %}>{{ state.value | stand if state else "–" }}{% if line.used[year] is not none %}<span class="block text-xs text-muted">{{ line.used[year] | stand }}</span>{% endif %}</td>
+          <td class="num {{ 'max-md:hidden' if loop.revindex > 2 }}" {% if state %}title="abgelesen am {{ state.read_on | day }}"{% endif %}>{{ state.value | stand if state else "–" }}{% if line.used[year] is not none %}<span class="block text-xs text-muted">{{ line.used[year] | stand }}</span>{% elif line.gaps.get(year) %}<span class="block text-xs text-warning" title="{{ line.hints[year] }}">{{ line.gaps[year] }}</span>{% endif %}</td>
           {% endfor %}
           <td class="num">{% if line.last %}{{ line.last.value | stand }}<span class="block text-xs text-muted">{{ line.last.read_on | day }}</span>{% else %}–{% endif %}</td>
         </tr>

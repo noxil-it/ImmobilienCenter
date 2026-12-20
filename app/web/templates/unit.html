@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, money, target_select %}
+{% from "_macros.html" import icon, money, target_select, period_switch %}
 {% block title %}{{ unit.label }} · {{ unit.house_name }}{% endblock %}
 {% block content %}
 <header class="page-head">
@@ -15,9 +15,12 @@
   </div>
   {% endif %}
 </header>
-<nav aria-label="Bereiche der Wohnung" class="mt-6 flex flex-wrap gap-2.5">
-  {% for key, label in tabs %}<a class="chip {{ 'chip-on' if key == tab }}" href="/wohnungen/{{ unit.id }}{{ '?tab=' ~ key if key != 'ueberblick' }}" {% if key == tab %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
-</nav>
+<div class="mt-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+  <nav aria-label="Bereiche der Wohnung" class="flex flex-wrap gap-2.5">
+    {% for key, label in tabs %}{% set q = query({}, tab=key if key != "ueberblick", zeitraum=period.key if period.key != "12m") %}<a class="chip {{ 'chip-on' if key == tab }}" href="/wohnungen/{{ unit.id }}{{ q if q != '?' }}" {% if key == tab %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+  </nav>
+  {% if tab in ("ueberblick", "zahlungen") %}{{ period_switch(period, {"tab": tab if tab != "ueberblick"}) }}{% endif %}
+</div>
 
 {% if tab == "ueberblick" %}
 <section class="mt-5 grid gap-5 xl:grid-cols-3">
@@ -60,11 +63,11 @@
     <h2 class="heading text-lg">Auf einen Blick</h2>
     <dl class="facts mt-3">
       <div><dt>Kaltmiete je m²</dt><dd>{{ (((unit.cold - unit.extra) / unit.area) | num(2)) ~ " €" if unit.lease_id and unit.area else "–" }}</dd></div>
-      <div><dt>Einnahmen · 12 Monate</dt><dd>{{ totals.income | eur }}</dd></div>
-      <div><dt>Ausgaben · 12 Monate</dt><dd>{{ totals.expenses | eur }}</dd></div>
-      <div><dt>Ergebnis · 12 Monate</dt><dd class="font-semibold">{{ money(totals.result) }}</dd></div>
-      <div><dt>Mieten gebucht · 12 Monate</dt><dd>{% if due %}<span class="{{ 'text-warning' if paid < due }}">{{ paid }} von {{ due }}</span>{% else %}–{% endif %}</dd></div>
-      <div><dt>Vorauszahlungen · 12 Monate</dt><dd>{{ totals.advances | eur }}</dd></div>
+      <div><dt>Einnahmen · {{ period.title }}</dt><dd>{{ totals.income | eur }}</dd></div>
+      <div><dt>Ausgaben · {{ period.title }}</dt><dd>{{ totals.expenses | eur }}</dd></div>
+      <div><dt>Ergebnis · {{ period.title }}</dt><dd class="font-semibold">{{ money(totals.result) }}</dd></div>
+      <div><dt>Mieten gebucht · {{ period.title }}</dt><dd>{% if due %}<span class="{{ 'text-warning' if paid < due }}">{{ paid }} von {{ due }}</span>{% else %}–{% endif %}</dd></div>
+      <div><dt>Vorauszahlungen · {{ period.title }}</dt><dd>{{ totals.advances | eur }}</dd></div>
     </dl>
   </div>
 </section>
@@ -81,7 +84,7 @@
         <thead><tr><th>Jahr</th><th class="num">Kaltmiete</th><th class="num">Sonstige</th><th class="num">Instandh.</th><th class="num">Modern.</th><th class="num">Reparat.</th><th class="num">Verwaltung</th><th class="num">Ergebnis</th></tr></thead>
         <tbody>
           {% for year, t in by_year %}
-          <tr><td>{{ year }}</td><td class="num">{{ t.cold | eur }}</td><td class="num">{{ t.other | eur }}</td><td class="num">{{ t.instandhaltung | eur }}</td><td class="num">{{ t.modernisierung | eur }}</td><td class="num">{{ t.reparatur | eur }}</td><td class="num">{{ t.verwaltung | eur }}</td><td class="num font-semibold">{{ money(t.result) }}</td></tr>
+          <tr><td><a class="row-link" href="?zeitraum={{ year }}">{{ year }}</a></td><td class="num">{{ t.cold | eur }}</td><td class="num">{{ t.other | eur }}</td><td class="num">{{ t.instandhaltung | eur }}</td><td class="num">{{ t.modernisierung | eur }}</td><td class="num">{{ t.reparatur | eur }}</td><td class="num">{{ t.verwaltung | eur }}</td><td class="num font-semibold">{{ money(t.result) }}</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -121,7 +124,7 @@
   <div class="flex flex-wrap items-start justify-between gap-4">
     <div>
       <h2 class="heading text-xl">{{ lease.tenant }}</h2>
-      <p class="mt-1 text-sm text-muted">{% if lease.start_unknown %}bis {{ lease.end_on | day }} · Beginn unbekannt{% else %}{{ lease.start_on | day }} – {{ lease.end_on | day if lease.end_on else "unbefristet" }} · {{ duration(lease.start_on, lease.end_on) }}{% endif %} · {{ lease.persons }} {{ "Person" if lease.persons == 1 else "Personen" }}</p>
+      <p class="mt-1 text-sm text-muted">{% if lease.start_unknown %}{% if lease.start_on < lease.end_on %}spätestens ab {{ lease.start_on | day }} {% endif %}bis {{ lease.end_on | day }} · Beginn unbekannt{% else %}{{ lease.start_on | day }} – {{ lease.end_on | day if lease.end_on else "unbefristet" }} · {{ duration(lease.start_on, lease.end_on) }}{% endif %} · {{ lease.persons }} {{ "Person" if lease.persons == 1 else "Personen" }}</p>
     </div>
     <div class="flex flex-wrap items-center gap-3">
       {% set running = current and unit.occupied %}
@@ -239,7 +242,7 @@
 {% elif tab == "zahlungen" %}
 {% if months %}
 <section class="card mt-5 p-6">
-  <h2 class="heading text-lg">Mieten der letzten 12 Monate</h2>
+  <h2 class="heading text-lg">Mieten · {{ period.title }}</h2>
   <div class="mt-4 grid grid-cols-4 gap-2 sm:grid-cols-6 xl:grid-cols-12">
     {% for m in months %}
     <div class="month-cell month-{{ m.state }}" title="{{ m.month | month_name }}: {{ {'paid': 'gebucht', 'open': 'nicht gezahlt', 'none': 'keine Miete'}[m.state] }}">
@@ -251,7 +254,7 @@
 </section>
 {% endif %}
 <section class="card mt-5">
-  <div class="flex flex-wrap items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Buchungen</h2><span class="text-sm text-muted">{{ booking_count }} · Summe {{ total | signed(2) }}</span></div>
+  <div class="flex flex-wrap items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Buchungen{% if period.key.isdigit() %} · {{ period.title }}{% endif %}</h2><span class="text-sm text-muted">{{ booking_count }} · Summe {{ total | signed(2) }}</span></div>
   {% if bookings %}
   <div class="table-wrap">
     <table class="data-table">

@@ -3,6 +3,7 @@
 import json
 import time
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote, unquote, urlencode
@@ -67,6 +68,17 @@ EXT_KIND = {"pdf": "PDF", "docx": "DOCX", "doc": "DOC", "xlsx": "XLSX", "xls": "
 DOC_STATES = {"pending": "wird gelesen", "ok": "durchsuchbar", "ocr": "Texterkennung", "skipped": "ohne Text",
               "error": "Fehler"}
 
+
+
+def _input_number(value) -> str:
+    """Zahl für ein Eingabefeld: zwei Stellen, ohne „,00“; eine dritte nur, wenn sie da ist (Zählerstände)."""
+    if value is None:
+        return ""
+    number = fmt.dec(value)
+    places = 2 if number == number.quantize(Decimal("0.01")) else 3
+    return fmt.number(number, places).removesuffix(",00")
+
+
 env = templates.env
 env.filters.update({
     "eur": fmt.eur, "eur2": fmt.eur2, "signed": fmt.signed, "percent": fmt.percent, "area": fmt.area, "num": fmt.number,
@@ -74,7 +86,7 @@ env.filters.update({
     "filesize": fmt.filesize, "initials": _initials, "highlight": docs.highlight,
     "ext": lambda value: EXT_KIND.get((value or "").lower(), (value or "?").upper()[:5]),
     "input_amount": lambda value: "" if value is None else fmt.number(value, 2),
-    "input_number": lambda value: "" if value is None else fmt.number(value, 2).removesuffix(",00"),
+    "input_number": lambda value: _input_number(value),
     "iso": lambda value: value.isoformat() if value else "",
 })
 env.globals.update({

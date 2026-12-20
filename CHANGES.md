@@ -1,5 +1,38 @@
 # ImmobilienCenter – Änderungen
 
+## 0.5.0 (20.12.2026)
+
+Was bei der Nachpflege mit 0.4.0 auffiel.
+
+- Zeitraum: Neben „12 Monate“, dem laufenden und dem vorigen Jahr lässt sich jedes Jahr seit dem ersten mit Daten
+  wählen, auf der Übersicht, bei Häusern, Haus, Wohnung (Überblick und Zahlungen) und in den Statistiken. Neue Jahre
+  kommen mit dem Jahreswechsel von selbst dazu; das gewählte Jahr geht vom Haus zur Wohnung mit. „Gewinn und Verlust
+  je Jahr“ zeigt alle Jahre statt der letzten fünf bis acht
+- Mieten werden erst ab dem Datum „Auswertung und Mieten ab“ des Hauses gebucht (bisher „Auswertung ‚Gesamt‘ ab“).
+  **Beim Update entfallen die automatischen Mietbuchungen aus der Zeit davor**; von Hand geänderte bleiben. Ohne das
+  Datum gilt weiter der Mietbeginn
+- Zähler: Arten „Einspeisung/Erzeugung“ und „Heizöl“ (ein PV-Zähler zählt damit nicht mehr zum Allgemeinstrom)
+- Zähler wechseln in einem Schritt (Datum, Ausbaustand, neue Nummer, Einbaustand); Vorgänger und Nachfolger stehen
+  in der Übersicht und im Export als eine Reihe, der Verbrauch läuft über den Wechsel hinweg. Fehlt der Ausbaustand,
+  steht das dort und in der Abrechnung („Zählerwechsel am …, Ausbaustand fehlt“). Schon von Hand gewechselte Zähler
+  bleiben zwei Zähler
+- Zählerstände vieler Stichtage auf einmal: Import einer Tabelle „Zähler × Datum“ (CSV oder .xlsx, Zähler in Zeilen
+  oder Spalten) mit Vorschau; das Muster je Haus enthält die Zähler und die schon erfassten Stände. Unplausible
+  Stände (kleiner als der vorige, nach dem Ausbau) werden einzeln abgelehnt und mit Grund genannt
+- Abrechnung, Verbrauch aus Zählerständen: wahlweise im Verhältnis der Wohnungszähler auf den Hauptzähler
+  hochgerechnet (genau oder auf ganze Einheiten), mit Abzug vom Hauptzähler (Gartenwasser beim Abwasser). Die
+  Differenz steht in Schritt 3, die Erläuterung im Ausdruck
+- Abrechnung, Leerstand: eigene Personenzahl je Wohnung und eigener Verbrauch oder Betrag („davon Leerstand“; 0: der
+  Leerstand trägt nichts)
+- Abrechnung, Ausdruck: Gutschriften und Abzüge eines Mieters stehen unter den Betriebskosten und werden dort
+  abgezogen (Betriebskosten, abzüglich Gutschriften, abzüglich Vorauszahlungen)
+- Verbrauchswerte behalten in Schritt 3 ihre dritte Nachkommastelle (bisher beim Speichern auf zwei gekürzt)
+- Fristen: eigene Termine lassen sich ändern (Bezeichnung, Datum, Wiederholung, Notiz, Haus oder Wohnung, Dokument)
+- Vormieter mit „Beginn unbekannt“: Ein eingetragener Mietbeginn gilt als „spätestens ab“; ab dann nimmt der
+  Vormieter an Abrechnungen teil (auch an nacherfassten), Mieten werden für ihn weiter nicht gebucht
+- Änderungsprotokoll: Eintrag für Läufe ohne Oberfläche, `audit.note(…)` oder
+  `python -m app.audit "Vorgang" "Einzelheiten"` ([docs/ENTWICKLUNG.md](docs/ENTWICKLUNG.md))
+
 ## 0.4.0 (20.12.2026)
 
 Fehler und Lücken aus der ersten Befüllung mit echten Unterlagen.

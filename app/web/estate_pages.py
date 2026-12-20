@@ -24,22 +24,18 @@ def _amount(form, name: str) -> Decimal | None:
         raise Invalid(f"„{form.get(name)}“ ist kein Betrag.") from None
 
 
-def _year_window(today: date) -> tuple[date, date]:
-    return fmt.add_months(today, -11), fmt.month_end(today)
-
-
 # --- Häuser ----------------------------------------------------------------------------------------------------------
 
 @router.get("/haeuser")
-async def houses(request: Request, session: Reader):
+async def houses(request: Request, session: Reader, zeitraum: str = "12m"):
     today = date.today()
-    start, end = _year_window(today)
     async with request.app.state.engine.connect() as conn:
         rows = await estate.houses(conn, today)
-        per_house = await ledger.by_house(conn, start, end)
+        period = ledger.period(zeitraum, today, await ledger.earliest(conn))
+        per_house = await ledger.by_house(conn, period.start, period.end)
     return await render(request, "houses.html", {
-        "houses": [(house, per_house.get(house.id, ledger.Totals())) for house in rows]}, session=session,
-        active="houses")
+        "houses": [(house, per_house.get(house.id, ledger.Totals())) for house in rows], "period": period},
+        session=session, active="houses")
 
 
 def _house_form(row=None) -> dict:
@@ -141,12 +137,14 @@ async def house_page(request: Request, session: Reader, house_id: int, zeitraum:
         house = next((row for row in rows if row.id == house_id), None)
         if house is None:
             raise HTTPException(404, "Dieses Haus gibt es nicht.")
-        period = ledger.period(zeitraum, today, await ledger.earliest(conn, house_id))
+        first = await ledger.earliest(conn, house_id)
+        period = ledger.period(zeitraum, today, first)
         totals = await ledger.totals(conn, period.start, period.end, house_id=house_id)
         before = await ledger.totals(conn, *period.before, house_id=house_id) if period.before else None
         units = await estate.units(conn, today, house_id=house_id)
         per_unit = await ledger.by_unit(conn, house_id, period.start, period.end)
-        by_year = (await ledger.by_year(conn, house_id=house_id, last=today.year))[-6:]
+        # jedes Jahr seit dem ersten mit Daten (bzw. seit „Auswertung ab“)
+        by_year = await ledger.by_year(conn, house_id=house_id, first=first.year if first else None, last=today.year)
         bookings, booking_count, _ = await ledger.listing(conn, house_id=house_id, limit=8)
         expenses = await ledger.largest_expenses(conn, period.start, period.end, house_id=house_id, limit=4)
         documents = (await conn.execute(text("SELECT count(*) FROM documents WHERE house_id = :h"),
@@ -295,18 +293,22 @@ async def unit_delete(request: Request, session: Admin, unit_id: int):
 
 
 @router.get("/wohnungen/{unit_id}")
-async def unit_page(request: Request, session: Reader, unit_id: int, tab: str = "ueberblick"):
+async def unit_page(request: Request, session: Reader, unit_id: int, tab: str = "ueberblick", zeitraum: str = "12m"):
     today = date.today()
     if tab not in dict(UNIT_TABS):
         tab = "ueberblick"
-    start, end = _year_window(today)
     async with request.app.state.engine.connect() as conn:
         unit = await estate.unit(conn, unit_id, today)
         if unit is None:
             raise HTTPException(404, "Diese Wohnung gibt es nicht.")
         leases = await estate.leases(conn, unit_id)
         terms = await estate.terms(conn, [lease.id for lease in leases])
-        context: dict = {"unit": unit, "tab": tab, "tabs": UNIT_TABS, "leases": leases, "terms": terms}
+        first = await ledger.earliest(conn, unit.house_id)
+        period = ledger.period(zeitraum, today, first)  # geht über alle Bereiche mit, gilt für Überblick und Zahlungen
+        start, end = period.start, period.end
+        rented = [lease for lease in leases if not lease.start_unknown]  # Mieten gibt es nur für diese
+        context: dict = {"unit": unit, "tab": tab, "tabs": UNIT_TABS, "leases": leases, "terms": terms,
+                         "period": period}
         if tab == "vertrag":
             ids = [lease.id for lease in leases]
             documents, _ = await docs.for_unit(conn, unit_id, limit=200)
@@ -321,26 +323,36 @@ async def unit_page(request: Request, session: Reader, unit_id: int, tab: str = 
                              and (lease.end_on is None or lease.end_on >= today)}})
         if tab == "ueberblick":
             totals = await ledger.totals(conn, start, end, unit_id=unit_id)
-            by_year = (await ledger.by_year(conn, unit_id=unit_id, last=today.year))[-5:]
+            by_year = await ledger.by_year(conn, unit_id=unit_id, first=first.year if first else None, last=today.year)
             bookings, booking_count, _ = await ledger.listing(conn, unit_id=unit_id, limit=7)
             documents, document_count = await docs.for_unit(conn, unit_id, limit=5)
-            paid, due = await ledger.rent_months(conn, unit.lease_id, start, end) if unit.lease_id else (0, 0)
+            paid = due = 0  # über alle Verträge der Wohnung, die in den Zeitraum fallen
+            for item in rented:
+                if item.start_on <= end and (item.end_on is None or item.end_on >= start):
+                    counted = await ledger.rent_months(conn, item.id, start, end)
+                    paid, due = paid + counted[0], due + counted[1]
             context.update({"totals": totals, "by_year": list(reversed(by_year)), "bookings": bookings,
                             "booking_count": booking_count, "documents": documents, "document_count": document_count,
                             "paid": paid, "due": due, "timeline": _timeline(unit, terms.get(unit.lease_id, []), today)})
         elif tab == "zahlungen":
-            bookings, booking_count, total = await ledger.listing(conn, unit_id=unit_id, limit=300)
+            # ein gewähltes Jahr grenzt auch die Liste ein; sonst stehen alle Buchungen da
+            chosen = (start, end) if period.key.isdigit() else (None, None)
+            bookings, booking_count, total = await ledger.listing(conn, unit_id=unit_id, limit=300, since=chosen[0],
+                                                                  until=chosen[1])
             months = []
-            if unit.lease_id:
+            if rented and period.key != "gesamt":
+                ids = {"ids": [item.id for item in rented], "s": fmt.month_start(start), "e": end}
                 booked = {row.rent_month for row in await conn.execute(text(
-                    "SELECT rent_month FROM bookings WHERE category = 'miete' AND lease_id = :l AND rent_month >= :s"),
-                    {"l": unit.lease_id, "s": start})}
+                    "SELECT rent_month FROM bookings WHERE category = 'miete' AND lease_id = ANY(:ids) "
+                    "AND rent_month BETWEEN :s AND :e"), ids)}
                 unpaid = {row.month for row in await conn.execute(text(
-                    "SELECT month FROM rent_unpaid WHERE lease_id = :l AND month >= :s"), {"l": unit.lease_id, "s": start})}
-                for month in fmt.months_in(start, end):
-                    running = unit.start_on <= fmt.month_end(month) and (unit.end_on is None or unit.end_on >= month)
+                    "SELECT month FROM rent_unpaid WHERE lease_id = ANY(:ids) AND month BETWEEN :s AND :e"), ids)}
+                for month in fmt.months_in(start, min(end, fmt.month_end(today))):
+                    running = any(item.start_on <= fmt.month_end(month) and (item.end_on is None or item.end_on >= month)
+                                  for item in rented)
                     state = "paid" if month in booked else ("open" if month in unpaid else "none")
                     months.append({"month": month, "state": state if running or month in booked else "none"})
+                months = months if any(item["state"] != "none" for item in months) else []
             context.update({"bookings": bookings, "booking_count": booking_count, "total": total, "months": months})
         elif tab == "nebenkosten":
             context["results"] = (await conn.execute(text(
@@ -383,7 +395,9 @@ async def unit_result_csv(request: Request, session: Reader, unit_id: int):
 
 def _lease_form(row) -> dict:
     return {"tenant": row.tenant, "email": row.email, "phone": row.phone, "persons": row.persons,
-            "start_on": row.start_on.isoformat(), "end_on": row.end_on.isoformat() if row.end_on else "",
+            # Vormieter ohne Beginn: intern steht das Ende als Beginn, im Formular bleibt das Feld leer
+            "start_on": "" if row.start_unknown and row.start_on == row.end_on else row.start_on.isoformat(),
+            "end_on": row.end_on.isoformat() if row.end_on else "",
             "deposit": fmt.number(row.deposit, 2) if row.deposit is not None else "", "deposit_note": row.deposit_note,
             "rent_type": row.rent_type, "notice_months": row.notice_months, "notes": row.notes,
             "start_unknown": row.start_unknown, **_extra_form(row, estate.LEASE_EXTRA)}

@@ -226,7 +226,8 @@ UNIT_METERS = (("wasser_kalt", "Bad", "0.55"), ("wasser_warm", "Bad", "0.30"), (
 
 async def zaehler(conn: AsyncConnection, today: date) -> None:
     """Zähler mit Ständen zum Ende der letzten vier Jahre: je Haus Hauptwasserzähler und Allgemeinstrom, je Wohnung
-    Kaltwasser, Warmwasser und Wärmemenge. Zog im Zeitraum ein Mieter aus, gibt es dazu eine Zwischenablesung."""
+    Kaltwasser, Warmwasser und Wärmemenge. Zog im Zeitraum ein Mieter aus, gibt es dazu eine Zwischenablesung; ein
+    Zähler ist gewechselt."""
     rnd = random.Random(11)
     days = [date(today.year - back, 12, 31) for back in (4, 3, 2, 1)]
     installed = date(today.year - 5, 3, 1)
@@ -273,6 +274,20 @@ async def zaehler(conn: AsyncConnection, today: date) -> None:
                     [D(700 + 60 * len(units) + rnd.randint(-80, 80)) for _ in water])
     if rows:
         await conn.execute(text("INSERT INTO meter_readings (meter_id, read_on, value, note) VALUES (:m, :d, :v, :n)"), rows)
+    # ein Zählerwechsel: Der Allgemeinstrom des letzten Hauses bekam im vorletzten Jahr einen neuen Zähler
+    swapped = (await conn.execute(text(
+        "SELECT id FROM meters WHERE kind = 'strom' AND unit_id IS NULL ORDER BY house_id DESC LIMIT 1"))).scalar_one_or_none()
+    if swapped is not None:
+        on = date(today.year - 2, 5, 14)
+        before, *later = (await conn.execute(text(
+            "SELECT read_on, value FROM meter_readings WHERE meter_id = :m AND read_on >= :d ORDER BY read_on"),
+            {"m": swapped, "d": days[1]})).all()
+        final = before.value + ((later[0].value - before.value) * D(134) / 365).quantize(D(1))
+        await conn.execute(text("DELETE FROM meter_readings WHERE meter_id = :m AND read_on > :d"), {"m": swapped, "d": on})
+        new = await meters.replace(conn, swapped, on=on, final=final, number="20417753",
+                                   calibrated_until=date(on.year + 8, 12, 31))
+        await conn.execute(text("INSERT INTO meter_readings (meter_id, read_on, value) VALUES (:m, :d, :v)"),
+                           [{"m": new, "d": row.read_on, "v": row.value - final} for row in later])
 
 
 async def daten() -> None:

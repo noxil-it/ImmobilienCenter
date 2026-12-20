@@ -2,6 +2,8 @@
 
 Ausgenommen sind Monate, die als nicht gezahlt gekennzeichnet sind (Tabelle rent_unpaid). Gebucht wird ab Mietbeginn
 bis zum laufenden Monat, jeweils zum Monatsersten; beginnt oder endet der Vertrag im Monat, anteilig nach Tagen.
+Hat das Haus ein Datum „Auswertung ab“, beginnen die Mieten mit dessen Monat: Für die Jahre davor sind auch keine
+Ausgaben erfasst.
 Eine so entstandene Buchung (bookings.auto) folgt dem Vertrag: Ändern sich Miete, Mietbeginn oder Mietende, zieht sie
 nach. Wird sie von Hand geändert (etwa bei einer Teilzahlung), bleibt sie, wie sie ist.
 """
@@ -18,10 +20,10 @@ EXPECTED = """
     SELECT l.id AS lease_id, l.unit_id, u.house_id, l.tenant, m.month, greatest(l.start_on, m.month) AS first_day,
            round((t.cold + t.extra) * s.share, 2) AS cold, round(t.nk * s.share, 2) AS nk,
            round(t.heat * s.share, 2) AS heat
-    FROM leases l JOIN units u ON u.id = l.unit_id
+    FROM leases l JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id
     CROSS JOIN LATERAL (
         SELECT g::date AS month, (g + interval '1 month' - interval '1 day')::date AS last
-        FROM generate_series(date_trunc('month', l.start_on::timestamp),
+        FROM generate_series(date_trunc('month', greatest(l.start_on, coalesce(h.stats_from, l.start_on))::timestamp),
                              date_trunc('month', least(coalesce(l.end_on, CAST(:until AS date)),
                                                        CAST(:until AS date))::timestamp), interval '1 month') g) m
     CROSS JOIN LATERAL (
@@ -97,7 +99,11 @@ async def unpaid(conn: AsyncConnection, today: date) -> list:
 
 
 async def unpaid_count(conn: AsyncConnection) -> int:
-    return (await conn.execute(text("SELECT count(*) FROM rent_unpaid"))).scalar_one()
+    """Zahl der als nicht gezahlt gekennzeichneten Monate (ohne die vor „Auswertung ab“ des Hauses)."""
+    return (await conn.execute(text(
+        "SELECT count(*) FROM rent_unpaid n JOIN leases l ON l.id = n.lease_id JOIN units u ON u.id = l.unit_id "
+        "JOIN houses h ON h.id = u.house_id "
+        "WHERE h.stats_from IS NULL OR n.month >= date_trunc('month', h.stats_from::timestamp)::date"))).scalar_one()
 
 
 async def mark_unpaid(conn: AsyncConnection, lease_id: int, month_start: date, user_id: int | None,

@@ -154,36 +154,53 @@ def render(statement, share: nk.Share, result: nk.Result, sender: dict, *, recei
     rows = [[Paragraph("Kostenart", CELL_HEAD), Paragraph("Gesamtkosten", CELL_HEAD_RIGHT),
              Paragraph("Umlageschlüssel", CELL_HEAD), Paragraph("Gesamt", CELL_HEAD_RIGHT),
              Paragraph("Ihr Anteil", CELL_HEAD_RIGHT), Paragraph("Ihr Betrag", CELL_HEAD_RIGHT)]]
-    for line in share.lines:
-        if not line.shown:
-            continue
+    bold, bold_right = ParagraphStyle("s", parent=CELL, fontName=FONT_BOLD), ParagraphStyle("sr", parent=CELL_RIGHT,
+                                                                                            fontName=FONT_BOLD)
+
+    def row(line: nk.Line) -> list:
         direct = line.key == "direkt"
-        rows.append([Paragraph(_esc(line.name), CELL), Paragraph(fmt.eur2(line.total), CELL_RIGHT),
-                     Paragraph(f"{nk.KEYS[line.key]}"
-                               + ("" if direct else f" ({_esc(line.unit or _key_unit(line.key, result))})"), CELL),
-                     Paragraph("–" if direct else _base(line.base_total, line.key), CELL_RIGHT),
-                     Paragraph("–" if direct else _base(line.base, line.key), CELL_RIGHT),
-                     Paragraph(fmt.eur2(line.amount), CELL_RIGHT)])
-    rows.append([Paragraph("Summe Ihrer Kosten", ParagraphStyle("s", parent=CELL, fontName=FONT_BOLD)), "", "", "", "",
-                 Paragraph(fmt.eur2(share.costs), ParagraphStyle("sr", parent=CELL_RIGHT, fontName=FONT_BOLD))])
+        return [Paragraph(_esc(line.name), CELL), Paragraph(fmt.eur2(line.total), CELL_RIGHT),
+                Paragraph(f"{nk.KEYS[line.key]}"
+                          + ("" if direct else f" ({_esc(line.unit or _key_unit(line.key, result))})"), CELL),
+                Paragraph("–" if direct else _base(line.base_total, line.key), CELL_RIGHT),
+                Paragraph("–" if direct else _base(line.base, line.key), CELL_RIGHT),
+                Paragraph(fmt.eur2(line.amount), CELL_RIGHT)]
+
+    shown = [line for line in share.lines if line.shown]
+    credits = [line for line in shown if line.credit]
+    rows += [row(line) for line in shown if not line.credit]
+    bands = []
+    if credits:  # Gutschriften und Abzüge stehen unter den Kosten, wie in der Abrechnung von Hand
+        bands.append(len(rows))
+        rows.append([Paragraph("Betriebskosten", bold), "", "", "", "", Paragraph(fmt.eur2(share.gross), bold_right)])
+        rows += [row(line) for line in credits]
+    bands.append(len(rows))
+    rows.append([Paragraph("Summe Ihrer Kosten", bold), "", "", "", "", Paragraph(fmt.eur2(share.costs), bold_right)])
     table = Table(rows, colWidths=[44 * mm, 25 * mm, 35 * mm, 19 * mm, 17 * mm, width - 140 * mm], repeatRows=1)
     table.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LINEBELOW", (0, 0), (-1, 0), 0.6, INK),
-        ("LINEBELOW", (0, 1), (-1, -2), 0.3, LINE), ("BACKGROUND", (0, -1), (-1, -1), BAND),
+        ("LINEBELOW", (0, 1), (-1, -2), 0.3, LINE), *[("BACKGROUND", (0, at), (-1, at), BAND) for at in bands],
         ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3),
         ("TOPPADDING", (0, 0), (-1, -1), 3.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
     ]))
-    story += [table, Spacer(1, 6 * mm)]
+    story.append(table)
+    for note in dict.fromkeys(line.note for line in shown if line.note):
+        story += [Spacer(1, 2 * mm), Paragraph(_esc(note), SMALL)]
+    story.append(Spacer(1, 6 * mm))
 
     balance = share.balance
     outcome = "Guthaben zu Ihren Gunsten" if balance >= 0 else "Nachzahlung"
+    head_rows = [[Paragraph("Summe Ihrer Kosten", BODY), Paragraph(fmt.eur2(share.costs), RIGHT)]]
+    if credits:
+        head_rows = [[Paragraph("Ihre Betriebskosten", BODY), Paragraph(fmt.eur2(share.gross), RIGHT)],
+                     [Paragraph("abzüglich Gutschriften und Abzüge", BODY), Paragraph(fmt.eur2(-share.credits), RIGHT)]]
     summary = Table([
-        [Paragraph("Summe Ihrer Kosten", BODY), Paragraph(fmt.eur2(share.costs), RIGHT)],
+        *head_rows,
         [Paragraph("abzüglich Ihrer Vorauszahlungen", BODY), Paragraph(fmt.eur2(share.advances), RIGHT)],
         [Paragraph(outcome, BOLD), Paragraph(fmt.eur2(abs(balance)), RIGHT_BOLD)],
     ], colWidths=[width - 40 * mm, 40 * mm])
     summary.setStyle(TableStyle([
-        ("LINEABOVE", (0, 2), (-1, 2), 0.6, INK), ("BACKGROUND", (0, 2), (-1, 2), BAND),
+        ("LINEABOVE", (0, -1), (-1, -1), 0.6, INK), ("BACKGROUND", (0, -1), (-1, -1), BAND),
         ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3),
         ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
     ]))

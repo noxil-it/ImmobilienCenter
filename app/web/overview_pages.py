@@ -4,7 +4,7 @@ from datetime import date
 from decimal import Decimal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
@@ -57,7 +57,6 @@ async def overview(request: Request, session: Reader, zeitraum: str = "12m"):
 
 
 async def _stats(conn, today: date, zeitraum: str, haus: int | None, wohnung: int | None) -> dict:
-    period = ledger.period(zeitraum, today, await ledger.earliest(conn))
     houses = await estate.houses(conn, today)
     unit = await estate.unit(conn, wohnung, today) if wohnung else None
     if unit is not None:
@@ -65,6 +64,7 @@ async def _stats(conn, today: date, zeitraum: str, haus: int | None, wohnung: in
     house = next((item for item in houses if item.id == haus), None)
     if house is None:
         haus = wohnung = unit = None
+    period = ledger.period(zeitraum, today, await ledger.earliest(conn, haus))  # Jahre des gewählten Hauses
     scope = "wohnung" if unit else ("haus" if house else "gesamt")
     totals = await ledger.totals(conn, period.start, period.end, house_id=haus, unit_id=unit.id if unit else None)
     before = (await ledger.totals(conn, *period.before, house_id=haus, unit_id=unit.id if unit else None)
@@ -107,7 +107,7 @@ async def _stats(conn, today: date, zeitraum: str, haus: int | None, wohnung: in
     else:
         area = unit.area
     by_year = await ledger.by_year(conn, house_id=haus, unit_id=unit.id if unit else None, last=today.year)
-    by_year = by_year[-8:]
+    by_year = [row for row in by_year if row[0] >= period.years[-1]]  # jedes Jahr seit dem ersten der Auswertung
     costs = charts.shares([(label, totals.group(key)) for key, label in ledger.COST_GROUPS.items()])
     return {
         "period": period, "scope": scope, "houses": houses, "house": house, "unit": unit, "units": units,
@@ -150,8 +150,10 @@ async def stats_export(request: Request, session: Reader, zeitraum: str = "12m",
 
 
 @router.get("/fristen")
-async def reminders(request: Request, session: Reader, dokument: OptInt = None, wohnung: OptInt = None):
-    """Hinweise und eigene Termine. dokument, wohnung: das Formular für einen neuen Termin ist damit vorbelegt."""
+async def reminders(request: Request, session: Reader, dokument: OptInt = None, wohnung: OptInt = None,
+                    bearbeiten: OptInt = None):
+    """Hinweise und eigene Termine. dokument, wohnung: das Formular für einen neuen Termin ist damit vorbelegt;
+    bearbeiten: das Formular zeigt diesen Termin zum Ändern."""
     today = date.today()
     async with request.app.state.engine.connect() as conn:
         notes = await hints.items(conn, today)
@@ -161,40 +163,77 @@ async def reminders(request: Request, session: Reader, dokument: OptInt = None, 
             "LEFT JOIN documents d ON d.id = r.document_id ORDER BY (r.done_at IS NOT NULL), r.due_on LIMIT 200"))).all()
         houses = await estate.houses(conn, today)
         units = await estate.units(conn, today)
+        edit = next((row for row in own if row.id == bearbeiten), None) if session.user.has("verwalter") else None
         document = (await conn.execute(text("SELECT id, name, house_id, unit_id FROM documents WHERE id = :id"),
-                                       {"id": dokument})).one_or_none() if dokument else None
-    unit_id = document.unit_id if document else wohnung
-    house_id = document.house_id if document else None
+                                       {"id": dokument or (edit.document_id if edit else None)})).one_or_none() \
+            if dokument or (edit and edit.document_id) else None
+        # zum Verknüpfen: die Dokumente des Hauses, an dem der Termin hängt
+        choices = (await conn.execute(text(
+            "SELECT d.id, d.name FROM documents d WHERE d.house_id = :h AND (CAST(:u AS bigint) IS NULL OR d.unit_id = :u "
+            "OR d.unit_id IS NULL) ORDER BY coalesce(d.doc_date, d.mtime::date, d.added_at::date) DESC NULLS LAST, "
+            "d.name LIMIT 400"), {"h": edit.house_id, "u": edit.unit_id})).all() if edit and edit.house_id else []
+    if edit:
+        unit_id, house_id = edit.unit_id, edit.house_id
+    else:
+        unit_id, house_id = (document.unit_id, document.house_id) if document else (wohnung, None)
     return await render(request, "reminders.html", {
-        "hints": notes, "own": own, "houses": houses, "document": document,
+        "hints": notes, "own": own, "houses": houses, "document": document, "edit": edit, "choices": choices,
         "units_by_house": {house.id: [unit for unit in units if unit.house_id == house.id] for house in houses},
         "target": f"u:{unit_id}" if unit_id else (f"h:{house_id}" if house_id else "")}, session=session,
         active="overview")
 
 
+async def _reminder_values(conn, form) -> dict | None:
+    """Die Angaben eines Termins aus dem Formular; None, wenn Bezeichnung oder Datum fehlen."""
+    title = str(form.get("title") or "").strip()[:160]
+    try:
+        due = fmt.parse_date(form.get("due_on"))
+        repeat = fmt.parse_int(form.get("repeat_months"))
+    except ValueError:
+        return None
+    if not title or due is None:
+        return None
+    kind, _, number = str(form.get("target") or "").partition(":")
+    target = int(number) if number.isdigit() else None
+    unit_id = target if kind == "u" else None
+    house_id = target if kind == "h" else None
+    if unit_id is not None:
+        house_id = (await conn.execute(text("SELECT house_id FROM units WHERE id = :u"),
+                                       {"u": unit_id})).scalar_one_or_none()
+    raw_document = str(form.get("document_id") or "")
+    return {"t": title, "d": due, "h": house_id, "u": unit_id, "doc": int(raw_document) if raw_document.isdigit() else None,
+            "r": repeat if repeat and 0 < repeat <= 120 else None, "n": str(form.get("note") or "").strip()[:500]}
+
+
 @router.post("/fristen", dependencies=[Depends(csrf_protect)])
 async def reminder_create(request: Request, session: Manager):
     form = await request.form()
-    title = str(form.get("title") or "").strip()[:160]
-    due = fmt.parse_date(form.get("due_on"))
-    if not title or due is None:
-        return redirect("/fristen", error="Bitte Bezeichnung und Datum angeben.")
-    repeat = fmt.parse_int(form.get("repeat_months"))
     async with request.app.state.engine.begin() as conn:
-        kind, _, number = str(form.get("target") or "").partition(":")
-        target = fmt.parse_int(number) if number.isdigit() else None
-        unit_id = target if kind == "u" else None
-        house_id = target if kind == "h" else fmt.parse_int(form.get("house_id"))
-        if unit_id is not None:
-            house_id = (await conn.execute(text("SELECT house_id FROM units WHERE id = :u"),
-                                           {"u": unit_id})).scalar_one_or_none()
+        values = await _reminder_values(conn, form)
+        if values is None:
+            return redirect("/fristen", error="Bitte Bezeichnung und Datum angeben.")
         await conn.execute(text(
             "INSERT INTO reminders (title, due_on, house_id, unit_id, document_id, repeat_months, note) VALUES (:t, :d, "
             "(SELECT id FROM houses WHERE id = :h), (SELECT id FROM units WHERE id = :u), "
-            "(SELECT id FROM documents WHERE id = :doc), :r, :n)"),
-            {"t": title, "d": due, "h": house_id, "u": unit_id, "doc": fmt.parse_int(form.get("document_id")),
-             "r": repeat if repeat and 0 < repeat <= 120 else None, "n": str(form.get("note") or "").strip()[:500]})
+            "(SELECT id FROM documents WHERE id = :doc), :r, :n)"), values)
     return redirect("/fristen", ok="Der Termin ist eingetragen.")
+
+
+@router.post("/fristen/{reminder_id}/bearbeiten", dependencies=[Depends(csrf_protect)])
+async def reminder_update(request: Request, session: Manager, reminder_id: int):
+    """Einen bestehenden Termin ändern: Bezeichnung, Datum, Wiederholung, Notiz, Haus oder Wohnung, Dokument."""
+    form = await request.form()
+    async with request.app.state.engine.begin() as conn:
+        values = await _reminder_values(conn, form)
+        if values is None:
+            return redirect(f"/fristen?bearbeiten={reminder_id}#neu", error="Bitte Bezeichnung und Datum angeben.")
+        changed = await conn.execute(text(
+            "UPDATE reminders SET title = :t, due_on = :d, house_id = (SELECT id FROM houses WHERE id = :h), "
+            "unit_id = (SELECT id FROM units WHERE id = :u), document_id = (SELECT id FROM documents WHERE id = :doc), "
+            "repeat_months = :r, note = :n WHERE id = :id"), {**values, "id": reminder_id})
+        if not changed.rowcount:
+            raise HTTPException(404, "Diesen Termin gibt es nicht.")
+    return redirect("/fristen", ok="Der Termin ist geändert.")
 
 
 @router.post("/fristen/{reminder_id}/erledigt", dependencies=[Depends(csrf_protect)])

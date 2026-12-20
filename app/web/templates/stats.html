@@ -96,7 +96,7 @@
       <thead><tr><th>Jahr</th><th class="num">Kaltmiete</th><th class="num">Sonstige Einnahmen</th><th class="num">Instandhaltung</th><th class="num">Modernisierung</th><th class="num">Reparaturen</th><th class="num">Verwaltung</th><th class="num">Ergebnis</th><th class="num">Marge</th></tr></thead>
       <tbody>
         {% for year, t in by_year | reverse %}
-        <tr><td>{{ year }}</td><td class="num">{{ t.cold | eur }}</td><td class="num">{{ t.other | eur }}</td><td class="num">{{ t.instandhaltung | eur }}</td><td class="num">{{ t.modernisierung | eur }}</td><td class="num">{{ t.reparatur | eur }}</td><td class="num">{{ t.verwaltung | eur }}</td><td class="num font-semibold">{{ money(t.result) }}</td><td class="num">{{ ((t.margin | num(1)) ~ " %") if t.margin is not none else "–" }}</td></tr>
+        <tr><td><a class="row-link" href="{{ query(base, zeitraum=year) }}">{{ year }}</a></td><td class="num">{{ t.cold | eur }}</td><td class="num">{{ t.other | eur }}</td><td class="num">{{ t.instandhaltung | eur }}</td><td class="num">{{ t.modernisierung | eur }}</td><td class="num">{{ t.reparatur | eur }}</td><td class="num">{{ t.verwaltung | eur }}</td><td class="num font-semibold">{{ money(t.result) }}</td><td class="num">{{ ((t.margin | num(1)) ~ " %") if t.margin is not none else "–" }}</td></tr>
         {% endfor %}
       </tbody>
     </table>

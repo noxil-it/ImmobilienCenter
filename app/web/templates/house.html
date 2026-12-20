@@ -34,7 +34,7 @@
       <tbody>
         {% for unit, t in units %}
         <tr>
-          <td><a class="row-link" href="/wohnungen/{{ unit.id }}">{{ unit.label }}</a>{% if unit.kind != "wohnung" or unit.position or unit.parent_label %}<span class="block text-xs text-muted">{{ unit_kinds[unit.kind] if unit.kind != "wohnung" }}{{ " · " if unit.kind != "wohnung" and unit.position }}{{ unit.position }}{% if unit.parent_label %} · zu {{ unit.parent_label }}{% endif %}</span>{% endif %}</td>
+          <td><a class="row-link" href="/wohnungen/{{ unit.id }}{{ period.link }}">{{ unit.label }}</a>{% if unit.kind != "wohnung" or unit.position or unit.parent_label %}<span class="block text-xs text-muted">{{ unit_kinds[unit.kind] if unit.kind != "wohnung" }}{{ " · " if unit.kind != "wohnung" and unit.position }}{{ unit.position }}{% if unit.parent_label %} · zu {{ unit.parent_label }}{% endif %}</span>{% endif %}</td>
           <td>{% if unit.occupied %}{{ unit.tenant }}{% elif unit.lease_id %}<span class="badge badge-off">ab {{ unit.start_on | day }}</span> {{ unit.tenant }}{% else %}<span class="badge badge-warn">Leerstand</span>{% endif %}</td>
           <td class="num">{{ unit.area | area }}</td>
           <td class="num">{{ unit.cold | eur2 if unit.occupied else "–" }}</td>
@@ -130,7 +130,7 @@
         <thead><tr><th>Jahr</th><th class="num">Einnahmen</th><th class="num">Instandhaltung</th><th class="num">Modernisierung</th><th class="num">Reparaturen</th><th class="num">Verwaltung</th><th class="num">Ergebnis</th></tr></thead>
         <tbody>
           {% for year, t in by_year %}
-          <tr><td>{{ year }}</td><td class="num">{{ t.income | eur }}</td><td class="num">{{ t.instandhaltung | eur }}</td><td class="num">{{ t.modernisierung | eur }}</td><td class="num">{{ t.reparatur | eur }}</td><td class="num">{{ t.verwaltung | eur }}</td><td class="num font-semibold">{{ money(t.result) }}</td></tr>
+          <tr><td><a class="row-link" href="?zeitraum={{ year }}">{{ year }}</a></td><td class="num">{{ t.income | eur }}</td><td class="num">{{ t.instandhaltung | eur }}</td><td class="num">{{ t.modernisierung | eur }}</td><td class="num">{{ t.reparatur | eur }}</td><td class="num">{{ t.verwaltung | eur }}</td><td class="num font-semibold">{{ money(t.result) }}</td></tr>
           {% endfor %}
         </tbody>
       </table>

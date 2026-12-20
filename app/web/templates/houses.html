@@ -1,18 +1,21 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, money, meter %}
+{% from "_macros.html" import icon, money, meter, period_switch %}
 {% block title %}Häuser{% endblock %}
 {% block content %}
 <header class="page-head">
   <div>
     <h1 class="page-title">Häuser</h1>
-    <p class="page-sub">Ergebnis der letzten 12 Monate je Haus</p>
+    <p class="page-sub">Ergebnis je Haus · {{ period.title }}</p>
   </div>
-  {% if user.has("verwalter") %}<a class="btn btn-primary" href="/haeuser/neu">{{ icon("plus", "h-4 w-4") }}Haus anlegen</a>{% endif %}
+  <div class="flex flex-wrap items-center gap-3">
+    {{ period_switch(period) }}
+    {% if user.has("verwalter") %}<a class="btn btn-primary" href="/haeuser/neu">{{ icon("plus", "h-4 w-4") }}Haus anlegen</a>{% endif %}
+  </div>
 </header>
 {% if houses %}
 <section class="mt-6 grid gap-5 md:grid-cols-2 2xl:grid-cols-3">
   {% for house, t in houses %}
-  <a class="card flex flex-col p-6 hover:border-link" href="/haeuser/{{ house.id }}">
+  <a class="card flex flex-col p-6 hover:border-link" href="/haeuser/{{ house.id }}{{ period.link }}">
     <div class="flex items-start justify-between gap-4">
       <div class="min-w-0">
         <h2 class="heading truncate text-xl">{{ house.name }}</h2>

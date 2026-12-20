@@ -57,6 +57,13 @@
 {% macro period_switch(period, base={}) %}
 <nav aria-label="Zeitraum" class="flex flex-wrap gap-2">
   {% for key, label in period.options %}
+  {% if key == "gesamt" and period.years | length > 2 %}
+  {# jedes Jahr seit dem ersten mit Daten; das <select> klappt die eigene Liste auf (app.js) #}
+  <select class="chip chip-select {{ 'chip-on' if period.year }}" aria-label="Jahr wählen" onchange="if (this.value) location.href = this.value">
+    <option value="" hidden disabled {{ "selected" if not period.year }}>Jahr</option>
+    {% for year in period.years %}<option value="{{ query(base, zeitraum=year) }}" {{ "selected" if period.year == year }}>{{ year }}</option>{% endfor %}
+  </select>
+  {% endif %}
   <a class="chip {{ 'chip-on' if key == period.key }}" href="{{ query(base, zeitraum=key) }}" {% if key == period.key %}aria-current="true"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>

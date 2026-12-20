@@ -79,7 +79,7 @@
       <tbody>
         {% for house, t in houses %}
         <tr>
-          <td><a class="row-link" href="/haeuser/{{ house.id }}">{{ house.name }}</a><span class="block text-xs text-muted">{{ house.zip }} {{ house.city }}</span></td>
+          <td><a class="row-link" href="/haeuser/{{ house.id }}{{ period.link }}">{{ house.name }}</a><span class="block text-xs text-muted">{{ house.zip }} {{ house.city }}</span></td>
           <td class="whitespace-nowrap">{{ meter(house.occupied, house.units) }}{{ house.occupied }} / {{ house.units }}</td>
           <td class="num">{{ t.income | eur }}</td>
           <td class="num">{{ t.instandhaltung | eur }}</td>

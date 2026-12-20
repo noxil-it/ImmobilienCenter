@@ -8,8 +8,16 @@
     <p class="text-sm text-muted"><a class="link" href="/zaehler?haus={{ meter.house_id }}">Zähler</a> › {{ meter.house_name }}{% if meter.unit_id %} › <a class="link" href="/wohnungen/{{ meter.unit_id }}">{{ meter.unit_label }}</a>{% endif %}</p>
     <h1 class="page-title mt-2">{{ meter_title(meter) }}</h1>
     <p class="page-sub">{{ meter_kinds[meter.kind][0] }}{% if meter.unit %} in {{ meter.unit }}{% endif %}{% if meter.number %} · Nr. {{ meter.number }}{% endif %}{% if meter.installed_on %} · eingebaut {{ meter.installed_on | day }}{% endif %}{% if meter.removed_on %} · ausgebaut {{ meter.removed_on | day }}{% endif %}{% if meter.calibrated_until %} · Eichfrist bis {{ meter.calibrated_until | day }}{% endif %}{% if meter.note %} · {{ meter.note }}{% endif %}</p>
+    {% if previous or successor %}
+    <p class="mt-1 text-sm text-muted">
+      {% if previous %}Vorgänger <a class="link" href="/zaehler/{{ previous.id }}">{{ ("Nr. " ~ previous.number) if previous.number else meter_title(previous) }}</a>{% if previous.removed_on %} bis {{ previous.removed_on | day }}{% endif %}{% endif %}
+      {% if previous and successor %} · {% endif %}
+      {% if successor %}Nachfolger <a class="link" href="/zaehler/{{ successor.id }}">{{ ("Nr. " ~ successor.number) if successor.number else meter_title(successor) }}</a>{% if successor.installed_on %} seit {{ successor.installed_on | day }}{% endif %}{% endif %}
+    </p>
+    {% endif %}
   </div>
   <div class="flex flex-wrap items-center gap-3">
+    {% if open_final %}<span class="badge badge-warn">Ausbaustand fehlt</span>{% endif %}
     {% if meter.removed_on %}<span class="badge badge-off">ausgebaut</span>{% elif meter.calibrated_until and meter.calibrated_until < today %}<span class="badge badge-warn">Eichfrist abgelaufen</span>{% endif %}
     {% if can %}<a class="btn btn-quiet" href="/zaehler/{{ meter.id }}/bearbeiten">Bearbeiten</a>{% endif %}
   </div>
@@ -30,6 +38,24 @@
     {% if f.reading %}<a class="btn btn-quiet" href="/zaehler/{{ meter.id }}">Abbrechen</a>{% endif %}
   </div>
 </form>
+{% if not meter.removed_on and not successor %}
+<details class="card mt-5" id="wechsel" {{ "open" if swapping }}>
+  <summary class="cursor-pointer px-6 py-5"><span class="heading text-lg">Zähler wechseln</span></summary>
+  <form method="post" action="/zaehler/{{ meter.id }}/wechsel" class="px-6 pb-6">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="form-grid">
+      <div><label class="field-label" for="w_on">Datum</label><input class="input" id="w_on" name="on" type="date" value="{{ w.on }}" required></div>
+      <div><label class="field-label" for="w_final">Ausbaustand{% if meter.unit %} in {{ meter.unit }}{% endif %}</label><input class="input" id="w_final" name="final" value="{{ w.final }}" inputmode="decimal" autocomplete="off" placeholder="noch nicht bekannt"></div>
+      <div><label class="field-label" for="w_number">Neue Zählernummer</label><input class="input" id="w_number" name="number" value="{{ w.number }}" maxlength="60" autocomplete="off"></div>
+      <div><label class="field-label" for="w_initial">Einbaustand</label><input class="input" id="w_initial" name="initial" value="{{ w.initial }}" inputmode="decimal" autocomplete="off"></div>
+      <div><label class="field-label" for="w_calibrated">Eichfrist bis</label><input class="input" id="w_calibrated" name="calibrated_until" type="date" value="{{ w.calibrated_until }}"></div>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Wechseln</button>
+    </div>
+  </form>
+</details>
+{% endif %}
 {% endif %}
 <section class="card mt-5">
   <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Ablesungen</h2></div>

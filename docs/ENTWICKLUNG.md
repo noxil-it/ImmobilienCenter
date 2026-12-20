@@ -64,6 +64,19 @@ docker compose -f compose.yml -f compose.dev.yml --profile smb up -d smb
 In der Oberfläche unter „Speicherorte“ einbinden: Server `smb`, Freigabe `immobilien`, Benutzer `verwalter`, Kennwort
 `verwalter`. Die Dateien liegen in `SMB_DEV_DIR` (Vorgabe `./data/smb`) und müssen `PUID`/`PGID` gehören.
 
+## Läufe ohne Oberfläche
+
+Das Änderungsprotokoll entsteht aus den Anfragen der Oberfläche. Wer Daten über die Funktionen der App schreibt
+(Nachpflege per Skript), hält den Lauf mit einer Zeile fest:
+
+```python
+await audit.note(conn, "Nachpflege Zähler", "18 Zähler, 168 Ablesungen", username="nachpflege")
+```
+
+```bash
+docker compose exec app python -m app.audit "Nachpflege Zähler" "18 Zähler, 168 Ablesungen"
+```
+
 ## Abhängigkeiten
 
 Direkte Abhängigkeiten stehen in `requirements.in` und `requirements-dev.in`, gepinnt mit Prüfsummen wird so:

@@ -253,6 +253,15 @@
   .chip-on {
     @apply border-accent bg-accent-surface font-medium text-link;
   }
+  /* Jahr wählen: ein Auswahlfeld in der Form der Knöpfe daneben */
+  select.chip-select {
+    @apply pr-9;
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%238a8f9c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 8 4 4 4-4'/%3E%3C/svg%3E");
+    background-position: right 0.7rem center;
+    background-repeat: no-repeat;
+    background-size: 1.25rem;
+  }
   .heading {
     @apply font-heading font-semibold tracking-tight;
   }

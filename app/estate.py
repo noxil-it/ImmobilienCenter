@@ -153,6 +153,7 @@ async def save_house(conn: AsyncConnection, house_id: int | None, *, name: str, 
             {**values, "id": house_id})
     if extra is not None:
         await _set_extra(conn, "houses", HOUSE_EXTRA, house_id, extra)
+        await rents.sync(conn)  # „Auswertung ab“ bestimmt, ab wann Mieten gebucht werden
     return house_id
 
 
@@ -267,8 +268,9 @@ async def save_lease(conn: AsyncConnection, lease_id: int | None, *, unit_id: in
                      start_unknown: bool = False, extra: dict | None = None) -> int:
     """Vertrag anlegen oder ändern. Beim Anlegen gehört die Miete ab Mietbeginn dazu (cold, nk, heat).
 
-    start_unknown: Vorgänger, von dem nur das Ende bekannt ist. Er steht in der Liste der Mietverhältnisse, zählt
-    aber weder für Mieten noch für Abrechnungen.
+    start_unknown: Vorgänger, von dem nur das Ende bekannt ist. Er steht in der Liste der Mietverhältnisse und löst
+    keine Mietbuchungen aus. Mit einem Beginn „spätestens ab“ (start_on vor dem Ende) nimmt er an den Abrechnungen
+    ab diesem Tag teil; ohne zählt er für keine.
     """
     tenant = tenant.strip()
     if not tenant:
@@ -289,7 +291,7 @@ async def save_lease(conn: AsyncConnection, lease_id: int | None, *, unit_id: in
         raise Invalid("Unbekannte Mietart.")
     if persons < 0 or persons > 99:
         raise Invalid("Die Zahl der Personen ist nicht plausibel.")
-    if not start_unknown and await _overlap(conn, unit_id, start_on, end_on, lease_id):
+    if (not start_unknown or start_on < end_on) and await _overlap(conn, unit_id, start_on, end_on, lease_id):
         raise Invalid("In diesem Zeitraum ist die Wohnung schon vermietet. Bitte zuerst den anderen Vertrag beenden.")
     values = {"unknown": start_unknown, "tenant": tenant, "email": email.strip(), "phone": phone.strip(), "persons": persons,
               "start": start_on, "end": end_on, "deposit": deposit, "deposit_note": deposit_note.strip()[:500],

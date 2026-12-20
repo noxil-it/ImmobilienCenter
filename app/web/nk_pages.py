@@ -188,6 +188,9 @@ async def wizard(request: Request, session: Reader, statement_id: int, schritt: 
             lease_values = {(v.position_id, v.lease_id): v.value for v in await conn.execute(text(
                 "SELECT v.position_id, v.lease_id, v.value FROM nk_lease_values v JOIN nk_positions p "
                 "ON p.id = v.position_id WHERE p.statement_id = :s"), {"s": statement_id})}
+            vacancy_values = {(v.position_id, v.unit_id): v.value for v in await conn.execute(text(
+                "SELECT v.position_id, v.unit_id, v.value FROM nk_vacancy_values v JOIN nk_positions p "
+                "ON p.id = v.position_id WHERE p.statement_id = :s"), {"s": statement_id})}
             # Wohnungen mit Mieterwechsel oder Leerstand im Zeitraum: dort lässt sich der Wert je Mieter eintragen
             changes: dict[int, list] = {}
             for share in result.shares:
@@ -195,6 +198,13 @@ async def wizard(request: Request, session: Reader, statement_id: int, schritt: 
             context.update({"units": units, "values": values, "only": only, "lease_values": lease_values,
                             "changes": {unit_id: [s for s in own if s.lease_id] for unit_id, own in changes.items()
                                         if len(own) > 1},
+                            # Leerstand neben einem Mietverhältnis: eigener Wert; jeder Leerstand: eigene Personenzahl
+                            "vacant": {unit_id: [s for s in own if not s.lease_id] for unit_id, own in changes.items()
+                                       if len(own) > 1 and any(not s.lease_id for s in own)},
+                            "vacant_units": [unit for unit in units
+                                             if any(not s.lease_id for s in changes.get(unit.id, []))],
+                            "vacancy_values": vacancy_values, "vacancy": await nk.vacancy(conn, statement_id),
+                            "meter_scales": nk.METER_SCALES,
                             "per_unit": [p for p in positions if p.dist_key in nk.PER_UNIT_KEYS and p.allocable],
                             "shared": [p for p in positions if p.dist_key not in nk.PER_UNIT_KEYS and p.allocable
                                        and p.amount],
@@ -343,6 +353,10 @@ async def values_save(request: Request, session: Manager, statement_id: int):
     meter_kinds: dict[int, str] = {}
     only: dict[int, set[int]] = {}
     lease_values: dict[tuple[int, int], Decimal | None] = {}
+    vacancy_values: dict[tuple[int, int], Decimal | None] = {}
+    vacancy_persons: dict[int, int | None] = {}
+    meter_scales: dict[int, str] = {}
+    meter_deducts: dict[int, Decimal] = {}
     try:
         for name, raw in form.items():
             if name.startswith("v_"):
@@ -360,6 +374,15 @@ async def values_save(request: Request, session: Manager, statement_id: int):
             elif name.startswith("lv_"):
                 _, position_id, lease_id = name.split("_")
                 lease_values[(int(position_id), int(lease_id))] = fmt.parse_decimal(str(raw))
+            elif name.startswith("vv_"):
+                _, position_id, unit_id = name.split("_")
+                vacancy_values[(int(position_id), int(unit_id))] = fmt.parse_decimal(str(raw))
+            elif name.startswith("vp_"):
+                vacancy_persons[int(name[3:])] = fmt.parse_int(str(raw)) if str(raw).strip() else None
+            elif name.startswith("ms_"):
+                meter_scales[int(name[3:])] = str(raw)
+            elif name.startswith("md_"):
+                meter_deducts[int(name[3:])] = fmt.parse_decimal(str(raw), default=Decimal(0))
     except ValueError as exc:
         return redirect(f"/nebenkosten/{statement_id}?schritt=3", error=str(exc))
     mode = "ist" if form.get("advance_mode") == "ist" else "soll"
@@ -368,7 +391,9 @@ async def values_save(request: Request, session: Manager, statement_id: int):
         if row.status != "entwurf":
             return redirect(f"/nebenkosten/{statement_id}")
         await nk.save_values(conn, statement_id, values, units, meter_kinds=meter_kinds, only=only,
-                             lease_values=lease_values)
+                             lease_values=lease_values, meter_scales=meter_scales, meter_deducts=meter_deducts,
+                             vacancy_values=vacancy_values)
+        await nk.save_vacancy(conn, statement_id, vacancy_persons)
         target = 4 if form.get("weiter") else 3
         try:
             vacancy = min(max(fmt.parse_int(form.get("vacancy_persons"), default=0), 0), 20)
@@ -388,30 +413,47 @@ async def values_save(request: Request, session: Manager, statement_id: int):
 
 async def _from_meters(conn, row) -> str:
     """Verbrauch der Positionen, denen eine Art von Zähler zugeordnet ist, aus den Zählerständen eintragen; bei
-    Mieterwechsel auch den Verbrauch je Mietverhältnis, wenn es eine Ablesung zum Wechsel gibt."""
+    Mieterwechsel auch den Verbrauch je Mietverhältnis, wenn es eine Ablesung zum Wechsel gibt. Ist die Position
+    auf „Hauptzähler“ gestellt, werden die Werte der Wohnungen im selben Verhältnis auf dessen Verbrauch (abzüglich
+    des Abzugs) gebracht."""
     result = await nk.compute(conn, row)
-    filled, notes = 0, []
+    filled, notes, scaled = 0, [], []
     for position in await nk.positions(conn, row.id):
         if position.dist_key != "verbrauch" or not position.meter_kind:
             continue
         found, missing = await meters.consumption(conn, row.house_id, position.meter_kind, row.period_start,
                                                   row.period_end)
         notes += missing
-        values = {(position.id, unit_id): value for unit_id, value in found.items() if unit_id is not None}
+        by_unit = {unit_id: value for unit_id, value in found.items() if unit_id is not None}
         per_lease: dict[tuple[int, int], Decimal | None] = {}
         for share in result.tenants:
-            if (share.start, share.end) == (row.period_start, row.period_end) or (position.id, share.unit_id) not in values:
+            if (share.start, share.end) == (row.period_start, row.period_end) or share.unit_id not in by_unit:
                 continue
             part, lacking = await meters.consumption(conn, row.house_id, position.meter_kind, share.start, share.end,
                                                      tolerance_days=15)
             if share.unit_id in part and not any(share.unit_label in note for note in lacking):
                 per_lease[(position.id, share.lease_id)] = part[share.unit_id]
-        if values:
-            await nk.save_values(conn, row.id, values, lease_values=per_lease)
-            filled += 1
+        if not by_unit:
+            continue
+        main, total = found.get(None), sum(by_unit.values(), Decimal(0))
+        unit = f" {position.unit}" if position.unit else ""
+        if position.meter_scale and main is None:
+            notes.append(f"{position.name}: kein Hauptzähler dieser Art am Haus, nicht hochgerechnet")
+        elif position.meter_scale and total > 0:
+            target = nk.scale_target(main, fmt.dec(position.meter_deduct), position.meter_scale)
+            by_unit = nk.scale_to_main(by_unit, target, position.meter_scale)
+            quantum = Decimal(1) if position.meter_scale == "ganz" else Decimal("0.001")
+            per_lease = {key: (value * target / total).quantize(quantum) for key, value in per_lease.items()}
+            scaled.append(f"{position.name}: Hauptzähler {nk._amount(main)}{unit}, Wohnungen {nk._amount(total)}{unit}, "
+                          f"Differenz {nk._amount(main - total)}{unit}")
+        await nk.save_values(conn, row.id, {(position.id, unit_id): value for unit_id, value in by_unit.items()},
+                             lease_values=per_lease, measured={position.id: (main, total)})
+        filled += 1
     if not filled:
         return "Keine Zählerstände für den Zeitraum gefunden." + (f" {notes[0]}" if notes else "")
     text_ = f"Verbrauch für {filled} {'Position' if filled == 1 else 'Positionen'} aus den Zählerständen eingetragen."
+    if scaled:
+        text_ += f" Hochgerechnet: {'; '.join(scaled)}."
     return text_ + (f" Ohne Stand: {'; '.join(notes[:3])}{' …' if len(notes) > 3 else ''}" if notes else "")
 
 

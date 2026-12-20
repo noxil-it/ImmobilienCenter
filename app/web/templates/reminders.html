@@ -33,6 +33,7 @@
               {% if user.has("verwalter") %}
               <form method="post" class="flex justify-end gap-2">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <a class="btn btn-quiet btn-small" href="/fristen?bearbeiten={{ r.id }}#neu">Ändern</a>
                 {% if not r.done_at %}<button type="submit" formaction="/fristen/{{ r.id }}/erledigt" class="btn btn-quiet btn-small">Erledigt</button>{% else %}<span class="badge badge-ok">erledigt</span>{% endif %}
                 <button type="submit" formaction="/fristen/{{ r.id }}/loeschen" class="btn btn-remove btn-small" data-frage="„{{ r.title }}“ löschen?" aria-label="Löschen">{{ icon("trash", "h-4 w-4") }}</button>
               </form>
@@ -45,18 +46,20 @@
       {% else %}<p class="empty px-6 pb-6 text-sm">Noch keine eigenen Termine.</p>{% endif %}
     </div>
     {% if user.has("verwalter") %}
-    <form method="post" action="/fristen" class="card p-6" id="neu">
+    <form method="post" action="{{ '/fristen/' ~ edit.id ~ '/bearbeiten' if edit else '/fristen' }}" class="card p-6" id="neu">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <h2 class="heading text-lg">Termin eintragen</h2>
+      <h2 class="heading text-lg">{{ "Termin ändern" if edit else "Termin eintragen" }}</h2>
       <div class="mt-4 grid gap-x-5 gap-y-4 sm:grid-cols-2">
-        <div class="sm:col-span-2"><label class="field-label" for="title">Bezeichnung</label><input class="input" id="title" name="title" maxlength="160" placeholder="Wartung Heizung" required></div>
-        <div><label class="field-label" for="due_on">Fällig am</label><input class="input" id="due_on" name="due_on" type="date" required></div>
+        <div class="sm:col-span-2"><label class="field-label" for="title">Bezeichnung</label><input class="input" id="title" name="title" maxlength="160" placeholder="Wartung Heizung" value="{{ edit.title if edit }}" required></div>
+        <div><label class="field-label" for="due_on">Fällig am</label><input class="input" id="due_on" name="due_on" type="date" value="{{ edit.due_on | iso if edit }}" required></div>
         <div><label class="field-label" for="target">Haus oder Wohnung</label>{{ target_select(houses, units_by_house, target, blank="Alle Häuser") }}</div>
-        <div><label class="field-label" for="repeat_months">Wiederholen alle … Monate</label><input class="input" id="repeat_months" name="repeat_months" inputmode="numeric" maxlength="3"></div>
-        <div><label class="field-label" for="note">Notiz</label><input class="input" id="note" name="note" maxlength="500"></div>
-        {% if document %}<p class="text-sm text-muted sm:col-span-2"><input type="hidden" name="document_id" value="{{ document.id }}">Zum Dokument „{{ document.name }}“</p>{% endif %}
+        <div><label class="field-label" for="repeat_months">Wiederholen alle … Monate</label><input class="input" id="repeat_months" name="repeat_months" inputmode="numeric" maxlength="3" value="{{ edit.repeat_months if edit and edit.repeat_months }}"></div>
+        <div><label class="field-label" for="note">Notiz</label><input class="input" id="note" name="note" maxlength="500" value="{{ edit.note if edit }}"></div>
+        {% if edit and choices %}
+        <div class="sm:col-span-2"><label class="field-label" for="document_id">Dokument</label><select class="input" id="document_id" name="document_id"><option value="">–</option>{% if document and document.id not in choices | map(attribute="id") %}<option value="{{ document.id }}" selected>{{ document.name }}</option>{% endif %}{% for d in choices %}<option value="{{ d.id }}" {{ "selected" if document and document.id == d.id }}>{{ d.name }}</option>{% endfor %}</select></div>
+        {% elif document %}<p class="text-sm text-muted sm:col-span-2"><input type="hidden" name="document_id" value="{{ document.id }}">Zum Dokument „{{ document.name }}“</p>{% endif %}
       </div>
-      <div class="form-actions"><button type="submit" class="btn btn-primary">Eintragen</button></div>
+      <div class="form-actions">{% if edit %}<a class="btn btn-quiet" href="/fristen">Abbrechen</a>{% endif %}<button type="submit" class="btn btn-primary">{{ "Speichern" if edit else "Eintragen" }}</button></div>
     </form>
     {% endif %}
   </div>

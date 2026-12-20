@@ -403,7 +403,7 @@ document.addEventListener("DOMContentLoaded", () => {
       rows.push(row);
     };
     for (const child of select.children) {
-      if (child instanceof HTMLOptionElement) add(child);
+      if (child instanceof HTMLOptionElement && !child.hidden) add(child);  // versteckt: nur Beschriftung des Felds
       if (!(child instanceof HTMLOptGroupElement)) continue;
       const head = document.createElement("li");
       head.className = "suggest-group";
