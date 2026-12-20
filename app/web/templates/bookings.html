@@ -9,7 +9,7 @@
   </div>
   <div class="flex flex-wrap gap-3">
     <a class="btn btn-quiet" href="/buchungen/export{{ query(filters) }}">{{ icon("download", "h-4 w-4") }}CSV</a>
-    <a class="btn btn-quiet" href="/buchungen/mieten">Mieten buchen{% if due %}<span class="badge badge-warn">{{ due }} offen</span>{% endif %}</a>
+    <a class="btn btn-quiet" href="/buchungen/mieten">Mieten{% if unpaid %}<span class="badge badge-warn">{{ unpaid }} nicht gezahlt</span>{% endif %}</a>
     {% if user.has("verwalter") %}<a class="btn btn-primary" href="/buchungen/neu{{ query({'haus': filters.haus, 'wohnung': filters.wohnung}) }}">{{ icon("plus", "h-4 w-4") }}Buchung</a>{% endif %}
   </div>
 </header>

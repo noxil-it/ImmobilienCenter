@@ -5,7 +5,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import text
 
-from app import docs, estate, fmt, ledger
+from app import docs, estate, fmt, ledger, rents
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
 from app.web.common import Manager, OptInt, Reader, csv_response, local_target, redirect, render
@@ -30,11 +30,11 @@ async def bookings(request: Request, session: Reader, haus: OptInt = None, wohnu
         houses = await estate.houses(conn, today)
         years = await ledger.years(conn)
         month = fmt.month_start(today)
-        due = len(await ledger.rents_due(conn, month))
+        unpaid = await rents.unpaid_count(conn)
     return await render(request, "bookings.html", {
         "rows": rows, "count": count, "total": total, "houses": houses, "years": years, "page": page,
         "pages": max(1, -(-count // PAGE)), "filters": _filters(haus, wohnung, art, jahr, q),
-        "groups": FILTER_GROUPS, "month": month, "due": due}, session=session, active="bookings")
+        "groups": FILTER_GROUPS, "month": month, "unpaid": unpaid}, session=session, active="bookings")
 
 
 @router.get("/buchungen/export")
@@ -89,47 +89,49 @@ async def booking_new(request: Request, session: Manager, haus: OptInt = None, w
 
 
 @router.get("/buchungen/mieten")
-async def rents(request: Request, session: Reader, monat: str = ""):
+async def rents_page(request: Request, session: Reader, monat: str = ""):
     today = date.today()
     try:
         month = date(int(monat[:4]), int(monat[5:7]), 1)
     except ValueError:
         month = fmt.month_start(today)
     async with request.app.state.engine.connect() as conn:
-        due = await ledger.rents_due(conn, month)
-        booked = (await conn.execute(text(
-            "SELECT b.id, b.booked_on, b.amount, b.party, u.label AS unit_label, h.name AS house_name FROM bookings b "
-            "JOIN houses h ON h.id = b.house_id LEFT JOIN units u ON u.id = b.unit_id "
-            "WHERE b.category = 'miete' AND b.rent_month = :m ORDER BY h.name, u.sort, u.label"), {"m": month})).all()
+        rows = await rents.month(conn, month, today)
+        others = [row for row in await rents.unpaid(conn, today) if row.month != month]
+    booked = [row for row in rows if row.booking_id]
     return await render(request, "rents.html", {
-        "month": month, "due": due, "booked": booked, "previous": fmt.add_months(month, -1),
-        "following": fmt.add_months(month, 1),
-        "total": sum((item["cold"] + item["nk"] + item["heat"] for item in due), ledger.ZERO)},
+        "month": month, "rows": rows, "others": others, "previous": fmt.add_months(month, -1),
+        "following": fmt.add_months(month, 1), "future": month > today, "booked": len(booked),
+        "unpaid": sum(1 for row in rows if row.unpaid and not row.booking_id),
+        "total": sum((row.amount for row in booked), ledger.ZERO)},
         session=session, active="bookings")
 
 
-@router.post("/buchungen/mieten", dependencies=[Depends(csrf_protect)])
-async def rents_book(request: Request, session: Manager):
+async def _rent_mark(request: Request, session, paid: bool):
     form = await request.form()
     month = fmt.parse_date(form.get("month"))
-    if month is None:
-        return redirect("/buchungen/mieten", error="Der Monat ist nicht lesbar.")
-    only = {int(value) for value in form.getlist("lease") if str(value).isdigit()}
+    lease_id = fmt.parse_int(form.get("lease"))
+    if month is None or lease_id is None:
+        return redirect("/buchungen/mieten", error="Die Angabe ist nicht lesbar.")
+    back = local_target(str(form.get("back") or ""), f"/buchungen/mieten?monat={month:%Y-%m}")
     async with request.app.state.engine.begin() as conn:
-        if only:
-            count = 0
-            for item in await ledger.rents_due(conn, month):
-                if item["lease_id"] in only:
-                    await ledger.save(conn, None, booked_on=item["on"], house_id=item["house_id"],
-                                      unit_id=item["unit_id"], category="miete", amount=None,
-                                      label=f"Miete {fmt.MONTHS[month.month - 1]}", party=item["tenant"],
-                                      user_id=session.user.id, rent_cold=item["cold"], rent_nk=item["nk"],
-                                      rent_heat=item["heat"], rent_month=month)
-                    count += 1
-        else:
-            count = await ledger.book_rents(conn, month, session.user.id)
-    word = "Miete" if count == 1 else "Mieten"
-    return redirect(f"/buchungen/mieten?monat={month:%Y-%m}", ok=f"{count} {word} für {fmt.month_name(month)} gebucht.")
+        if paid:
+            await rents.mark_paid(conn, lease_id, month)
+            return redirect(back, ok=f"Die Miete für {fmt.month_name(month)} ist wieder gebucht.")
+        tenant = await rents.mark_unpaid(conn, lease_id, month, session.user.id)
+    if tenant is None:
+        return redirect(back, error="Für diesen Monat ist bei dem Vertrag keine Miete fällig.")
+    return redirect(back, ok=f"Die Miete von {tenant} für {fmt.month_name(month)} gilt als nicht gezahlt.")
+
+
+@router.post("/buchungen/mieten/nicht-gezahlt", dependencies=[Depends(csrf_protect)])
+async def rent_unpaid(request: Request, session: Manager):
+    return await _rent_mark(request, session, paid=False)
+
+
+@router.post("/buchungen/mieten/gezahlt", dependencies=[Depends(csrf_protect)])
+async def rent_paid(request: Request, session: Manager):
+    return await _rent_mark(request, session, paid=True)
 
 
 def _booking_form(row) -> dict:
@@ -214,5 +216,5 @@ async def booking_update(request: Request, session: Manager, booking_id: int):
 async def booking_delete(request: Request, session: Manager, booking_id: int):
     form = await request.form()
     async with request.app.state.engine.begin() as conn:
-        await ledger.delete(conn, booking_id)
+        await ledger.delete(conn, booking_id, session.user.id)
     return redirect(local_target(str(form.get("back") or ""), "/buchungen"), ok="Die Buchung ist gelöscht.")

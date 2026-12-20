@@ -1213,8 +1213,9 @@
     @apply text-danger;
   }
   /* Tabelle, die eine Kachel füllt: bündig mit dem Innenabstand der Kachel, breite Tabellen rollen in der Kachel */
+  /* relative: Unsichtbares für Vorleseprogramme (sr-only) in einer breiten Tabelle verbreitert sonst die Seite */
   .table-wrap {
-    @apply overflow-x-auto;
+    @apply relative overflow-x-auto;
   }
   .card > .table-wrap .data-table :is(th, td):first-child,
   .card > .data-table :is(th, td):first-child {
@@ -1448,6 +1449,9 @@
   }
   .facet {
     @apply flex min-h-9 items-center gap-2.5 rounded-lg px-2 text-sm hover:bg-accent-surface;
+  }
+  .facet-on {
+    background: var(--ic-raised);
   }
   .facet-n {
     @apply ml-auto text-xs text-muted tabular-nums;

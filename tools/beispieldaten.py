@@ -16,7 +16,7 @@ from pathlib import Path
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
-from app import estate, fmt, ledger, nk, stammdaten
+from app import estate, fmt, ledger, nk, rents, stammdaten
 from app.config import get_settings
 
 # Haus -> (Straße, PLZ, Ort, Baujahr, gekauft, Kaufpreis, Wohnungen)
@@ -123,21 +123,11 @@ async def fill(conn: AsyncConnection, today: date) -> None:
                     await estate.set_terms(conn, lease_id, valid_from=step, cold=cold, nk=side, heat=heat,
                                            note="Mieterhöhung nach § 558 BGB")
                     step = date(step.year + 3, step.month, 1)
-        # Mieten: jeder Monat seit Anfang des Zeitraums; im laufenden Monat fehlen noch einige
-        month = date(first_year, 1, 1)
-        while month <= fmt.month_start(today):
-            for item in await ledger.rents_due(conn, month):
-                if item["house_id"] != house_id:
-                    continue
-                if month == fmt.month_start(today) and rnd.random() < 0.45:
-                    continue
-                if item["tenant"] == "Lukas Reimann" and month == fmt.add_months(fmt.month_start(today), -2):
-                    continue  # eine Miete fehlt: erscheint bei den Hinweisen
-                await ledger.save(conn, None, booked_on=min(month + timedelta(days=rnd.randint(0, 4)), today),
-                                  house_id=None, unit_id=item["unit_id"], category="miete", amount=None,
-                                  label=f"Miete {month:%m/%Y}", party=item["tenant"], rent_cold=item["cold"],
-                                  rent_nk=item["nk"], rent_heat=item["heat"], rent_month=month)
-            month = fmt.add_months(month, 1)
+        # Mieten bucht die Anwendung selbst (app/rents.py); eine gilt als nicht gezahlt und erscheint bei den Hinweisen
+        for row in (await conn.execute(text(
+                "SELECT l.id FROM leases l JOIN units u ON u.id = l.unit_id WHERE u.house_id = :h "
+                "AND l.tenant = 'Lukas Reimann'"), {"h": house_id})).all():
+            await rents.mark_unpaid(conn, row.id, fmt.add_months(fmt.month_start(today), -2), None, today)
         # Betriebskosten und Verwaltung
         for year in range(first_year, today.year + 1):
             rise = D(1) + D("0.035") * (year - first_year)

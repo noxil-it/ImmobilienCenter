@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app import fmt, ledger, nk
+from app import fmt, nk, rents
 
 SOON_DAYS = 90
 INDEXER_STALE_MINUTES = 10
@@ -84,12 +84,13 @@ async def items(conn: AsyncConnection, today: date, *, limit: int | None = None)
             "SELECT s.id, s.name, s.status_text FROM shares s WHERE s.status = 'fehler' ORDER BY s.name")):
         hints.append(Hint("danger", f"Speicherort „{row.name}“ nicht erreichbar", row.status_text or "Verbindung prüfen",
                           "/speicherorte"))
-    for month in (fmt.add_months(today, -1), *((fmt.month_start(today),) if today.day > 5 else ())):
-        due = await ledger.rents_due(conn, month)
-        if due:
-            count = len(due)
-            hints.append(Hint("warning", f"{count} {'Miete' if count == 1 else 'Mieten'} für {fmt.month_name(month)} nicht gebucht",
-                              "Eingang prüfen und buchen", f"/buchungen/mieten?monat={month:%Y-%m}"))
+    unpaid = await rents.unpaid(conn, today)
+    if unpaid:
+        count = len(unpaid)
+        names = ", ".join(f"{row.tenant} ({fmt.month_name(row.month)})" for row in unpaid[:2])
+        hints.append(Hint("warning", f"{count} {'Miete' if count == 1 else 'Mieten'} nicht gezahlt",
+                          names + (f" und {count - 2} weitere" if count > 2 else ""),
+                          f"/buchungen/mieten?monat={unpaid[0].month:%Y-%m}"))
     for row in await conn.execute(text("""
             SELECT u.id, u.label, h.name, (SELECT max(p.end_on) FROM leases p WHERE p.unit_id = u.id AND p.end_on < :today) AS last_end
             FROM units u JOIN houses h ON h.id = u.house_id

@@ -1,5 +1,15 @@
 # ImmobilienCenter – Änderungen
 
+## 0.3.0 (20.12.2026)
+
+- Mieten werden von selbst gebucht: ab Mietbeginn, jeden Monat zum Ersten, anteilig bei Beginn oder Ende im Monat.
+  Unter Buchungen › Mieten lässt sich ein Monat je Mieter als „nicht gezahlt“ kennzeichnen und wieder zurücknehmen;
+  offene Monate stehen bei den Hinweisen. „Mieten buchen“ von Hand entfällt
+- Automatische Mietbuchungen folgen dem Vertrag (Mietanpassung, Mietbeginn, Mietende, gelöschter Vertrag); von Hand
+  geänderte bleiben. Eine gelöschte Mietbuchung gilt als nicht gezahlt
+- Nach dem Update werden fehlende Mieten aller Verträge rückwirkend ab Mietbeginn gebucht
+- Dokumente zeigt ohne Suche die Ordner der Speicherorte zum Durchblättern; mit Suche oder Filter die Treffer wie bisher
+
 ## 0.2.0 (20.12.2026)
 
 - Betrieb hinter einem Reverse-Proxy mit HTTPS ist die Vorgabe (`HTTPS=true`): alle Cookies nur über HTTPS,

@@ -11,9 +11,10 @@ eigenen Server.
 | Übersicht | Einnahmen, Ausgaben und Ergebnis im gewählten Zeitraum, Belegung, Verlauf je Monat oder Jahr, Fristen und Hinweise |
 | Häuser | Kennzahlen je Haus, Wohnungen mit Mieter, Miete je m², Mietdauer und Ergebnis; Gewinn und Verlust je Jahr |
 | Wohnungen & Mieter | Mietvertrag auf einen Blick (Miete, Vorauszahlungen, Kaution, Kündigungsfrist), Mietdauer, Mietanpassungen im Verlauf, Zahlungen, Abrechnungen und Dokumente der Wohnung |
-| Buchungen | Mieten (aufgeteilt in Kaltmiete und Vorauszahlungen), Betriebskosten, Instandhaltung, Modernisierung, Reparaturen, Verwaltung; Mieten eines Monats mit einem Klick buchen; Beleg an der Buchung; Export als CSV |
+| Buchungen | Mieten (aufgeteilt in Kaltmiete und Vorauszahlungen), Betriebskosten, Instandhaltung, Modernisierung, Reparaturen, Verwaltung; Beleg an der Buchung; Export als CSV |
+| Mieten | Jede Monatsmiete eines laufenden Vertrags wird von selbst als Einnahme gebucht, ab Mietbeginn und zum Monatsersten. Wer nicht gezahlt hat, wird für den Monat gekennzeichnet: Die Buchung entfällt, und der Monat steht bei den Hinweisen, bis er als gezahlt gilt. Die Buchungen folgen dem Vertrag (Mietanpassung, Mietende); eine von Hand geänderte Buchung, etwa eine Teilzahlung, bleibt |
 | Nebenkosten | Abrechnung je Haus in vier Schritten: Zeitraum, Kosten, Verteilung, Abschluss. Positionen frei wählbar (Bezeichnung, Umlageschlüssel, umlagefähig ja/nein, Beleg), eigener Katalog der Kostenarten. Verteilung nach Wohnfläche, Personen, Einheiten, Verbrauch, Miteigentumsanteilen oder direkt je Wohnung, bei Mieterwechsel nach Tagen; Leerstand trägt der Eigentümer. Ergebnis als PDF je Mietverhältnis, auf Wunsch mit Belegübersicht und Ablage im Ordner des Hauses |
-| Dokumente | Volltextsuche über alle Dateien der Speicherorte und alle hochgeladenen Dateien (PDF, Word, Excel, Text, Bilder; Scans über Texterkennung), Filter nach Art, Haus und Jahr, Vorschau, Zuordnung zu Haus und Wohnung |
+| Dokumente | Die Ordner der Speicherorte zum Durchblättern, mit Vorschau; Volltextsuche über alle Dateien der Speicherorte und alle hochgeladenen Dateien (PDF, Word, Excel, Text, Bilder; Scans über Texterkennung), Filter nach Art, Haus und Jahr, Zuordnung zu Haus und Wohnung |
 | Statistiken | Auswertung über alle Häuser, je Haus und je Wohnung: Ergebnis im Vergleich, Kostenstruktur, Ergebnis je m², Gewinn und Verlust der Jahre; Export als CSV |
 | Speicherorte | SMB-Freigaben in der Oberfläche einbinden, mit Verbindungstest; die Ordner der obersten Ebene werden den Häusern zugeordnet |
 

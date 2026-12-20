@@ -10,6 +10,8 @@ from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app import rents
+
 RENT_TYPES = {"standard": "Standardmiete", "index": "Indexmiete", "staffel": "Staffelmiete"}
 
 # Bedingung für einen Vertrag `l`, der am Stichtag läuft
@@ -194,6 +196,7 @@ async def save_lease(conn: AsyncConnection, lease_id: int | None, *, unit_id: in
         await conn.execute(text(
             "INSERT INTO lease_terms (lease_id, valid_from, cold, nk, heat, note) VALUES (:l, :from, :cold, :nk, :heat, 'Mietbeginn')"),
             {"l": lease_id, "from": start_on, "cold": cold or 0, "nk": nk or 0, "heat": heat or 0})
+        await rents.sync(conn)
         return lease_id
     await conn.execute(text(
         "UPDATE leases SET tenant = :tenant, email = :email, phone = :phone, persons = :persons, start_on = :start, "
@@ -204,6 +207,7 @@ async def save_lease(conn: AsyncConnection, lease_id: int | None, *, unit_id: in
         "UPDATE lease_terms SET valid_from = :start WHERE id = (SELECT id FROM lease_terms WHERE lease_id = :id "
         "ORDER BY valid_from LIMIT 1) AND NOT EXISTS (SELECT 1 FROM lease_terms o WHERE o.lease_id = :id "
         "AND o.valid_from = :start)"), {"id": lease_id, "start": start_on})
+    await rents.sync(conn)
     return lease_id
 
 
@@ -225,6 +229,7 @@ async def set_terms(conn: AsyncConnection, lease_id: int, *, valid_from: date | 
         "ON CONFLICT (lease_id, valid_from) DO UPDATE SET cold = excluded.cold, nk = excluded.nk, "
         "heat = excluded.heat, note = excluded.note"),
         {"l": lease_id, "from": valid_from, "cold": cold, "nk": nk, "heat": heat, "note": note.strip()})
+    await rents.sync(conn)
 
 
 async def delete_terms(conn: AsyncConnection, lease_id: int, terms_id: int) -> None:
@@ -232,6 +237,13 @@ async def delete_terms(conn: AsyncConnection, lease_id: int, terms_id: int) -> N
     await conn.execute(text(
         "DELETE FROM lease_terms WHERE id = :id AND lease_id = :l AND valid_from > "
         "(SELECT min(valid_from) FROM lease_terms WHERE lease_id = :l)"), {"id": terms_id, "l": lease_id})
+    await rents.sync(conn)
+
+
+async def delete_lease(conn: AsyncConnection, lease_id: int) -> None:
+    """Einen falsch angelegten Vertrag löschen; seine automatisch gebuchten Mieten gehen mit."""
+    await conn.execute(text("DELETE FROM leases WHERE id = :id"), {"id": lease_id})
+    await rents.sync(conn)
 
 
 async def terms_at(conn: AsyncConnection, lease_id: int, when: date):

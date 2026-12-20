@@ -1,5 +1,6 @@
 """ImmobilienCenter: Start der Web-Anwendung."""
 
+import asyncio
 import logging
 import mimetypes
 import re
@@ -15,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from starlette.exceptions import HTTPException
 
+from app import rents
 from app.auth.deps import SESSION_COOKIE, Forbidden, NotAuthenticated, PasswordChangeRequired, current_session
 from app.auth.service import LoginThrottle, ensure_first_admin
 from app.bodylimit import BodyLimit, role_of
@@ -49,10 +51,25 @@ async def lifespan(app: FastAPI):
         app.state.engine = create_async_engine(settings.database_url, pool_pre_ping=True, connect_args=ENGINE_ARGS,
                                                 hide_parameters=True)  # keine Inhalte in Fehlermeldungen und Logs
     app.state.has_users = await ensure_first_admin(app.state.engine, settings)
+    rent_task = asyncio.create_task(_book_rents(app.state.engine))
     try:
         yield
     finally:
+        rent_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await rent_task
         await app.state.engine.dispose()
+
+
+async def _book_rents(engine) -> None:
+    """Die Mieten nach dem Start und danach stündlich angleichen: Am Monatsersten kommt so der neue Monat dazu."""
+    while True:
+        try:
+            async with engine.begin() as conn:
+                await rents.sync(conn)
+        except Exception:  # noqa: BLE001 - der nächste Lauf holt es nach
+            log.exception("Die Mieten ließen sich nicht buchen")
+        await asyncio.sleep(3600)
 
 
 CSP = "; ".join((

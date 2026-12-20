@@ -130,6 +130,99 @@ async def search(conn: AsyncConnection, query: str, *, houses: list[int] | None 
     return {"rows": rows, "total": total, "facets": facets, "searched": bool(expression)}
 
 
+# --- Ordneransicht: die Dokumente so, wie sie in den Speicherorten liegen -------------------------------------------
+
+LOCAL_ROOT = "ablage"  # was hochgeladen oder von der Anwendung erzeugt wurde
+LOCAL_NAME = "Ablage der Anwendung"
+UNASSIGNED = "Ohne Zuordnung"
+FOLDER_PAGE = 50
+# Ordner einer Datei: in einer Freigabe ihr Pfad ohne den Namen. Die Ablage hat keine Ordner; dort steht das Haus dafür.
+DIR = ("CASE WHEN d.share_id IS NULL THEN coalesce(h.name, 'Ohne Zuordnung') "
+       "WHEN strpos(d.path, '/') > 0 THEN regexp_replace(d.path, '/[^/]*$', '') ELSE '' END")
+
+
+async def roots(conn: AsyncConnection) -> list[dict]:
+    """Oberste Ebene: jeder Speicherort, dazu die Ablage der Anwendung, wenn dort etwas liegt."""
+    found = [{"key": str(row.id), "name": row.name, "count": row.n} for row in await conn.execute(text(
+        "SELECT s.id, s.name, (SELECT count(*) FROM documents d WHERE d.share_id = s.id) AS n FROM shares s "
+        "ORDER BY lower(s.name)"))]
+    local = (await conn.execute(text("SELECT count(*) FROM documents WHERE share_id IS NULL"))).scalar_one()
+    if local or not found:
+        found.append({"key": LOCAL_ROOT, "name": LOCAL_NAME, "count": local})
+    return found
+
+
+def _root(root: str, params: dict) -> str:
+    if root == LOCAL_ROOT:
+        return "d.share_id IS NULL"
+    params["share"] = int(root)
+    return "d.share_id = :share"
+
+
+async def folders(conn: AsyncConnection, root: str) -> dict[str, int]:
+    """Ordner eines Speicherorts mit der Zahl der Dateien, die direkt darin liegen ('' ist die oberste Ebene)."""
+    params: dict = {}
+    rows = await conn.execute(text(
+        f"SELECT {DIR} AS dir, count(*) AS n FROM documents d LEFT JOIN houses h ON h.id = d.house_id "
+        f"WHERE {_root(root, params)} GROUP BY 1"), params)
+    return {row.dir: row.n for row in rows}
+
+
+def tree(direct: dict[str, int], current: str) -> tuple[list[dict], list[dict], str]:
+    """Aus den Ordnern mit Dateien: der Baum für die Seitenleiste (aufgeklappt entlang des gewählten Ordners), die
+    Unterordner des gewählten Ordners und der gewählte Ordner selbst ('' wenn es ihn nicht gibt). Die Zahl an einem
+    Ordner zählt alle Dateien darunter."""
+    totals: dict[str, int] = {}
+    for folder, count in direct.items():
+        parts = folder.split("/") if folder else []
+        for depth in range(1, len(parts) + 1):
+            key = "/".join(parts[:depth])
+            totals[key] = totals.get(key, 0) + count
+    if current not in totals:
+        current = ""
+    children: dict[str, list[str]] = {}
+    for key in totals:
+        children.setdefault(key.rsplit("/", 1)[0] if "/" in key else "", []).append(key)
+    for keys in children.values():
+        keys.sort(key=lambda key: (key == UNASSIGNED, key.rsplit("/", 1)[-1].lower()))
+    nodes: list[dict] = []
+
+    def walk(parent: str, depth: int) -> None:
+        for key in children.get(parent, []):
+            on_path = current == key or current.startswith(key + "/")
+            nodes.append({"path": key, "name": key.rsplit("/", 1)[-1], "count": totals[key], "depth": depth,
+                          "current": key == current})
+            if on_path:
+                walk(key, depth + 1)
+
+    walk("", 0)
+    below = [{"path": key, "name": key.rsplit("/", 1)[-1], "count": totals[key]} for key in children.get(current, [])]
+    return nodes, below, current
+
+
+async def folder_files(conn: AsyncConnection, root: str, folder: str, *, offset: int = 0,
+                       limit: int = FOLDER_PAGE) -> tuple[list, int]:
+    """Die Dateien, die direkt in einem Ordner liegen, nach Namen."""
+    params: dict = {"dir": folder}
+    source = (f"FROM documents d LEFT JOIN houses h ON h.id = d.house_id LEFT JOIN units u ON u.id = d.unit_id "
+              f"WHERE {_root(root, params)} AND {DIR} = :dir")
+    rows = (await conn.execute(text(
+        "SELECT d.id, d.name, d.ext, d.pages, d.state, d.category, d.doc_date, d.mtime, d.house_id, d.unit_id, "
+        "NULL::int AS hit_page, NULL::text AS snippet, h.name AS house_name, u.label AS unit_label, "
+        "(SELECT b.amount FROM bookings b WHERE b.document_id = d.id ORDER BY b.id LIMIT 1) AS booking_amount "
+        f"{source} ORDER BY lower(d.name), d.id LIMIT :limit OFFSET :offset"),
+        {**params, "limit": limit, "offset": offset})).all()
+    total = (await conn.execute(text(f"SELECT count(*) {source}"), params)).scalar_one()
+    return list(rows), total
+
+
+def location(row) -> tuple[str, str]:
+    """(Speicherort, Ordner) eines Dokuments, wie die Ordneransicht sie führt."""
+    if row.share_id is None:
+        return LOCAL_ROOT, row.house_name or UNASSIGNED
+    return str(row.share_id), row.path.rsplit("/", 1)[0] if "/" in row.path else ""
+
+
 async def get(conn: AsyncConnection, document_id: int):
     return (await conn.execute(text("""
         SELECT d.*, h.name AS house_name, u.label AS unit_label, s.name AS share_name, s.host, s.share, s.subfolder,

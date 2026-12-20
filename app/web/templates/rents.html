@@ -1,49 +1,70 @@
 {% extends "base.html" %}
 {% from "_macros.html" import icon %}
-{% block title %}Mieten buchen{% endblock %}
+{% block title %}Mieten {{ month | month_name }}{% endblock %}
+{% macro mark(action, row, label) %}
+<form method="post" action="/buchungen/mieten/{{ action }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="lease" value="{{ row.lease_id }}">
+  <input type="hidden" name="month" value="{{ row.month | iso }}">
+  <input type="hidden" name="back" value="/buchungen/mieten?monat={{ month.strftime('%Y-%m') }}">
+  <button type="submit" class="btn btn-small btn-quiet whitespace-nowrap max-sm:px-2.5 max-sm:text-sm">{{ label }}</button>
+</form>
+{% endmacro %}
 {% block content %}
 <header class="page-head">
   <div>
     <p class="text-sm text-muted"><a class="link" href="/buchungen">Buchungen</a></p>
     <h1 class="page-title mt-2">Mieten {{ month | month_name }}</h1>
-    <p class="page-sub">{{ booked | length }} gebucht · {{ due | length }} offen{% if due %} · {{ total | eur2 }} erwartet{% endif %}</p>
+    <p class="page-sub">{% if future %}{{ rows | length }} fällig{% else %}{{ booked }} gebucht · {{ total | eur2 }}{% if unpaid %} · {{ unpaid }} nicht gezahlt{% endif %}{% endif %}</p>
   </div>
   <nav aria-label="Monat" class="flex gap-2">
     <a class="btn btn-quiet" href="/buchungen/mieten?monat={{ previous.strftime('%Y-%m') }}">{{ icon("left", "h-4 w-4") }}{{ previous | month_name }}</a>
     <a class="btn btn-quiet" href="/buchungen/mieten?monat={{ following.strftime('%Y-%m') }}">{{ following | month_name }}{{ icon("right", "h-4 w-4") }}</a>
   </nav>
 </header>
-<form method="post" action="/buchungen/mieten" class="card mt-6">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <input type="hidden" name="month" value="{{ month | iso }}">
-  <div class="flex flex-wrap items-center justify-between gap-3 px-6 pt-6 pb-3">
-    <h2 class="heading text-lg">Noch nicht gebucht</h2>
-    {% if due and user.has("verwalter") %}<button type="submit" class="btn btn-primary">Gewählte als eingegangen buchen</button>{% endif %}
-  </div>
-  {% if due %}
+<section class="card mt-6">
+  {% if rows %}
   <div class="table-wrap">
-    <table class="data-table">
-      <thead><tr><th class="w-10"><span class="sr-only">Wählen</span></th><th>Mieter</th><th>Objekt</th><th class="num">Kaltmiete</th><th class="num">Nebenkosten</th><th class="num">Heizung</th><th class="num">Gesamt</th></tr></thead>
+    <table class="data-table [&_td]:align-middle max-sm:[&_td]:px-2 max-sm:[&_th]:px-2">
+      <thead><tr><th>Mieter</th><th class="max-md:hidden">Objekt</th><th class="num max-lg:hidden">Kaltmiete</th><th class="num max-lg:hidden">Nebenkosten</th><th class="num max-lg:hidden">Heizung</th><th class="num">Gesamt</th><th class="max-sm:hidden">Stand</th>{% if user.has("verwalter") and not future %}<th><span class="sr-only">Ändern</span></th>{% endif %}</tr></thead>
       <tbody>
-        {% for item in due %}
-        <tr><td><input type="checkbox" name="lease" value="{{ item.lease_id }}" id="l{{ item.lease_id }}" checked {{ "disabled" if not user.has("verwalter") }}></td>
-          <td><label for="l{{ item.lease_id }}" class="font-medium">{{ item.tenant }}</label></td><td><a class="hover:underline" href="/wohnungen/{{ item.unit_id }}">{{ item.house_name }} · {{ item.unit_label }}</a></td>
-          <td class="num">{{ item.cold | eur2 }}</td><td class="num">{{ item.nk | eur2 }}</td><td class="num">{{ item.heat | eur2 }}</td><td class="num font-semibold">{{ (item.cold + item.nk + item.heat) | eur2 }}</td></tr>
+        {% for row in rows %}
+        <tr>
+          <td><span class="font-medium">{{ row.tenant }}</span><a class="block text-xs text-muted md:hidden" href="/wohnungen/{{ row.unit_id }}?tab=zahlungen">{{ row.house_name }} · {{ row.unit_label }}</a></td>
+          <td class="max-md:hidden"><a class="hover:underline" href="/wohnungen/{{ row.unit_id }}?tab=zahlungen">{{ row.house_name }} · {{ row.unit_label }}</a></td>
+          {% if row.booking_id %}
+          <td class="num max-lg:hidden">{{ row.rent_cold | eur2 }}</td><td class="num max-lg:hidden">{{ row.rent_nk | eur2 }}</td><td class="num max-lg:hidden">{{ row.rent_heat | eur2 }}</td>
+          <td class="num font-semibold">{% if user.has("verwalter") %}<a class="hover:underline" href="/buchungen/{{ row.booking_id }}/bearbeiten?zurueck=/buchungen/mieten%3Fmonat%3D{{ month.strftime('%Y-%m') }}">{{ row.amount | eur2 }}</a>{% else %}{{ row.amount | eur2 }}{% endif %}<span class="mt-1 block sm:hidden"><span class="badge badge-ok">gebucht</span></span></td>
+          <td class="max-sm:hidden"><span class="badge badge-ok">gebucht</span>{% if not row.auto %} <span class="text-xs whitespace-nowrap text-muted max-sm:hidden">von Hand</span>{% endif %}</td>
+          {% else %}
+          <td class="num text-muted max-lg:hidden">{{ row.cold | eur2 }}</td><td class="num text-muted max-lg:hidden">{{ row.nk | eur2 }}</td><td class="num text-muted max-lg:hidden">{{ row.heat | eur2 }}</td>
+          <td class="num text-muted">{{ row.total | eur2 }}{% if row.unpaid %}<span class="mt-1 block sm:hidden"><span class="badge badge-warn">nicht gezahlt</span></span>{% endif %}</td>
+          <td class="max-sm:hidden">{% if row.unpaid %}<span class="badge badge-warn">nicht gezahlt</span>{% else %}<span class="text-sm text-muted">ab {{ row.month | day }}</span>{% endif %}</td>
+          {% endif %}
+          {% if user.has("verwalter") and not future %}
+          <td class="w-px">{% if row.booking_id %}{{ mark("nicht-gezahlt", row, "Nicht gezahlt") }}{% elif row.unpaid %}{{ mark("gezahlt", row, "Doch gezahlt") }}{% endif %}</td>
+          {% endif %}
+        </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
   {% else %}
-  <p class="empty empty-done px-6 pb-6 text-sm">Für diesen Monat ist nichts offen.</p>
+  <p class="empty px-6 py-6 text-sm">In diesem Monat läuft kein Mietvertrag.</p>
   {% endif %}
-</form>
-{% if booked %}
+</section>
+{% if others %}
 <section class="card mt-5">
-  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Gebucht</h2></div>
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Nicht gezahlt in anderen Monaten</h2></div>
   <div class="table-wrap">
-    <table class="data-table">
-      <thead><tr><th>Datum</th><th>Mieter</th><th>Objekt</th><th class="num">Betrag</th></tr></thead>
-      <tbody>{% for b in booked %}<tr><td class="whitespace-nowrap">{{ b.booked_on | day }}</td><td>{{ b.party }}</td><td>{{ b.house_name }} · {{ b.unit_label }}</td><td class="num font-medium">{{ b.amount | eur2 }}</td></tr>{% endfor %}</tbody>
+    <table class="data-table [&_td]:align-middle max-sm:[&_td]:px-2 max-sm:[&_th]:px-2">
+      <thead><tr><th>Monat</th><th>Mieter</th><th class="max-md:hidden">Objekt</th><th class="num">Betrag</th>{% if user.has("verwalter") %}<th><span class="sr-only">Ändern</span></th>{% endif %}</tr></thead>
+      <tbody>
+        {% for row in others %}
+        <tr><td class="whitespace-nowrap"><a class="row-link" href="/buchungen/mieten?monat={{ row.month.strftime('%Y-%m') }}">{{ row.month | month_name }}</a></td><td>{{ row.tenant }}<span class="block text-xs text-muted md:hidden">{{ row.house_name }} · {{ row.unit_label }}</span></td><td class="max-md:hidden">{{ row.house_name }} · {{ row.unit_label }}</td><td class="num">{{ row.total | eur2 }}</td>
+          {% if user.has("verwalter") %}<td class="w-px">{{ mark("gezahlt", row, "Doch gezahlt") }}</td>{% endif %}</tr>
+        {% endfor %}
+      </tbody>
     </table>
   </div>
 </section>

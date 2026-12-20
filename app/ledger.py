@@ -15,7 +15,7 @@ from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app import estate, fmt
+from app import estate, fmt, rents
 
 ZERO = Decimal(0)
 
@@ -289,6 +289,10 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, booked_on: date
               "amount": fmt.cents(amount) if income else -fmt.cents(amount), "cold": rent_cold, "nk": rent_nk,
               "heat": rent_heat, "month": rent_month, "label": label.strip(), "party": party.strip(),
               "cost_type": cost_type_id, "document": document_id}
+    if category == "miete" and lease_id is not None:
+        # eine Miete von Hand: Der Monat ist damit bezahlt
+        await conn.execute(text("DELETE FROM rent_unpaid WHERE lease_id = :l AND month = :m"),
+                           {"l": lease_id, "m": rent_month})
     if booking_id is None:
         return (await conn.execute(text(
             "INSERT INTO bookings (booked_on, house_id, unit_id, lease_id, category, amount, rent_cold, rent_nk, "
@@ -298,58 +302,20 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, booked_on: date
     await conn.execute(text(
         "UPDATE bookings SET booked_on = :on, house_id = :house, unit_id = :unit, lease_id = :lease, "
         "category = :category, amount = :amount, rent_cold = :cold, rent_nk = :nk, rent_heat = :heat, "
-        "rent_month = :month, label = :label, party = :party, cost_type_id = :cost_type, document_id = :document "
-        "WHERE id = :id"), {**values, "id": booking_id})
+        "rent_month = :month, label = :label, party = :party, cost_type_id = :cost_type, document_id = :document, "
+        "auto = false WHERE id = :id"), {**values, "id": booking_id})  # von Hand geändert: folgt nicht mehr dem Vertrag
     return booking_id
 
 
-async def delete(conn: AsyncConnection, booking_id: int) -> None:
-    await conn.execute(text("DELETE FROM bookings WHERE id = :id"), {"id": booking_id})
+async def delete(conn: AsyncConnection, booking_id: int, user_id: int | None = None) -> None:
+    """Buchung löschen. Eine gelöschte Miete gilt als nicht gezahlt, sonst würde sie gleich wieder gebucht."""
+    row = (await conn.execute(text(
+        "DELETE FROM bookings WHERE id = :id RETURNING category, lease_id, rent_month"), {"id": booking_id})).one_or_none()
+    if row is not None and row.category == "miete" and row.lease_id is not None and row.rent_month is not None:
+        await rents.mark_unpaid(conn, row.lease_id, row.rent_month, user_id)
 
 
 # --- Mieten eines Monats ---------------------------------------------------------------------------------------------
-
-async def rents_due(conn: AsyncConnection, month: date) -> list:
-    """Verträge, die im Monat laufen und für die noch keine Miete gebucht ist, mit der Miete, die dann gilt.
-    Beginnt oder endet der Vertrag im Monat, gilt die Miete anteilig nach Tagen."""
-    start, end = fmt.month_start(month), fmt.month_end(month)
-    rows = (await conn.execute(text("""
-        SELECT l.id AS lease_id, l.unit_id, l.tenant, l.start_on, l.end_on, u.house_id, u.label AS unit_label,
-               h.name AS house_name, t.cold, t.nk, t.heat
-        FROM leases l JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id,
-        LATERAL (SELECT t.cold, t.nk, t.heat FROM lease_terms t WHERE t.lease_id = l.id
-                 ORDER BY (t.valid_from <= :start) DESC, CASE WHEN t.valid_from <= :start THEN t.valid_from END DESC,
-                          t.valid_from LIMIT 1) t
-        WHERE l.start_on <= :end AND (l.end_on IS NULL OR l.end_on >= :start)
-          AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.category = 'miete' AND b.lease_id = l.id AND b.rent_month = :start)
-        ORDER BY h.name, u.sort, u.label"""), {"start": start, "end": end})).all()
-    due = []
-    days = (end - start).days + 1
-    for row in rows:
-        first, last = max(row.start_on, start), min(row.end_on or end, end)
-        share = Decimal((last - first).days + 1) / days
-        due.append({"lease_id": row.lease_id, "unit_id": row.unit_id, "house_id": row.house_id, "tenant": row.tenant,
-                    "unit_label": row.unit_label, "house_name": row.house_name, "on": first,
-                    "cold": fmt.cents(row.cold * share), "nk": fmt.cents(row.nk * share),
-                    "heat": fmt.cents(row.heat * share)})
-    return [item for item in due if item["cold"] + item["nk"] + item["heat"] > 0]
-
-
-async def book_rents(conn: AsyncConnection, month: date, user_id: int | None) -> int:
-    """Die Mieten des Monats als eingegangen buchen, für jeden Vertrag, bei dem das noch fehlt; liefert ihre Zahl."""
-    start = fmt.month_start(month)
-    due = await rents_due(conn, start)
-    for item in due:
-        await conn.execute(text(
-            "INSERT INTO bookings (booked_on, house_id, unit_id, lease_id, category, amount, rent_cold, rent_nk, "
-            "rent_heat, rent_month, label, party, created_by) VALUES (:on, :house, :unit, :lease, 'miete', :amount, "
-            ":cold, :nk, :heat, :month, :label, :party, :user)"),
-            {"on": item["on"], "house": item["house_id"], "unit": item["unit_id"], "lease": item["lease_id"],
-             "amount": item["cold"] + item["nk"] + item["heat"], "cold": item["cold"], "nk": item["nk"],
-             "heat": item["heat"], "month": start, "label": f"Miete {fmt.MONTHS[start.month - 1]}",
-             "party": item["tenant"], "user": user_id})
-    return len(due)
-
 
 async def rent_months(conn: AsyncConnection, lease_id: int, start: date, end: date) -> tuple[int, int]:
     """(gebuchte, fällige) Monatsmieten des Vertrags im Zeitraum."""

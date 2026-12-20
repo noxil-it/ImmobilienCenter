@@ -1,8 +1,24 @@
 {% extends "base.html" %}
 {% from "_macros.html" import icon, target_select, pager %}
 {% block title %}Dokumente{% endblock %}
+{% macro doc_row(d, base) %}
+<li>
+  <a class="hit {{ 'hit-on' if selected and selected.id == d.id }}" href="/dokumente{{ query(base, d=d.id, seite=page if page > 1 else none) }}" {% if selected and selected.id == d.id %}aria-current="true"{% endif %}>
+    <span class="flex items-start gap-3">
+      <span class="ext mt-0.5">{{ d.ext | ext }}</span>
+      <span class="min-w-0 flex-1">
+        <span class="block font-medium [overflow-wrap:anywhere]">{{ d.name }}</span>
+        <span class="mt-0.5 block text-xs text-muted">{{ doc_category.get(d.category, d.category) }}{% if d.house_name %} · {{ d.house_name }}{% endif %}{% if d.unit_label %} · {{ d.unit_label }}{% endif %} · {{ (d.doc_date or d.mtime) | day }}{% if d.hit_page and d.pages > 1 %} · Seite {{ d.hit_page }} von {{ d.pages }}{% endif %}{% if d.state == "ocr" %} · Texterkennung{% elif d.state == "pending" %} · wird gelesen{% elif d.state == "error" %} · nicht lesbar{% endif %}</span>
+        {% if d.snippet %}<span class="snippet mt-1.5 line-clamp-3 text-sm text-muted">{{ d.snippet | highlight }}</span>{% endif %}
+      </span>
+      {% if d.booking_amount is not none %}<span class="badge badge-off shrink-0">gebucht {{ (d.booking_amount | abs) | eur2 }}</span>{% endif %}
+    </span>
+  </a>
+</li>
+{% endmacro %}
 {% block content %}
 {% set can = user.has("verwalter") %}
+{% set base = browse.nav if browse else filters %}
 <header class="page-head">
   <div>
     <h1 class="page-title">Dokumente</h1>
@@ -20,7 +36,7 @@
   {% if filters.ocr %}<input type="hidden" name="ocr" value="0">{% endif %}
   {% if filters.ohne %}<input type="hidden" name="ohne" value="1">{% endif %}
   {% if filters.wohnung %}<input type="hidden" name="wohnung" value="{{ filters.wohnung }}">{% endif %}
-  <select class="input !w-auto min-w-40" name="sort" aria-label="Sortierung" onchange="this.form.submit()">{% for key, label in sorts.items() %}<option value="{{ key }}" {{ "selected" if (filters.sort or "relevanz") == key }}>{{ label }}</option>{% endfor %}</select>
+  {% if not browse %}<select class="input !w-auto min-w-40" name="sort" aria-label="Sortierung" onchange="this.form.submit()">{% for key, label in sorts.items() %}<option value="{{ key }}" {{ "selected" if (filters.sort or "relevanz") == key }}>{{ label }}</option>{% endfor %}</select>{% endif %}
   <button type="submit" class="btn btn-primary">Suchen</button>
 </form>
 {% if filters.haus or filters.art or filters.jahr or filters.ohne or filters.wohnung %}
@@ -36,6 +52,25 @@
 {% endif %}
 
 <div class="mt-5 grid gap-5 lg:grid-cols-[14rem_minmax(0,1fr)] {{ 'xl:grid-cols-[14rem_minmax(0,1fr)_minmax(20rem,26rem)] 2xl:grid-cols-[15rem_minmax(0,1fr)_minmax(22rem,32rem)]' if selected }}">
+  {% if browse %}
+  <aside class="card self-start p-4 max-lg:hidden" aria-label="Ordner">
+    <p class="label-quiet px-2">Speicherorte</p>
+    <ul class="mt-1">
+      {% for r in browse.roots %}
+      <li>
+        <a class="facet {{ 'font-semibold' if r.key == browse.root }}" href="/dokumente{{ query({'ort': r.key}) }}" {% if r.key == browse.root and not browse.folder %}aria-current="true"{% endif %}>{{ icon("shares", "h-4 w-4") }}<span class="truncate">{{ r.name }}</span><span class="facet-n">{{ r.count | num }}</span></a>
+        {% if r.key == browse.root and browse.nodes %}
+        <ul>
+          {% for n in browse.nodes %}
+          <li><a class="facet {{ 'facet-on font-semibold' if n.current }}" style="padding-left: {{ 1.25 + n.depth * 0.9 }}rem" href="/dokumente{{ query({'ort': browse.root, 'pfad': n.path}) }}" {% if n.current %}aria-current="true"{% endif %}>{{ icon("folder", "h-4 w-4") }}<span class="truncate">{{ n.name }}</span><span class="facet-n">{{ n.count | num }}</span></a></li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </aside>
+  {% else %}
   <aside class="card self-start p-4" aria-label="Filter">
     <p class="label-quiet px-2">Art</p>
     <ul class="mt-1">
@@ -64,35 +99,52 @@
     <p class="label-quiet mt-4 px-2">Texterkennung</p>
     <a class="facet mt-1" href="/dokumente{{ query(filters, ocr='0' if not filters.ocr else none) }}"><input type="checkbox" class="switch pointer-events-none" tabindex="-1" {{ "checked" if not filters.ocr }} aria-hidden="true">Scans durchsuchen</a>
   </aside>
+  {% endif %}
 
+  {% if browse %}
+  <section class="card min-w-0 self-start p-2" aria-label="Ordner">
+    <nav aria-label="Pfad" class="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3 pb-2 text-sm">
+      {% if browse.root %}
+      {% if browse.roots | length > 1 %}<a class="link text-muted" href="/dokumente">Speicherorte</a><span class="text-muted" aria-hidden="true">/</span>{% endif %}
+      {% if browse.folder %}<a class="link text-muted" href="/dokumente{{ query({'ort': browse.root}) }}">{{ browse.root_name }}</a>{% else %}<span class="font-medium">{{ browse.root_name }}</span>{% endif %}
+      {% for name, path in browse.crumbs %}<span class="text-muted" aria-hidden="true">/</span>{% if loop.last %}<span class="font-medium [overflow-wrap:anywhere]">{{ name }}</span>{% else %}<a class="link text-muted" href="/dokumente{{ query({'ort': browse.root, 'pfad': path}) }}">{{ name }}</a>{% endif %}{% endfor %}
+      {% else %}<span class="font-medium">Speicherorte</span>{% endif %}
+      <span class="ml-auto text-muted">{% if browse.root %}{% if browse.below %}{{ browse.below | length }} Ordner{% endif %}{% if browse.below and total %} · {% endif %}{% if total or not browse.below %}{{ total | num }} {{ "Datei" if total == 1 else "Dateien" }}{% endif %}{% endif %}</span>
+    </nav>
+    {% if not browse.root %}
+    <ul>
+      {% for r in browse.roots %}
+      <li><a class="hit flex items-center gap-3" href="/dokumente{{ query({'ort': r.key}) }}"><span class="text-muted">{{ icon("shares") }}</span><span class="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{{ r.name }}</span><span class="text-xs text-muted tabular-nums">{{ r.count | num }} {{ "Datei" if r.count == 1 else "Dateien" }}</span></a></li>
+      {% endfor %}
+    </ul>
+    {% elif browse.below or rows %}
+    <ul>
+      {% if page == 1 %}{% for f in browse.below %}
+      <li><a class="hit flex items-center gap-3" href="/dokumente{{ query({'ort': browse.root, 'pfad': f.path}) }}"><span class="text-muted">{{ icon("folder") }}</span><span class="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{{ f.name }}</span><span class="text-xs text-muted tabular-nums">{{ f.count | num }} {{ "Datei" if f.count == 1 else "Dateien" }}</span></a></li>
+      {% endfor %}{% endif %}
+      {% for d in rows %}{{ doc_row(d, base) }}{% endfor %}
+    </ul>
+    <div class="px-4 pb-3">{{ pager(page, pages, base) }}</div>
+    {% else %}
+    <p class="empty p-4 text-sm">Noch keine Dokumente. Speicherort einbinden oder Dateien hochladen.</p>
+    {% endif %}
+  </section>
+  {% else %}
   <section class="card min-w-0 self-start p-2" aria-label="Treffer">
-    <p class="px-4 pt-3 pb-2 text-sm text-muted">{{ total | num }} {{ ("Treffer" if searched else ("Dokument" if total == 1 else "Dokumente")) }}{% if searched %} für „{{ filters.q }}“{% endif %}</p>
+    <p class="flex flex-wrap items-baseline justify-between gap-3 px-4 pt-3 pb-2 text-sm text-muted"><span>{{ total | num }} {{ ("Treffer" if searched else ("Dokument" if total == 1 else "Dokumente")) }}{% if searched %} für „{{ filters.q }}“{% endif %}</span><a class="link" href="/dokumente">Ordner anzeigen</a></p>
     {% if rows %}
     <ul>
-      {% for d in rows %}
-      <li>
-        <a class="hit {{ 'hit-on' if selected and selected.id == d.id }}" href="/dokumente{{ query(filters, d=d.id, seite=page if page > 1 else none) }}" {% if selected and selected.id == d.id %}aria-current="true"{% endif %}>
-          <span class="flex items-start gap-3">
-            <span class="ext mt-0.5">{{ d.ext | ext }}</span>
-            <span class="min-w-0 flex-1">
-              <span class="block font-medium [overflow-wrap:anywhere]">{{ d.name }}</span>
-              <span class="mt-0.5 block text-xs text-muted">{{ doc_category.get(d.category, d.category) }}{% if d.house_name %} · {{ d.house_name }}{% endif %}{% if d.unit_label %} · {{ d.unit_label }}{% endif %} · {{ (d.doc_date or d.mtime) | day }}{% if d.hit_page and d.pages > 1 %} · Seite {{ d.hit_page }} von {{ d.pages }}{% endif %}{% if d.state == "ocr" %} · Texterkennung{% elif d.state == "pending" %} · wird gelesen{% elif d.state == "error" %} · nicht lesbar{% endif %}</span>
-              {% if d.snippet %}<span class="snippet mt-1.5 line-clamp-3 text-sm text-muted">{{ d.snippet | highlight }}</span>{% endif %}
-            </span>
-            {% if d.booking_amount is not none %}<span class="badge badge-off shrink-0">gebucht {{ (d.booking_amount | abs) | eur2 }}</span>{% endif %}
-          </span>
-        </a>
-      </li>
-      {% endfor %}
+      {% for d in rows %}{{ doc_row(d, base) }}{% endfor %}
     </ul>
     <div class="px-4 pb-3">{{ pager(page, pages, filters) }}</div>
     {% else %}
-    <p class="empty {{ 'empty-search' if searched or filters.haus or filters.art or filters.jahr }} p-4 text-sm">{{ "Nichts gefunden." if searched or filters.haus or filters.art or filters.jahr or filters.ohne else "Noch keine Dokumente. Speicherort einbinden oder Dateien hochladen." }}</p>
+    <p class="empty empty-search p-4 text-sm">Nichts gefunden.</p>
     {% endif %}
   </section>
+  {% endif %}
 
   {% if selected %}
-  {% set back = "/dokumente" ~ query(filters, d=selected.id, seite=page if page > 1 else none) %}
+  {% set back = "/dokumente" ~ query(base, d=selected.id, seite=page if page > 1 else none) %}
   <aside class="card self-start p-6 lg:col-span-2 xl:col-span-1" aria-label="Vorschau">
     <div class="flex items-start gap-3">
       <span class="ext mt-1">{{ selected.ext | ext }}</span>

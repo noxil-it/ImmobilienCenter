@@ -178,7 +178,7 @@
   <h2 class="heading text-lg">Mieten der letzten 12 Monate</h2>
   <div class="mt-4 grid grid-cols-4 gap-2 sm:grid-cols-6 xl:grid-cols-12">
     {% for m in months %}
-    <div class="month-cell month-{{ m.state }}" title="{{ m.month | month_name }}: {{ {'paid': 'gebucht', 'open': 'nicht gebucht', 'none': 'kein Vertrag'}[m.state] }}">
+    <div class="month-cell month-{{ m.state }}" title="{{ m.month | month_name }}: {{ {'paid': 'gebucht', 'open': 'nicht gezahlt', 'none': 'keine Miete'}[m.state] }}">
       <span class="font-medium">{{ months_short[m.month.month - 1] }}</span><span class="text-muted">{{ m.month.strftime("%y") }}</span>
     </div>
     {% endfor %}

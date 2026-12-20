@@ -25,27 +25,52 @@ def _filters(q, haus, art, jahr, ocr, ohne, sort) -> dict:
 @router.get("/dokumente")
 async def documents(request: Request, session: Reader, q: str = "", haus: list[int] = Query(default=[]),
                     art: list[str] = Query(default=[]), jahr: list[int] = Query(default=[]), ocr: str = "1",
-                    ohne: str = "", sort: str = "", seite: int = 1, d: OptInt = None, wohnung: OptInt = None):
+                    ohne: str = "", sort: str = "", seite: int = 1, d: OptInt = None, wohnung: OptInt = None,
+                    ort: str = "", pfad: str = ""):
+    """Ohne Suche und Filter die Ordner der Speicherorte zum Durchblättern, sonst die Treffer."""
     today = date.today()
     page = max(1, seite)
     filters = _filters(q[:200], haus, art, jahr, ocr != "0", bool(ohne), sort)
+    browsing = not (filters["q"].strip() or haus or filters["art"] or jahr or ohne or wohnung)
+    browse = None
     async with request.app.state.engine.connect() as conn:
-        result = await docs.search(conn, filters["q"], houses=haus, unit_id=wohnung, categories=filters["art"],
-                                   years=jahr, ocr=ocr != "0", unassigned=bool(ohne), sort=filters["sort"] or "relevanz",
-                                   offset=(page - 1) * docs.PAGE_SIZE)
+        selected = await docs.get(conn, d) if d else None
+        if browsing:
+            roots = await docs.roots(conn)
+            root, folder = ort, pfad.strip("/")
+            if root not in {entry["key"] for entry in roots}:
+                if selected:  # Verweis auf ein Dokument: seinen Ordner zeigen
+                    root, folder = docs.location(selected)
+                else:
+                    root, folder = (roots[0]["key"] if len(roots) == 1 else ""), ""
+            nodes, below, rows, total = [], [], [], 0
+            if root:
+                nodes, below, folder = docs.tree(await docs.folders(conn, root), folder)
+                rows, total = await docs.folder_files(conn, root, folder, offset=(page - 1) * docs.FOLDER_PAGE)
+            parts = folder.split("/") if folder else []
+            browse = {"roots": roots, "root": root, "folder": folder, "nodes": nodes, "below": below,
+                      "root_name": next((entry["name"] for entry in roots if entry["key"] == root), ""),
+                      "crumbs": [(part, "/".join(parts[:index + 1])) for index, part in enumerate(parts)],
+                      "nav": {"ort": root, "pfad": folder}}
+            result = {"rows": rows, "total": total, "searched": False, "facets": {"category": {}, "house": {}, "year": {}}}
+            size = docs.FOLDER_PAGE
+        else:
+            result = await docs.search(conn, filters["q"], houses=haus, unit_id=wohnung, categories=filters["art"],
+                                       years=jahr, ocr=ocr != "0", unassigned=bool(ohne),
+                                       sort=filters["sort"] or "relevanz", offset=(page - 1) * docs.PAGE_SIZE)
+            size = docs.PAGE_SIZE
+            if selected is None and result["rows"] and not d:
+                selected = await docs.get(conn, result["rows"][0].id)
         houses = await estate.houses(conn, today)
         counts = await docs.counts(conn)
-        selected = await docs.get(conn, d) if d else None
-        if selected is None and result["rows"] and not d:
-            selected = await docs.get(conn, result["rows"][0].id)
         bookings = await docs.linked_bookings(conn, selected.id) if selected else []
-        units = await estate.units(conn, today) if selected and session.user.has("verwalter") else []
+        units = await estate.units(conn, today) if session.user.has("verwalter") else []
     if wohnung:
         filters["wohnung"] = wohnung
     return await render(request, "documents.html", {
-        **result, "filters": filters, "houses": houses, "counts": counts, "selected": selected,
+        **result, "filters": filters, "browse": browse, "houses": houses, "counts": counts, "selected": selected,
         "selected_path": docs.display_path(selected) if selected else "", "bookings": bookings, "page": page,
-        "pages": max(1, -(-result["total"] // docs.PAGE_SIZE)),
+        "pages": max(1, -(-result["total"] // size)),
         "units_by_house": {house.id: [unit for unit in units if unit.house_id == house.id] for house in houses},
         "years": sorted(result["facets"]["year"], reverse=True)[:8], "sorts": docs.SORTS,
         "upload_max_mb": request.app.state.settings.upload_max_mb,

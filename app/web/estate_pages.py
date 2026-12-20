@@ -254,9 +254,12 @@ async def unit_page(request: Request, session: Reader, unit_id: int, tab: str = 
                 booked = {row.rent_month for row in await conn.execute(text(
                     "SELECT rent_month FROM bookings WHERE category = 'miete' AND lease_id = :l AND rent_month >= :s"),
                     {"l": unit.lease_id, "s": start})}
+                unpaid = {row.month for row in await conn.execute(text(
+                    "SELECT month FROM rent_unpaid WHERE lease_id = :l AND month >= :s"), {"l": unit.lease_id, "s": start})}
                 for month in fmt.months_in(start, end):
                     running = unit.start_on <= fmt.month_end(month) and (unit.end_on is None or unit.end_on >= month)
-                    months.append({"month": month, "state": "paid" if month in booked else ("open" if running else "none")})
+                    state = "paid" if month in booked else ("open" if month in unpaid else "none")
+                    months.append({"month": month, "state": state if running or month in booked else "none"})
             context.update({"bookings": bookings, "booking_count": booking_count, "total": total, "months": months})
         elif tab == "nebenkosten":
             context["results"] = (await conn.execute(text(
@@ -397,5 +400,5 @@ async def lease_delete(request: Request, session: Admin, lease_id: int):
     """Vertrag löschen (falsch angelegt). Ein beendetes Mietverhältnis bekommt stattdessen ein Mietende."""
     unit_id = await _lease_unit(request, lease_id)
     async with request.app.state.engine.begin() as conn:
-        await conn.execute(text("DELETE FROM leases WHERE id = :id"), {"id": lease_id})
+        await estate.delete_lease(conn, lease_id)
     return redirect(f"/wohnungen/{unit_id}?tab=vertrag", ok="Der Vertrag ist gelöscht.")

@@ -105,8 +105,6 @@ async def test_haus_wohnung_vertrag_buchung(engine, tmp_path):
         page = (await client.get("/wohnungen/1?tab=vertrag")).text
         assert "Erika Beispiel" in page and "525,00" in page and "Mieterhöhung" in page
 
-        response = await client.form("/buchungen/mieten", {"month": "2025-03-01", "lease": "1"})
-        assert response.status_code == 303
         response = await client.form("/buchungen/neu", {"category": "reparatur", "booked_on": "2025-03-10",
                                                         "target": "u:1", "amount": "250,50", "label": "Türschloss"})
         assert response.status_code == 303
@@ -114,9 +112,12 @@ async def test_haus_wohnung_vertrag_buchung(engine, tmp_path):
                                                      "target": "u:1", "amount": ""})
         assert wrong.status_code == 422 and "Betrag" in wrong.text
     async with engine.connect() as conn:
+        # die Mieten hat der Vertrag selbst gebucht, mit der Miete, die im Monat gilt
         rows = (await conn.execute(text(
-            "SELECT category, amount, rent_cold, rent_nk, rent_heat FROM bookings ORDER BY id"))).all()
-    assert [tuple(row) for row in rows] == [("miete", 735, 525, 130, 80), ("reparatur", -250.5, None, None, None)]
+            "SELECT category, amount, rent_cold, rent_nk, rent_heat FROM bookings WHERE category <> 'miete' "
+            "OR rent_month IN ('2025-01-01', '2025-03-01') ORDER BY booked_on"))).all()
+    assert [tuple(row) for row in rows] == [("miete", 700, 500, 120, 80), ("miete", 735, 525, 130, 80),
+                                            ("reparatur", -250.5, None, None, None)]
 
 
 async def test_nebenkosten_von_entwurf_bis_pdf(engine, tmp_path):
