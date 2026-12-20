@@ -1,5 +1,82 @@
 # ImmobilienCenter – Änderungen
 
+## 0.4.0 (20.12.2026)
+
+Fehler und Lücken aus der ersten Befüllung mit echten Unterlagen.
+
+- Excel-Dateien von einer Freigabe werden gelesen (bisher endeten alle im Zustand „Fehler“)
+- LibreOffice-Dateien (`.ods`, `.odt`) werden gelesen und sind durchsuchbar
+- Zuordnung zur Wohnung: Ordner mit Punkt im Namen („1.OG“, „2. OG“) werden erkannt; die Bezeichnung zählt nur als
+  eigenes Wort („EG“ steckt nicht mehr in „Schornsteinfeger“ oder „Beleg“); Ordner gehen vor dem Dateinamen;
+  „Erdgeschoss“ und „Obergeschoss“ gelten wie „EG“ und „OG“
+- Art des Dokuments: Der Dateiname geht vor dem Ordner (eine Mahnung im Ordner „Rechnungen“ ist Schriftverkehr)
+- Nach dem Update ordnet der Indexer die bekannten Dateien einmal neu ein, ohne sie erneut zu lesen. Von Hand
+  Zugeordnetes bleibt. Excel- und LibreOffice-Dateien werden nachgelesen
+- Buchungen: Abrechnungsjahr bei Betriebskosten (ein Bescheid für 2025 mit Datum aus 2026 zählt in der Abrechnung
+  2025), Gutschrift bei Ausgaben und Rückzahlung bei Einnahmen
+- Dokumente: Liste „Belege ohne Buchung“; ein Beleg lässt sich mit Grund als „nicht buchen“ kennzeichnen
+- Nebenkostenabrechnung: Einheit beim Verbrauch (m³, kWh), Datum der Abrechnung wählbar, direkt zugeordnete Beträge
+  und Gutschriften anderer Wohnungen stehen nicht mehr in der Abrechnung eines Mieters, „Direkt“-Positionen dürfen sich
+  zu null ergänzen. Bei Zeiträumen, deren Abrechnungsfrist vorbei ist, sind „PDF je Mietverhältnis“ und „Im Ordner
+  des Hauses ablegen“ nicht vorgewählt
+- Notizen an Haus und Mietvertrag fassen 4000 Zeichen, „Kaution hinterlegt als“ 500
+- Indexer: kleine Dateien zuerst; die SMB-Bibliothek schreibt nicht mehr jede Leseantwort ins Protokoll
+- Zugriffsprotokoll (`ic.access`) mit der Adresse des Aufrufers
+
+**Abrechnung**
+
+- Personenzahl mit „gültig ab“ je Mietverhältnis; der Personenschlüssel rechnet mit dem Verlauf
+- Eine Position lässt sich auf einzelne Wohnungen beschränken („Beteiligte Wohnungen“)
+- Umlageschlüssel je Haus, wo er vom Katalog abweicht (Kostenarten › Schlüssel je Haus)
+- Zeitanteile wahlweise nach Monaten statt nach Tagen; Personen für Leerstand beim Personenschlüssel
+- Zwischenablesung bei Mieterwechsel: Verbrauch oder Betrag je Mietverhältnis statt Aufteilung nach Zeit
+- Verbrauch aus den Zählerständen übernehmen
+- Kostenarten, die über die Heizkostenabrechnung laufen, lassen sich kennzeichnen und bleiben aus neuen Abrechnungen
+- Frühere Abrechnungen nacherfassen: Kosten und Vorauszahlungen je Mietverhältnis, wie verschickt, mit Dokument
+- Neue Vorauszahlung je Mietverhältnis aus dem Ergebnis, im PDF genannt und als Mietstand übernehmbar
+- PDF: Empfänger sind die Vertragspartner, nach dem Auszug an die neue Anschrift; Absender ist, wer zum Datum der
+  Abrechnung Eigentümer oder Vermieter des Hauses war
+
+**Buchungen**
+
+- Import aus CSV: die eigene Liste (Spalten des Exports) oder ein Kontoauszug der Bank, mit Vorschau; schon
+  vorhandene Buchungen werden erkannt
+- Ein Beleg mit mehreren Kostenarten: weitere Zeilen im Formular ergeben eigene Buchungen zum selben Beleg
+- Mehrere Belege je Buchung, jeweils mit Seite
+- Offene Posten: Mietrückstände mit Mahnstufe und Notiz, Forderungen (Nachzahlung, Verfahrenskosten, Schadensersatz)
+  mit Fälligkeit, Aktenzeichen, Teilzahlungen und Ausbuchen; Nachzahlungen aus einer abgeschlossenen Abrechnung
+  stehen dort von selbst
+- Export mit Spalte „Gutschrift“
+
+**Stammdaten**
+
+- Haus: Grundbuch, Grundstück, Grundsteuerwert, Messbetrag, Aktenzeichen, Energieausweis, Heizung, Vermerk zum
+  Kauf, „Auswertung ab“ (damit „Gesamt“ nicht beim Kaufjahr beginnt)
+- Eigentümer, Nießbraucher und Verwalter je Haus mit Zeitraum, Anschrift und Bankverbindung
+- Wohnung: Art (Wohnung, Gewerbe, Garage, Stellplatz …), Nebenobjekt einer Wohnung, Umlagefläche neben der Fläche
+  laut Vertrag
+- Mietverhältnis: Personen mit Geburtsdatum und Rolle, Konto des Mieters, neue Anschrift, Kündigung (wann, durch
+  wen, Grund), Kündigungsausschluss, Rechtsstreit, Kaution mit Art, Konto, Eingang, Zinsen und Rückzahlung
+- Vormieter, von denen nur das Mietende bekannt ist („Beginn unbekannt“); sie lösen keine Mietbuchungen aus
+- Miete: weiterer Bestandteil mit Bezeichnung (Garage, Stellplatz), Schreiben zur Mietanpassung verknüpfbar
+- Zähler je Haus und Wohnung mit Nummer, Einbau und Eichfrist; Zählerstände erfassen (einzeln oder als Ableseliste),
+  Übersicht der Stände und Verbräuche über die Jahre, Export als CSV
+- Dokumente gehören zu einem Mietverhältnis; der Indexer erkennt den Namen des Mieters im Pfad
+
+**Fristen und Hinweise**
+
+- Fristen zu einer Wohnung und zu einem Dokument
+- Abgeleitete Hinweise: Energieausweis läuft ab, Eichfrist eines Zählers, Ende des Kündigungsausschlusses, Kaution
+  nach Mietende nicht abgerechnet, offene Forderungen; am Mietvertrag steht, ab wann die Miete frühestens steigen kann
+
+**Änderungsprotokoll**
+
+- Einstellungen › Änderungsprotokoll: wer wann was geändert hat, mit Suche, Filter und Export (nur Administratoren).
+  Kennwörter stehen nie darin. Aufbewahrung über `AUDIT_KEEP_DAYS` (Vorgabe 730 Tage, 0: unbegrenzt)
+
+Nicht enthalten: ein Dokument an mehreren Wohnungen zugleich; Texterkennung für Handschrift. Der Import ist mit
+Sparkassen-CSV (CAMT) und Auszügen mit Soll/Haben-Spalten geprüft, andere Banken können abweichen.
+
 ## 0.3.0 (20.12.2026)
 
 - Mieten werden von selbst gebucht: ab Mietbeginn, jeden Monat zum Ersten, anteilig bei Beginn oder Ende im Monat.

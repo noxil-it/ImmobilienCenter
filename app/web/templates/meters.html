@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Zähler{% if house %} {{ house.name }}{% endif %}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">Zähler</h1>
+    {% if house %}
+    <p class="page-sub">{{ house.name }} · {{ house.meters | num }} Zähler{% if house.last_read %} · letzte Ablesung {{ house.last_read | day }}{% endif %}</p>
+    {% else %}
+    <p class="page-sub">Zählerstände je Haus</p>
+    {% endif %}
+  </div>
+  {% if house %}
+  <div class="flex flex-wrap gap-3">
+    {% if lines %}<a class="btn btn-quiet" href="/zaehler/export{{ query(filters) }}">{{ icon("download", "h-4 w-4") }}CSV</a>{% endif %}
+    {% if user.has("verwalter") %}
+    <a class="btn btn-quiet" href="/zaehler/neu?haus={{ house.id }}">{{ icon("plus", "h-4 w-4") }}Zähler</a>
+    {% if lines %}<a class="btn btn-primary" href="/zaehler/ablesung?haus={{ house.id }}">Ablesung erfassen</a>{% endif %}
+    {% endif %}
+  </div>
+  {% endif %}
+</header>
+{% if house and houses | length > 1 or lines %}
+<form method="get" class="mt-6 flex flex-wrap items-end gap-3">
+  {% if houses | length > 1 %}
+  <div class="min-w-44"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" onchange="this.form.submit()">{% for row in houses %}<option value="{{ row.id }}" {{ "selected" if house.id == row.id }}>{{ row.name }}</option>{% endfor %}</select></div>
+  {% else %}<input type="hidden" name="haus" value="{{ house.id }}">{% endif %}
+  <div class="min-w-32"><label class="field-label" for="jahre">Jahre</label><select class="input" id="jahre" name="jahre" onchange="this.form.submit()">{% for n in ([3, 5, 10, years | length]) | unique | sort %}<option value="{{ n }}" {{ "selected" if years | length == n }}>{{ n }} Jahre</option>{% endfor %}</select></div>
+  <noscript><button type="submit" class="btn btn-quiet">Anzeigen</button></noscript>
+</form>
+{% endif %}
+{% if not house %}
+<section class="card mt-6">
+  {% if houses %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Haus</th><th class="num">Zähler</th><th class="num">Letzte Ablesung</th></tr></thead>
+      <tbody>
+        {% for row in houses %}
+        <tr><td><a class="row-link" href="/zaehler?haus={{ row.id }}">{{ row.name }}</a></td><td class="num">{{ row.meters | num }}</td><td class="num">{{ row.last_read | day }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty p-6">Noch kein Haus angelegt.</p>
+  {% endif %}
+</section>
+{% else %}
+<section class="card mt-5">
+  {% if lines %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <caption class="sr-only">Stand zum Jahresende, darunter der Verbrauch im Jahr</caption>
+      <thead><tr><th>Zähler</th><th class="max-md:hidden">Nummer</th>{% for year in years %}<th class="num {{ 'max-md:hidden' if loop.revindex > 2 }}">{{ year }}</th>{% endfor %}<th class="num">Letzte Ablesung</th></tr></thead>
+      <tbody>
+        {% for line in lines %}
+        {% set m = line.meter %}
+        {% if loop.changed(m.unit_id) %}
+        <tr><td colspan="{{ years | length + 3 }}" class="font-heading font-semibold">{% if m.unit_id %}<a class="hover:underline" href="/wohnungen/{{ m.unit_id }}">{{ m.unit_label }}</a>{% else %}Haus{% endif %}</td></tr>
+        {% endif %}
+        <tr class="{{ 'opacity-60' if m.removed_on }}">
+          <td><a class="row-link" href="/zaehler/{{ m.id }}">{{ meter_title(m) }}</a><span class="block text-xs text-muted">{{ m.unit }}{% if m.number %}<span class="md:hidden"> · Nr. {{ m.number }}</span>{% endif %}{% if m.removed_on %} · ausgebaut {{ m.removed_on | day }}{% endif %}</span></td>
+          <td class="max-md:hidden">{{ m.number }}</td>
+          {% for year in years %}
+          {% set state = line.states[year] %}
+          <td class="num {{ 'max-md:hidden' if loop.revindex > 2 }}" {% if state %}title="abgelesen am {{ state.read_on | day }}"{% endif %}>{{ state.value | stand if state else "–" }}{% if line.used[year] is not none %}<span class="block text-xs text-muted">{{ line.used[year] | stand }}</span>{% endif %}</td>
+          {% endfor %}
+          <td class="num">{% if line.last %}{{ line.last.value | stand }}<span class="block text-xs text-muted">{{ line.last.read_on | day }}</span>{% else %}–{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="border-t border-line px-6 py-3 text-xs text-muted">Stand zum Jahresende, darunter der Verbrauch im Jahr.</p>
+  {% else %}
+  <p class="empty p-6">Noch kein Zähler angelegt.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

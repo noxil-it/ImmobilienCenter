@@ -11,7 +11,7 @@
         <span class="mt-0.5 block text-xs text-muted">{{ doc_category.get(d.category, d.category) }}{% if d.house_name %} · {{ d.house_name }}{% endif %}{% if d.unit_label %} · {{ d.unit_label }}{% endif %} · {{ (d.doc_date or d.mtime) | day }}{% if d.hit_page and d.pages > 1 %} · Seite {{ d.hit_page }} von {{ d.pages }}{% endif %}{% if d.state == "ocr" %} · Texterkennung{% elif d.state == "pending" %} · wird gelesen{% elif d.state == "error" %} · nicht lesbar{% endif %}</span>
         {% if d.snippet %}<span class="snippet mt-1.5 line-clamp-3 text-sm text-muted">{{ d.snippet | highlight }}</span>{% endif %}
       </span>
-      {% if d.booking_amount is not none %}<span class="badge badge-off shrink-0">gebucht {{ (d.booking_amount | abs) | eur2 }}</span>{% endif %}
+      {% if d.booking_amount is not none %}<span class="badge badge-off shrink-0">gebucht {{ (d.booking_amount | abs) | eur2 }}</span>{% elif d.no_booking is not none %}<span class="badge badge-off shrink-0">nicht gebucht</span>{% endif %}
     </span>
   </a>
 </li>
@@ -22,7 +22,7 @@
 <header class="page-head">
   <div>
     <h1 class="page-title">Dokumente</h1>
-    <p class="page-sub">{{ counts.total | num }} {{ "Datei" if counts.total == 1 else "Dateien" }}{% if counts.pending %} · {{ counts.pending | num }} werden gelesen{% endif %}{% if counts.unassigned %} · <a class="link" href="/dokumente?ohne=1">{{ counts.unassigned | num }} ohne Zuordnung</a>{% endif %}</p>
+    <p class="page-sub">{{ counts.total | num }} {{ "Datei" if counts.total == 1 else "Dateien" }}{% if counts.pending %} · {{ counts.pending | num }} werden gelesen{% endif %}{% if counts.unassigned %} · <a class="link" href="/dokumente?ohne=1">{{ counts.unassigned | num }} ohne Zuordnung</a>{% endif %}{% if counts.unbooked %} · <a class="link" href="/dokumente?offen=1&sort=datum">{{ counts.unbooked | num }} {{ "Beleg" if counts.unbooked == 1 else "Belege" }} ohne Buchung</a>{% endif %}</p>
   </div>
 </header>
 <form method="get" class="mt-6 flex flex-wrap items-center gap-3" role="search">
@@ -35,17 +35,19 @@
   {% for y in filters.jahr %}<input type="hidden" name="jahr" value="{{ y }}">{% endfor %}
   {% if filters.ocr %}<input type="hidden" name="ocr" value="0">{% endif %}
   {% if filters.ohne %}<input type="hidden" name="ohne" value="1">{% endif %}
+  {% if filters.offen %}<input type="hidden" name="offen" value="1">{% endif %}
   {% if filters.wohnung %}<input type="hidden" name="wohnung" value="{{ filters.wohnung }}">{% endif %}
   {% if not browse %}<select class="input !w-auto min-w-40" name="sort" aria-label="Sortierung" onchange="this.form.submit()">{% for key, label in sorts.items() %}<option value="{{ key }}" {{ "selected" if (filters.sort or "relevanz") == key }}>{{ label }}</option>{% endfor %}</select>{% endif %}
   <button type="submit" class="btn btn-primary">Suchen</button>
 </form>
-{% if filters.haus or filters.art or filters.jahr or filters.ohne or filters.wohnung %}
+{% if filters.haus or filters.art or filters.jahr or filters.ohne or filters.offen or filters.wohnung %}
 <p class="mt-4 flex flex-wrap items-center gap-2 text-sm">
   <span class="text-muted">Filter:</span>
   {% for house in houses if house.id in filters.haus %}<a class="chip chip-on !min-h-8 !px-3 !text-sm" href="/dokumente{{ query(filters, haus=filters.haus | reject('equalto', house.id) | list) }}">{{ house.name }} ×</a>{% endfor %}
   {% for a in filters.art %}<a class="chip chip-on !min-h-8 !px-3 !text-sm" href="/dokumente{{ query(filters, art=filters.art | reject('equalto', a) | list) }}">{{ doc_categories[a] }} ×</a>{% endfor %}
   {% for y in filters.jahr %}<a class="chip chip-on !min-h-8 !px-3 !text-sm" href="/dokumente{{ query(filters, jahr=filters.jahr | reject('equalto', y) | list) }}">{{ y }} ×</a>{% endfor %}
   {% if filters.ohne %}<a class="chip chip-on !min-h-8 !px-3 !text-sm" href="/dokumente{{ query(filters, ohne=none) }}">ohne Zuordnung ×</a>{% endif %}
+  {% if filters.offen %}<a class="chip chip-on !min-h-8 !px-3 !text-sm" href="/dokumente{{ query(filters, offen=none) }}">Belege ohne Buchung ×</a>{% endif %}
   {% if filters.wohnung %}<a class="chip chip-on !min-h-8 !px-3 !text-sm" href="/dokumente{{ query(filters, wohnung=none) }}">eine Wohnung ×</a>{% endif %}
   <a class="link" href="/dokumente{{ query({'q': filters.q}) }}">alle zurücksetzen</a>
 </p>
@@ -159,30 +161,44 @@
     <dl class="facts mt-4">
       <div><dt>Art</dt><dd>{{ doc_category.get(selected.category, selected.category) }}</dd></div>
       <div><dt>Haus</dt><dd>{% if selected.house_id %}<a class="link" href="/haeuser/{{ selected.house_id }}">{{ selected.house_name }}</a>{% else %}–{% endif %}</dd></div>
-      <div><dt>Wohnung</dt><dd>{% if selected.unit_id %}<a class="link" href="/wohnungen/{{ selected.unit_id }}">{{ selected.unit_label }}</a>{% if selected.tenant %} · {{ selected.tenant }}{% endif %}{% else %}–{% endif %}</dd></div>
+      <div><dt>Wohnung</dt><dd>{% if selected.unit_id %}<a class="link" href="/wohnungen/{{ selected.unit_id }}">{{ selected.unit_label }}</a>{% if selected.lease_tenant or selected.tenant %} · {{ selected.lease_tenant or selected.tenant }}{% endif %}{% else %}–{% endif %}</dd></div>
       <div><dt>Datum</dt><dd>{{ (selected.doc_date or selected.mtime) | day }}</dd></div>
       <div><dt>Umfang</dt><dd>{% if selected.pages %}{{ selected.pages }} {{ "Seite" if selected.pages == 1 else "Seiten" }} · {% endif %}{{ selected.size_bytes | filesize }}</dd></div>
       <div><dt>Stand</dt><dd>{{ doc_states[selected.state] }}{% if selected.error %} · {{ selected.error }}{% endif %}</dd></div>
       <div><dt>Zuordnung</dt><dd>{{ {"auto": "automatisch", "manual": "von Hand", "": "keine"}[selected.assigned] }}</dd></div>
       {% for b in bookings %}<div><dt>Gebucht</dt><dd>{{ b.booked_on | day }} · {{ (b.amount | abs) | eur2 }}</dd></div>{% endfor %}
+      {% if selected.no_booking is not none %}<div><dt>Nicht gebucht</dt><dd>{{ selected.no_booking or "geprüft, ohne Grund" }}</dd></div>{% endif %}
     </dl>
     <div class="mt-5 flex flex-wrap gap-3">
       <a class="btn btn-primary" href="/dokumente/{{ selected.id }}/datei" target="_blank" rel="noopener">{{ icon("open", "h-4 w-4") }}Öffnen</a>
       <a class="btn btn-quiet" href="/dokumente/{{ selected.id }}/datei?laden=1">{{ icon("download", "h-4 w-4") }}Laden</a>
       {% if can and not bookings %}<a class="btn btn-quiet" href="/buchungen/neu?beleg={{ selected.id }}&zurueck={{ back | urlencode }}">Als Beleg buchen</a>{% endif %}
     </div>
+    {% if can and not bookings and selected.category in ("rechnung", "bescheid") %}
+    <form method="post" action="/dokumente/{{ selected.id }}/nicht-buchen" class="mt-5 flex flex-wrap items-end gap-3 border-t border-line pt-4">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="back" value="{{ back }}">
+      {% if selected.no_booking is none %}
+      <div class="min-w-40 flex-1"><label class="field-label" for="no-booking">Nicht buchen, weil</label><input class="input" id="no-booking" name="reason" maxlength="300" placeholder="Mahnung, ersetzt, an Mieter"></div>
+      <button type="submit" class="btn btn-quiet">Nicht buchen</button>
+      {% else %}
+      <button type="submit" name="zuruecknehmen" value="1" class="btn btn-quiet">Doch buchen</button>
+      {% endif %}
+    </form>
+    {% endif %}
     {% if can %}
     <details class="mt-5 border-t border-line pt-4" {{ "open" if not selected.house_id }}>
       <summary class="cursor-pointer text-sm font-medium">Neu zuordnen</summary>
       <form method="post" action="/dokumente/{{ selected.id }}/zuordnen" class="mt-4 grid gap-3">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="back" value="{{ back }}">
         <div><label class="field-label" for="doc-target">Haus oder Wohnung</label>{{ target_select(houses, units_by_house, ("u:" ~ selected.unit_id) if selected.unit_id else (("h:" ~ selected.house_id) if selected.house_id else ""), id="doc-target", blank="Keine Zuordnung") }}</div>
+        {% if leases %}<div><label class="field-label" for="doc-lease">Mietverhältnis</label><select class="input" id="doc-lease" name="lease_id"><option value="">–</option>{% for l in leases %}<option value="{{ l.id }}" {{ "selected" if selected.lease_id == l.id }}>{{ l.label }} · {{ l.tenant }} ({{ "bis" if l.start_unknown else l.start_on.year ~ "–" }}{{ l.end_on.year if l.end_on else "" }})</option>{% endfor %}</select></div>{% endif %}
         <div class="grid grid-cols-2 gap-3">
           <div><label class="field-label" for="doc-category">Art</label><select class="input" id="doc-category" name="category">{% for key, label in doc_category.items() %}<option value="{{ key }}" {{ "selected" if selected.category == key }}>{{ label }}</option>{% endfor %}</select></div>
           <div><label class="field-label" for="doc-date">Datum</label><input class="input" id="doc-date" name="doc_date" type="date" value="{{ selected.doc_date | iso }}"></div>
         </div>
         <div class="flex flex-wrap gap-3">
           <button type="submit" class="btn btn-quiet">Zuordnung speichern</button>
+          <a class="btn btn-quiet" href="/fristen?dokument={{ selected.id }}#neu">Frist dazu</a>
           <button type="submit" formaction="/dokumente/{{ selected.id }}/neu-lesen" class="btn btn-quiet" title="Text neu lesen">{{ icon("refresh", "h-4 w-4") }}Neu lesen</button>
           {% if selected.share_id is none %}<button type="submit" formaction="/dokumente/{{ selected.id }}/loeschen" class="btn btn-remove" data-frage="„{{ selected.name }}“ löschen?">Löschen</button>{% endif %}
         </div>

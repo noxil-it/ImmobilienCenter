@@ -12,6 +12,7 @@ Start: python -m indexer.service
 import asyncio
 import json
 import logging
+import re
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,24 @@ async def catalog(conn) -> tuple[list, dict[int, list], list]:
     tenants = [(row.unit_id, row.tenant) for row in await conn.execute(text(
         "SELECT unit_id, tenant FROM leases WHERE end_on IS NULL OR end_on >= current_date - 365"))]
     return houses, units, tenants
+
+
+async def house_leases(conn) -> dict[int, list[tuple[int, int, str]]]:
+    """Mietverhältnisse je Haus, auch beendete: [(Nummer, Wohnung, Name des Mieters)]."""
+    found: dict[int, list] = {}
+    for row in await conn.execute(text(
+            "SELECT l.id, l.unit_id, l.tenant, u.house_id FROM leases l JOIN units u ON u.id = l.unit_id")):
+        found.setdefault(row.house_id, []).append((row.id, row.unit_id, row.tenant))
+    return found
+
+
+def lease_for(path: str, leases: list[tuple[int, int, str]], unit_id: int | None) -> tuple[int | None, int | None]:
+    """Mietverhältnis und Wohnung, wenn der Pfad einen Mieter nennt; nennt er auch eine Wohnung, zählt nur deren Mieter."""
+    scope = [(lease_id, tenant) for lease_id, unit, tenant in leases if unit_id is None or unit == unit_id]
+    lease_id = match.tenant_for_path(path, scope)
+    if lease_id is None:
+        return None, unit_id
+    return lease_id, next(unit for found, unit, _ in leases if found == lease_id)
 
 
 async def scan_share(engine: AsyncEngine, box: SecretBox, share) -> None:
@@ -100,42 +119,48 @@ async def scan_share(engine: AsyncEngine, box: SecretBox, share) -> None:
         else:
             await conn.execute(text("DELETE FROM share_folders WHERE share_id = :s"), {"s": share.id})
         existing = {row.path: row for row in await conn.execute(text(
-            "SELECT id, path, size_bytes, mtime, assigned, house_id, unit_id FROM documents WHERE share_id = :s"),
-            {"s": share.id})}
+            "SELECT id, path, size_bytes, mtime, assigned, house_id, unit_id, lease_id FROM documents "
+            "WHERE share_id = :s"), {"s": share.id})}
+        leases = await house_leases(conn)
         state = "pending" if share.fulltext else "skipped"
         inserts, changed, moved = [], [], []
         for file in files:
             name = file.path.rsplit("/", 1)[-1]
-            house_id = unit_id = None
+            house_id = unit_id = lease_id = None
             if share.purpose == "haeuser" and "/" in file.path:
                 folder, rest = file.path.split("/", 1)
                 house_id = folder_house.get(folder)
                 if house_id is not None and share.auto_assign:
                     unit_id = match.unit_for_path(rest, units.get(house_id, []))
+                    lease_id, unit_id = lease_for(rest, leases.get(house_id, []), unit_id)
             row = existing.get(file.path)
             if row is None:
                 ext = split_ext(name)
                 inserts.append({"s": share.id, "path": file.path, "name": name, "ext": ext, "size": file.size_bytes,
-                                "mtime": file.mtime, "h": house_id, "u": unit_id,
+                                "mtime": file.mtime, "h": house_id, "u": unit_id, "l": lease_id,
                                 "c": match.classify(file.path, ext), "d": match.date_in_name(name), "state": state,
                                 "assigned": "auto" if house_id is not None else ""})
                 continue
             if row.size_bytes != file.size_bytes or row.mtime != file.mtime:
                 changed.append({"id": row.id, "size": file.size_bytes, "mtime": file.mtime, "state": state})
-            if row.assigned != "manual" and house_id is not None and (row.house_id, row.unit_id) != (house_id, unit_id):
-                moved.append({"id": row.id, "h": house_id, "u": unit_id})
+            # eine Wohnung, die erst der Text ergeben hat (Name des Mieters), bleibt, solange der Pfad keine nennt
+            if row.assigned != "manual" and house_id is not None and (
+                    row.house_id != house_id or (unit_id is not None and row.unit_id != unit_id)
+                    or (lease_id is not None and row.lease_id != lease_id)):
+                moved.append({"id": row.id, "h": house_id, "u": unit_id, "l": lease_id})
         if inserts:
             await conn.execute(text(
-                "INSERT INTO documents (share_id, path, name, ext, size_bytes, mtime, house_id, unit_id, category, "
-                "doc_date, state, assigned) VALUES (:s, :path, :name, :ext, :size, :mtime, :h, :u, :c, :d, :state, "
-                ":assigned) ON CONFLICT DO NOTHING"), inserts)
+                "INSERT INTO documents (share_id, path, name, ext, size_bytes, mtime, house_id, unit_id, lease_id, "
+                "category, doc_date, state, assigned) VALUES (:s, :path, :name, :ext, :size, :mtime, :h, :u, :l, :c, "
+                ":d, :state, :assigned) ON CONFLICT DO NOTHING"), inserts)
         if changed:
             await conn.execute(text(
                 "UPDATE documents SET size_bytes = :size, mtime = :mtime, state = :state, tries = 0, error = '' "
                 "WHERE id = :id"), changed)
         if moved:
             await conn.execute(text(
-                "UPDATE documents SET house_id = :h, unit_id = :u, assigned = 'auto' WHERE id = :id"), moved)
+                "UPDATE documents SET house_id = :h, unit_id = :u, lease_id = :l, assigned = 'auto' WHERE id = :id"),
+                moved)
         present = {file.path for file in files}
         removed = [row.id for path, row in existing.items() if path not in present]
         if removed:
@@ -181,7 +206,8 @@ def fetch(document, share, box: SecretBox, settings: Settings, work: Path) -> Pa
     """Die Datei bereitstellen: aus der Ablage der Anwendung direkt, von der Freigabe als Kopie im Arbeitsordner."""
     if document.share_id is None:
         return Path(settings.upload_dir) / Path(document.path).name
-    local = work / "datei"
+    ext = document.ext.lower()
+    local = work / (f"datei.{ext}" if re.fullmatch(r"[a-z0-9]{1,8}", ext) else "datei")  # manche Leser prüfen die Endung
     with local.open("wb") as handle:
         for chunk in smb.iter_chunks(shares.target(share, box), document.path):
             handle.write(chunk)
@@ -254,7 +280,8 @@ async def index_document(engine: AsyncEngine, box: SecretBox, settings: Settings
 async def process_pending(engine: AsyncEngine, box: SecretBox, settings: Settings) -> bool:
     async with engine.connect() as conn:
         pending = (await conn.execute(text(
-            "SELECT * FROM documents WHERE state = 'pending' ORDER BY (share_id IS NOT NULL), id LIMIT :n"),
+            # kleine Dateien zuerst: Ein großer Scan hält sonst alles dahinter auf
+            "SELECT * FROM documents WHERE state = 'pending' ORDER BY (share_id IS NOT NULL), size_bytes, id LIMIT :n"),
             {"n": settings.index_batch})).all()
         if not pending:
             return False
@@ -280,12 +307,74 @@ async def heartbeat(engine: AsyncEngine) -> None:
             {"k": HEARTBEAT_KEY, "v": datetime.now(UTC).isoformat(timespec="seconds")})
 
 
+RULES = "3"  # Stand der Regeln (shared/match.py, lesbare Dateitypen); höher setzen, wenn sie sich ändern
+RULES_KEY = "match_rules"
+
+
+async def apply_rules(engine: AsyncEngine) -> None:
+    """Nach geänderten Regeln die bekannten Dateien neu einordnen, ohne sie erneut zu lesen: Art und Wohnung aus Pfad
+    und gespeichertem Text. Was von Hand zugeordnet wurde, bleibt. Dateien, die jetzt lesbar sind, kommen neu dran."""
+    async with engine.begin() as conn:
+        current = (await conn.execute(text("SELECT value FROM settings WHERE key = :k"),
+                                      {"k": RULES_KEY})).scalar_one_or_none()
+        if current == RULES:
+            return
+        _, units, tenants = await catalog(conn)
+        leases = await house_leases(conn)
+        folders = {(row.share_id, row.folder): row.house_id for row in await conn.execute(text(
+            "SELECT share_id, folder, house_id FROM share_folders"))}
+        share_rows = {row.id: row for row in await conn.execute(text("SELECT id, purpose, auto_assign FROM shares"))}
+        rows = (await conn.execute(text(
+            "SELECT d.id, d.share_id, d.path, d.name, d.ext, d.house_id, d.unit_id, d.lease_id, d.assigned, d.category, "
+            "d.category_manual, (SELECT left(string_agg(p.body, ' ' ORDER BY p.page), 20000) FROM document_pages p "
+            "WHERE p.document_id = d.id AND p.page <= 2) AS head "
+            "FROM documents d WHERE d.assigned <> 'manual' OR NOT d.category_manual"))).all()
+        changed = []
+        for row in rows:
+            values = {"id": row.id, "h": row.house_id, "u": row.unit_id, "l": row.lease_id, "c": row.category,
+                      "assigned": row.assigned}
+            if not row.category_manual:
+                values["c"] = match.classify(row.path if row.share_id else row.name, row.ext, row.head or "")
+            share = share_rows.get(row.share_id)
+            if row.assigned != "manual" and share is not None and share.purpose == "haeuser" and share.auto_assign \
+                    and "/" in row.path:
+                folder, rest = row.path.split("/", 1)
+                house_id = folders.get((row.share_id, folder))
+                if house_id is not None:
+                    in_house = units.get(house_id, [])
+                    unit_id = match.unit_for_path(rest, in_house)
+                    lease_id, unit_id = lease_for(rest, leases.get(house_id, []), unit_id)
+                    values["l"] = lease_id
+                    if unit_id is None and row.head:
+                        known = {unit for unit, _ in in_house}
+                        unit_id = match.tenant_in_text(row.head, [item for item in tenants if item[0] in known])
+                    values.update(h=house_id, u=unit_id, assigned="auto")
+            if (values["h"], values["u"], values["l"], values["c"]) != (row.house_id, row.unit_id, row.lease_id,
+                                                                        row.category):
+                changed.append(values)
+        if changed:
+            await conn.execute(text(
+                "UPDATE documents SET house_id = :h, unit_id = :u, lease_id = :l, category = :c, assigned = :assigned "
+                "WHERE id = :id"), changed)
+        again = (await conn.execute(text(
+            "UPDATE documents SET state = 'pending', tries = 0, error = '' WHERE (lower(ext) = 'xlsx' AND state = 'error') "
+            "OR (lower(ext) IN ('odt', 'ods') AND state = 'skipped')"))).rowcount
+        await conn.execute(text(
+            "INSERT INTO settings (key, value) VALUES (:k, :v) ON CONFLICT (key) DO UPDATE SET value = excluded.value"),
+            {"k": RULES_KEY, "v": RULES})
+    log.info("Regeln neu angewandt", extra={"documents": len(rows), "changed": len(changed), "queued": again})
+
+
 async def run() -> None:
     settings = get_settings()
     setup_logging(settings.log_level)
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     box = SecretBox(settings.settings_key)
     log.info("Indexer gestartet")
+    try:
+        await apply_rules(engine)
+    except Exception:
+        log.exception("Die Regeln ließen sich nicht neu anwenden")
     while True:
         worked = False
         try:

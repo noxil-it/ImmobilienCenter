@@ -1,16 +1,18 @@
 """Buchungen: Einnahmen und Ausgaben erfassen, Mieten eines Monats buchen, Liste und Export."""
 
 from datetime import date
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import text
 
-from app import docs, estate, fmt, ledger, rents
+from app import claims, docs, estate, fmt, ledger, rents
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
 from app.web.common import Manager, OptInt, Reader, csv_response, local_target, redirect, render
 
 router = APIRouter(include_in_schema=False)
+SPLIT_ROWS = 4  # weitere Teile eines Belegs im Formular
 PAGE = 100
 FILTER_GROUPS = (("einnahmen", "Einnahmen"), ("ausgaben", "Ausgaben"))
 
@@ -31,10 +33,11 @@ async def bookings(request: Request, session: Reader, haus: OptInt = None, wohnu
         years = await ledger.years(conn)
         month = fmt.month_start(today)
         unpaid = await rents.unpaid_count(conn)
+        open_claims = (await claims.summary(conn, date.today())).n
     return await render(request, "bookings.html", {
         "rows": rows, "count": count, "total": total, "houses": houses, "years": years, "page": page,
         "pages": max(1, -(-count // PAGE)), "filters": _filters(haus, wohnung, art, jahr, q),
-        "groups": FILTER_GROUPS, "month": month, "unpaid": unpaid}, session=session, active="bookings")
+        "groups": FILTER_GROUPS, "month": month, "unpaid": unpaid, "open_claims": open_claims}, session=session, active="bookings")
 
 
 @router.get("/buchungen/export")
@@ -46,11 +49,15 @@ async def bookings_export(request: Request, session: Reader, haus: OptInt = None
     return csv_response(
         "Buchungen.csv",
         ["Datum", "Haus", "Wohnung", "Art", "Bezeichnung", "Empfänger/Zahler", "Betrag", "Kaltmiete", "Nebenkosten",
-         "Heizung", "Mietmonat", "Kostenart", "Beleg"],
+         "Heizung", "Mietmonat", "Kostenart", "Abrechnungsjahr", "Beleg", "Gutschrift"],
         [[fmt.day(row.booked_on), row.house_name, row.unit_label, ledger.CATEGORIES[row.category][0], row.label,
           row.party, fmt.number(row.amount, 2), *(fmt.number(part, 2) if part is not None else "" for part in
                                                   (row.rent_cold, row.rent_nk, row.rent_heat)),
-          f"{row.rent_month:%m.%Y}" if row.rent_month else "", row.cost_type, row.document_name] for row in rows])
+          f"{row.rent_month:%m.%Y}" if row.rent_month else "", row.cost_type,
+          row.cost_year or (row.booked_on.year if row.category == "betriebskosten" else ""), row.document_name,
+          # Vorzeichen gegen die Art: Gutschrift bei einer Ausgabe, Rückzahlung bei einer Einnahme
+          "ja" if row.amount and (row.amount > 0) != ledger.CATEGORIES[row.category][1] else ""]
+         for row in rows])
 
 
 async def _form_context(conn, today: date) -> dict:
@@ -139,6 +146,9 @@ def _booking_form(row) -> dict:
             "target": f"u:{row.unit_id}" if row.unit_id else f"h:{row.house_id}",
             "amount": fmt.number(abs(row.amount), 2), "label": row.label, "party": row.party,
             "cost_type_id": row.cost_type_id or "", "document_id": row.document_id or "",
+            "cost_year": row.cost_year or "", "document_page": row.document_page or "",
+            # Vorzeichen gegen die Art: Gutschrift bei einer Ausgabe, Rückzahlung bei einer Einnahme
+            "credit": "1" if row.amount and (row.amount > 0) != ledger.CATEGORIES[row.category][1] else "",
             "rent_cold": fmt.number(row.rent_cold, 2) if row.rent_cold is not None else "",
             "rent_nk": fmt.number(row.rent_nk, 2) if row.rent_nk is not None else "",
             "rent_heat": fmt.number(row.rent_heat, 2) if row.rent_heat is not None else "",
@@ -153,6 +163,8 @@ async def booking_edit(request: Request, session: Manager, booking_id: int, zuru
             raise HTTPException(404, "Diese Buchung gibt es nicht.")
         context = await _form_context(conn, date.today())
         document = await docs.get(conn, row.document_id) if row.document_id else None
+        context.update({"parts": await ledger.parts(conn, row), "more": await ledger.documents(conn, booking_id),
+                        "pick": await docs.pick_list(conn, row.house_id, limit=150)})
     return await render(request, "booking_form.html", {**context, "booking": row, "f": _booking_form(row),
                                                        "document": document,
                                                        "back": local_target(zurueck, "/buchungen")},
@@ -183,23 +195,54 @@ async def _booking_save(request: Request, session, booking_id: int | None):
             raise HTTPException(404, "Diese Buchung gibt es nicht.")
         try:
             parts = {name: fmt.parse_decimal(form.get(name)) for name in ("rent_cold", "rent_nk", "rent_heat")}
-            await ledger.save(
-                conn, booking_id, booked_on=fmt.parse_date(form.get("booked_on")), house_id=house_id, unit_id=unit_id,
-                category=category, amount=fmt.parse_decimal(form.get("amount")), label=str(form.get("label") or "")[:200],
-                party=str(form.get("party") or "")[:200], cost_type_id=fmt.parse_int(form.get("cost_type_id")),
-                document_id=None if form.get("document_remove") else fmt.parse_int(form.get("document_id")),
-                user_id=session.user.id, rent_month=_rent_month(form.get("rent_month")) if category == "miete" else None,
-                **(parts if category == "miete" else {}))
+            common = {"booked_on": fmt.parse_date(form.get("booked_on")), "house_id": house_id, "unit_id": unit_id,
+                      "party": str(form.get("party") or "")[:200], "user_id": session.user.id,
+                      "document_id": None if form.get("document_remove") else fmt.parse_int(form.get("document_id")),
+                      "cost_year": fmt.parse_int(form.get("cost_year"))}
+            # alles oder nichts: scheitert ein Teil, bleibt auch die erste Buchung weg
+            async with conn.begin_nested():
+                saved = await ledger.save(
+                    conn, booking_id, booked_on=fmt.parse_date(form.get("booked_on")), house_id=house_id,
+                    unit_id=unit_id,
+                    category=category, amount=fmt.parse_decimal(form.get("amount")),
+                    label=str(form.get("label") or "")[:200],
+                    party=str(form.get("party") or "")[:200], cost_type_id=fmt.parse_int(form.get("cost_type_id")),
+                    document_id=None if form.get("document_remove") else fmt.parse_int(form.get("document_id")),
+                    user_id=session.user.id,
+                    rent_month=_rent_month(form.get("rent_month")) if category == "miete" else None,
+                    credit=bool(form.get("credit")), cost_year=fmt.parse_int(form.get("cost_year")),
+                    document_page=fmt.parse_int(form.get("document_page")), **(parts if category == "miete" else {}))
+                # weitere Teile desselben Belegs: je Zeile eine eigene Buchung, an die erste gebunden
+                head = (existing.split_of if existing else None) or saved
+                added = 0
+                for index in range(1, SPLIT_ROWS + 1):
+                    amount = fmt.parse_decimal(form.get(f"part_amount_{index}"))
+                    if amount is None or category == "miete":
+                        continue
+                    kind = str(form.get(f"part_category_{index}") or "")
+                    if kind == "miete":
+                        raise Invalid("Eine Miete lässt sich nicht als Teil eines Belegs buchen.")
+                    await ledger.save(
+                        conn, None, **common, category=kind, amount=amount,
+                        label=str(form.get(f"part_label_{index}") or form.get("label") or "")[:200],
+                        cost_type_id=fmt.parse_int(form.get(f"part_cost_type_{index}")),
+                        document_page=fmt.parse_int(form.get(f"part_page_{index}")), split_of=head)
+                    added += 1
         except (Invalid, ValueError) as exc:
             message = str(exc) if isinstance(exc, Invalid) else "Bitte die Eingaben prüfen (Betrag oder Datum nicht lesbar)."
             context = await _form_context(conn, date.today())
             raw_document = str(form.get("document_id") or "")
             document_id = int(raw_document) if raw_document.isdigit() else None
             document = await docs.get(conn, document_id) if document_id else None
+            if existing is not None:
+                context.update({"parts": await ledger.parts(conn, existing),
+                                "more": await ledger.documents(conn, existing.id),
+                                "pick": await docs.pick_list(conn, existing.house_id, limit=150)})
             return await render(request, "booking_form.html", {**context, "booking": existing, "f": dict(form),
                                                                "document": document, "back": back, "error": message},
                                 session=session, active="bookings", status_code=422)
-    return redirect(back, ok="Die Buchung ist gespeichert.")
+    return redirect(back, ok="Die Buchung ist gespeichert." if not added else
+                    f"Der Beleg ist auf {added + 1} Buchungen aufgeteilt.")
 
 
 @router.post("/buchungen/neu", dependencies=[Depends(csrf_protect)])
@@ -210,6 +253,30 @@ async def booking_create(request: Request, session: Manager):
 @router.post("/buchungen/{booking_id}/bearbeiten", dependencies=[Depends(csrf_protect)])
 async def booking_update(request: Request, session: Manager, booking_id: int):
     return await _booking_save(request, session, booking_id)
+
+
+@router.post("/buchungen/{booking_id}/belege", dependencies=[Depends(csrf_protect)])
+async def booking_document(request: Request, session: Manager, booking_id: int):
+    """Einen weiteren Beleg anhängen; mit „loeschen“ wieder lösen."""
+    form = await request.form()
+    back = f"/buchungen/{booking_id}/bearbeiten{_query_back(form)}"
+    try:
+        async with request.app.state.engine.begin() as conn:
+            if form.get("loeschen"):
+                await ledger.remove_document(conn, booking_id, fmt.parse_int(form.get("loeschen")))
+            else:
+                document_id = fmt.parse_int(form.get("document_id"))
+                if document_id is None:
+                    raise Invalid("Bitte einen Beleg wählen.")
+                await ledger.add_document(conn, booking_id, document_id, fmt.parse_int(form.get("page")))
+    except (Invalid, ValueError) as exc:
+        return redirect(back, error=str(exc) if isinstance(exc, Invalid) else "Die Seite ist keine Zahl.")
+    return redirect(back, ok="Gespeichert.")
+
+
+def _query_back(form) -> str:
+    target = local_target(str(form.get("back") or ""), "")
+    return f"?zurueck={quote(target, safe='/')}" if target else ""
 
 
 @router.post("/buchungen/{booking_id}/loeschen", dependencies=[Depends(csrf_protect)])

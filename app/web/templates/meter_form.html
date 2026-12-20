@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% from "_macros.html" import target_select %}
+{% block title %}{{ "Zähler ändern" if meter else "Zähler anlegen" }}{% endblock %}
+{% block content %}
+<header>
+  <p class="text-sm text-muted"><a class="link" href="{{ back }}">Zurück</a></p>
+  <h1 class="page-title mt-2">{{ "Zähler ändern" if meter else "Zähler anlegen" }}</h1>
+</header>
+{% if error %}<p role="alert" class="notice notice-error mt-6">{{ error }}</p>{% endif %}
+{# Einheit: Vorschlag aus der Art, solange dort nichts Eigenes steht #}
+<form method="post" class="card mt-6 p-6" x-data='{ unit: {{ (f.unit or "") | tojson }}, units: {{ kind_units | tojson }} }'>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="form-grid">
+    <div class="sm:col-span-2"><label class="field-label" for="target">Haus oder Wohnung</label>{{ target_select(houses, units_by_house, f.target | string, blank="Haus oder Wohnung wählen") }}</div>
+    <div><label class="field-label" for="kind">Art</label>
+      <select class="input" id="kind" name="kind" @change="if (!unit || Object.values(units).includes(unit)) unit = units[$el.value]">
+        {% for key, entry in meter_kinds.items() %}<option value="{{ key }}" {{ "selected" if f.kind == key }}>{{ entry[0] }}</option>{% endfor %}
+      </select></div>
+    <div><label class="field-label" for="unit">Einheit</label><input class="input" id="unit" name="unit" value="{{ f.unit }}" x-model="unit" maxlength="20" placeholder="m³"></div>
+    <div class="sm:col-span-2"><label class="field-label" for="label">Bezeichnung</label><input class="input" id="label" name="label" value="{{ f.label }}" maxlength="80" placeholder="Küche"></div>
+    <div class="sm:col-span-2"><label class="field-label" for="number">Zählernummer</label><input class="input" id="number" name="number" value="{{ f.number }}" maxlength="60" autocomplete="off"></div>
+    <div><label class="field-label" for="installed_on">Einbau</label><input class="input" id="installed_on" name="installed_on" type="date" value="{{ f.installed_on }}"></div>
+    <div><label class="field-label" for="removed_on">Ausbau</label><input class="input" id="removed_on" name="removed_on" type="date" value="{{ f.removed_on }}"></div>
+    <div><label class="field-label" for="calibrated_until">Eichfrist bis</label><input class="input" id="calibrated_until" name="calibrated_until" type="date" value="{{ f.calibrated_until }}"></div>
+    <div class="sm:col-span-2 xl:col-span-4"><label class="field-label" for="note">Notiz</label><input class="input" id="note" name="note" value="{{ f.note }}" maxlength="500"></div>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">Speichern</button>
+    <a class="btn btn-quiet" href="{{ back }}">Abbrechen</a>
+  </div>
+</form>
+{% if meter %}
+<form method="post" action="/zaehler/{{ meter.id }}/loeschen" class="card mt-5 flex flex-wrap items-center justify-between gap-4 p-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <p class="text-sm text-muted">Löscht den Zähler mit allen Ablesungen. Ein ausgebauter Zähler bekommt stattdessen ein Ausbaudatum.</p>
+  <button type="submit" class="btn btn-danger" data-frage="Diesen Zähler mit allen Ablesungen löschen?">Zähler löschen</button>
+</form>
+{% endif %}
+{% endblock %}

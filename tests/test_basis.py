@@ -42,11 +42,40 @@ def test_ordner_und_wohnung_erkennen():
     assert match.unit_for_path("Lindenstraße 12/WE 1/Mietvertrag.pdf", units) == 10
     assert match.unit_for_path("Lindenstraße 12/WE12/Mietvertrag.pdf", units) == 11
     assert match.unit_for_path("Lindenstraße 12/Rechnungen/2025/Wasser.pdf", units) is None
+    assert match.unit_for_path("WE03/2025_Mietvertrag.pdf", units) is None  # „WE 3“ gibt es hier nicht
+    assert match.unit_for_path("Schriftverkehr/Wohnung 12 Brief.pdf", units) == 11
+    assert match.unit_for_path("Schriftverkehr/Ladenhüter.pdf", units) is None
+    assert match.unit_for_path("Allgemein/2024_WE1_Protokoll.pdf", units) == 10
+
+
+def test_wohnung_nach_geschoss():
+    units = [(1, "EG"), (2, "1. OG"), (3, "2.OG")]
+    # ein Punkt im Ordnernamen ist keine Endung
+    assert match.unit_for_path("1.OG/Mietvertrag.pdf", units) == 2
+    assert match.unit_for_path("Mieter/2. OG/Kündigung.pdf", units) == 3
+    assert match.unit_for_path("1. Obergeschoss/Schreiben.pdf", units) == 2
+    assert match.unit_for_path("Erdgeschoss/Schreiben.pdf", units) == 1
+    assert match.unit_for_path("EG links/Schreiben.pdf", units) == 1
+    # kurze Bezeichnungen nur als eigenes Wort
+    for path in ("Rechnungen/2024/Schornsteinfeger.pdf", "Mietverträge/Entwurf.pdf", "Rechnungen/Beleg 4711.pdf",
+                 "Verbandsgemeinde Nahe-Glan/Bescheid.pdf", "Rechnungen/Innogy 2023.pdf", "Gegenschreiben.pdf"):
+        assert match.unit_for_path(path, units) is None, path
+    # der Ordner geht vor dem Dateinamen; ohne Ordner zählt der Dateiname
+    assert match.unit_for_path("2.OG/Übergabe an EG.pdf", units) == 3
+    assert match.unit_for_path("Schriftverkehr/Mahnung EG.pdf", units) == 1
+    assert match.unit_for_path("Schriftverkehr/EG und 1.OG.pdf", units) is None
 
 
 def test_art_und_datum_aus_dem_namen():
     assert match.classify("Haus/Rechnungen/2025/Stadtwerke.pdf", "pdf") == "rechnung"
     assert match.classify("Haus/WE 1/Mietvertrag Winter.pdf", "pdf") == "vertrag"
+    # der Dateiname geht vor dem Ordner
+    assert match.classify("Haus/Rechnungen/2025/Mahnung Stadtwerke.pdf", "pdf") == "schriftverkehr"
+    assert match.classify("Haus/Rechnungen/Kündigung Stromvertrag.pdf", "pdf") == "schriftverkehr"
+    assert match.classify("Haus/Rechnungen/Vertragsbestätigung Gas.pdf", "pdf") == "vertrag"
+    assert match.classify("Haus/Rechnungen/ista Einzelabrechnung 2024.pdf", "pdf") == "abrechnung"
+    assert match.classify("Haus/Rechnungen/2025/Scan_0042.pdf", "pdf") == "rechnung"
+    assert match.classify("Haus/Sonstiges/Scan_0042.pdf", "pdf", "Rechnungsnummer 4711") == "rechnung"
     assert match.date_in_name("2025-03-14 Stadtwerke Wasser.pdf") == date(2025, 3, 14)
     assert match.date_in_name("Rechnung 14.03.2025.pdf") == date(2025, 3, 14)
     assert match.date_in_name("Mietvertrag.pdf") is None

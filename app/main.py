@@ -17,16 +17,21 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from starlette.exceptions import HTTPException
 
 from app import rents
+from app.audit import AuditMiddleware
 from app.auth.deps import SESSION_COOKIE, Forbidden, NotAuthenticated, PasswordChangeRequired, current_session
 from app.auth.service import LoginThrottle, ensure_first_admin
 from app.bodylimit import BodyLimit, role_of
 from app.config import Settings, get_settings
 from app.logsetup import RequestContextMiddleware, setup_logging
+from app.web.audit_pages import router as audit_router
 from app.web.auth_pages import router as auth_router
 from app.web.booking_pages import router as booking_router
+from app.web.claim_pages import router as claim_router
 from app.web.common import STATIC_DIR, render
 from app.web.doc_pages import router as doc_router
 from app.web.estate_pages import router as estate_router
+from app.web.import_pages import router as import_router
+from app.web.meter_pages import router as meter_router
 from app.web.nk_pages import router as nk_router
 from app.web.overview_pages import router as overview_router
 from app.web.settings_pages import router as settings_router
@@ -128,6 +133,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.has_users = True
     app.state.throttle = LoginThrottle(settings.login_max_failures, settings.login_lock_minutes,
                                        settings.login_address_failures)
+    app.add_middleware(AuditMiddleware)  # Änderungsprotokoll; innen, damit Sitzung und Adresse des Aufrufers bekannt sind
     app.add_middleware(BodyLimit)  # Größe der Anfragen, noch vor dem Lesen des Inhalts
     app.add_middleware(RequestContextMiddleware)
 
@@ -228,8 +234,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 answer["version"] = app.state.version
         return JSONResponse(answer, status_code=200 if db_ok else 503)
 
-    for router in (auth_router, overview_router, estate_router, booking_router, nk_router, doc_router, share_router,
-                   settings_router):
+    for router in (auth_router, overview_router, estate_router, import_router, claim_router, booking_router, nk_router, doc_router,
+                   share_router, settings_router, audit_router, meter_router):
         app.include_router(router)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

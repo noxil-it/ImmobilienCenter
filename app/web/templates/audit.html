@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, pager %}
+{% block title %}Änderungsprotokoll{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="text-sm text-muted"><a class="link" href="/einstellungen">Einstellungen</a></p>
+    <h1 class="page-title mt-2">Änderungsprotokoll</h1>
+    <p class="page-sub">{{ count | num }} {{ "Eintrag" if count == 1 else "Einträge" }}</p>
+  </div>
+  <a class="btn btn-quiet" href="/einstellungen/protokoll/export{{ query(filters) }}">{{ icon("download", "h-4 w-4") }}CSV</a>
+</header>
+<form method="get" class="mt-6 flex flex-wrap items-end gap-3">
+  <div class="min-w-56 flex-1"><label class="field-label" for="q">Suche</label><input class="input" id="q" name="q" value="{{ filters.q }}" placeholder="Vorgang, Pfad, Einzelheiten" type="search"></div>
+  <div class="min-w-44"><label class="field-label" for="benutzer">Benutzer</label><select class="input" id="benutzer" name="benutzer" onchange="this.form.submit()"><option value="">Alle Benutzer</option>{% for name in names %}<option value="{{ name.id }}" {{ "selected" if filters.benutzer == name.id }}>{{ name.username }}</option>{% endfor %}</select></div>
+  <div class="min-w-40"><label class="field-label" for="von">Von</label><input type="date" class="input" id="von" name="von" value="{{ filters.von }}"></div>
+  <div class="min-w-40"><label class="field-label" for="bis">Bis</label><input type="date" class="input" id="bis" name="bis" value="{{ filters.bis }}"></div>
+  <button type="submit" class="btn btn-quiet">Suchen</button>
+</form>
+<section class="card mt-5">
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Zeitpunkt</th><th>Benutzer</th><th>Vorgang</th><th class="max-lg:hidden">Pfad</th><th class="max-md:hidden">Einzelheiten</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+        {% set at = row.at.astimezone() %}
+        <tr>
+          <td class="whitespace-nowrap tabular-nums">{{ at.strftime("%d.%m.%Y") }} <span class="text-muted">{{ at.strftime("%H:%M") }}</span></td>
+          <td>{{ row.username }}</td>
+          <td class="min-w-0"><span class="font-medium">{{ row.action }}</span>{% if row.details %}<span class="mt-1 line-clamp-3 text-xs break-words text-muted md:hidden">{{ row.details }}</span>{% endif %}</td>
+          <td class="font-mono text-xs break-all text-muted max-lg:hidden">{{ row.path }}</td>
+          <td class="max-md:hidden"><span class="line-clamp-3 break-words text-muted" title="{{ row.details }}">{{ row.details }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty {{ 'empty-search' if filtered }} p-6">{{ "Nichts gefunden." if filtered else "Noch nichts geändert." }}</p>
+  {% endif %}
+</section>
+{{ pager(page, pages, filters) }}
+{% endblock %}

@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, money %}
+{% block title %}Buchungen importieren{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="text-sm text-muted"><a class="link" href="/buchungen">Buchungen</a></p>
+    <h1 class="page-title mt-2">Buchungen importieren</h1>
+    {% if rows is none %}
+    <p class="page-sub">Eigene Liste oder Kontoauszug als CSV</p>
+    {% else %}
+    <p class="page-sub">{{ kinds[kind] }}{% if name %} · {{ name }}{% endif %} · {{ rows | length }} {{ "Zeile" if rows | length == 1 else "Zeilen" }}{% for key, entry in states.items() if counts[key] %} · {{ counts[key] }} {{ entry[0] }}{% endfor %}</p>
+    {% endif %}
+  </div>
+  <div class="flex flex-wrap gap-3">
+    <a class="btn btn-quiet" href="/buchungen/import/muster.csv">{{ icon("download", "h-4 w-4") }}Muster</a>
+  </div>
+</header>
+{% if error %}<p role="alert" class="notice notice-error mt-6">{{ error }}</p>{% endif %}
+{% if rows is none %}
+<form method="post" action="/buchungen/import/vorschau" enctype="multipart/form-data" class="card mt-6 p-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2 class="heading text-lg">Datei wählen</h2>
+  <div class="mt-4 flex flex-wrap items-end gap-4">
+    <div class="min-w-64 flex-1"><label class="field-label" for="file">CSV-Datei (bis {{ max_mb }} MB, höchstens {{ max_rows }} Zeilen)</label><input class="file-input" id="file" name="file" type="file" accept=".csv,.txt,text/csv" required></div>
+    <button type="submit" class="btn btn-primary">Vorschau</button>
+  </div>
+  <p class="mt-4 text-sm text-muted">Liste mit den Spalten des Exports (Pflicht: Datum, Haus, Art, Betrag) oder Kontoauszug der Bank. Gebucht wird erst nach der Vorschau.</p>
+</form>
+{% else %}
+<form method="post" action="/buchungen/import" class="card mt-6" x-data="{ n: {{ picked }} }">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="kind" value="{{ kind }}">
+  <input type="hidden" name="name" value="{{ name }}">
+  <div class="table-wrap">
+    <table class="data-table [&_td]:align-middle">
+      <thead><tr><th><span class="sr-only">Übernehmen</span></th><th>Datum</th><th class="num">Betrag</th><th>Text</th><th>Objekt</th><th>Art</th><th>Kostenart</th><th>Jahr</th><th>Bezeichnung</th><th>Stand</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+        {% set p = "r" ~ loop.index0 %}
+        <tr>
+          <td class="w-px">
+            <input type="checkbox" name="{{ p }}_pick" value="1" aria-label="Zeile {{ row.line }} übernehmen" {{ "checked" if row.pick }} @change="n += $el.checked ? 1 : -1">
+            <input type="hidden" name="{{ p }}_line" value="{{ row.line }}">
+            <input type="hidden" name="{{ p }}_date" value="{{ row.booked_on | iso }}">
+            <input type="hidden" name="{{ p }}_amount" value="{{ row.amount | input_amount }}">
+            <input type="hidden" name="{{ p }}_party" value="{{ row.party }}">
+            <input type="hidden" name="{{ p }}_text" value="{{ row.text }}">
+            {% if row.flow %}<input type="hidden" name="{{ p }}_flow" value="{{ row.flow }}">{% endif %}
+            {% if row.credit %}<input type="hidden" name="{{ p }}_credit" value="1">{% endif %}
+            {% if row.note %}<input type="hidden" name="{{ p }}_note" value="{{ row.note }}">{% endif %}
+            {% if row.rent_month %}<input type="hidden" name="{{ p }}_month" value="{{ row.rent_month | iso }}">{% endif %}
+            {% if row.rent_cold is not none %}<input type="hidden" name="{{ p }}_cold" value="{{ row.rent_cold | input_amount }}"><input type="hidden" name="{{ p }}_nk" value="{{ row.rent_nk | input_amount }}"><input type="hidden" name="{{ p }}_heat" value="{{ row.rent_heat | input_amount }}">{% endif %}
+          </td>
+          <td class="whitespace-nowrap">{{ row.booked_on | day }}</td>
+          <td class="num font-medium whitespace-nowrap">{% if row.signed is not none %}{{ money(row.signed, 2) }}{% elif row.amount is not none %}{{ row.amount | eur2 }}{% else %}–{% endif %}</td>
+          <td class="min-w-48">{{ row.party }}{% if row.text %}<span class="block text-xs text-muted">{{ row.text }}</span>{% endif %}</td>
+          <td class="min-w-48">
+            <select class="input-cell" name="{{ p }}_target" aria-label="Objekt">
+              <option value="">Wählen</option>
+              {% for house in houses %}
+              <optgroup label="{{ house.name }}">
+                <option value="h:{{ house.id }}" {{ "selected" if row.target == "h:" ~ house.id }}>{{ house.name }} · ganzes Haus</option>
+                {% for unit in units_by_house.get(house.id, []) %}<option value="u:{{ unit.id }}" {{ "selected" if row.target == "u:" ~ unit.id }}>{{ unit.label }}{% if unit.tenant %} · {{ unit.tenant }}{% endif %}</option>{% endfor %}
+              </optgroup>
+              {% endfor %}
+            </select>
+          </td>
+          <td class="min-w-44">
+            <select class="input-cell" name="{{ p }}_category" aria-label="Art">
+              <option value="">Wählen</option>
+              <optgroup label="Einnahmen">{% for key, entry in booking_categories.items() if entry[1] %}<option value="{{ key }}" {{ "selected" if row.category == key }}>{{ entry[0] }}</option>{% endfor %}</optgroup>
+              <optgroup label="Ausgaben">{% for key, entry in booking_categories.items() if not entry[1] %}<option value="{{ key }}" {{ "selected" if row.category == key }}>{{ entry[0] }}</option>{% endfor %}</optgroup>
+            </select>
+          </td>
+          <td class="min-w-40">
+            <select class="input-cell" name="{{ p }}_cost_type" aria-label="Kostenart">
+              <option value="">Keine</option>
+              {% for c in cost_types %}<option value="{{ c.id }}" {{ "selected" if row.cost_type_id == c.id }}>{{ c.name }}</option>{% endfor %}
+            </select>
+          </td>
+          <td><input class="input-cell w-16" name="{{ p }}_cost_year" value="{{ row.cost_year or '' }}" inputmode="numeric" maxlength="4" aria-label="Abrechnungsjahr"></td>
+          <td class="min-w-48"><input class="input-cell" name="{{ p }}_label" value="{{ row.label }}" maxlength="200" aria-label="Bezeichnung"></td>
+          <td class="min-w-36"><span class="badge {{ states[row.state][1] }}">{{ states[row.state][0] }}</span>{% if row.error or row.note %}<span class="mt-1 block text-xs text-muted">{{ row.error or row.note }}</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="flex flex-wrap items-center gap-3 border-t border-line px-6 py-4">
+    <button type="submit" class="btn btn-primary"><span x-text="n === 1 ? '1 Buchung übernehmen' : n + ' Buchungen übernehmen'">{{ picked }} {{ "Buchung" if picked == 1 else "Buchungen" }} übernehmen</span></button>
+    <a class="btn btn-quiet" href="/buchungen/import">Andere Datei</a>
+  </div>
+</form>
+{% endif %}
+{% endblock %}

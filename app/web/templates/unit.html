@@ -6,7 +6,7 @@
   <div>
     <p class="text-sm text-muted"><a class="link" href="/haeuser/{{ unit.house_id }}">{{ unit.house_name }}</a></p>
     <h1 class="page-title mt-2">{{ unit.label }}{% if unit.tenant and unit.occupied %} <span class="text-muted">· {{ unit.tenant }}</span>{% endif %}</h1>
-    <p class="page-sub">{{ unit.position ~ " · " if unit.position }}{{ unit.area | area }}{% if unit.rooms %} · {{ unit.rooms | num(1) | replace(",0", "") }} Zimmer{% endif %}{% if unit.features %} · {{ unit.features }}{% endif %}{% if unit.extras %} · {{ unit.extras }}{% endif %}</p>
+    <p class="page-sub">{{ unit_kinds[unit.kind] ~ " · " if unit.kind != "wohnung" }}{{ unit.position ~ " · " if unit.position }}{{ unit.area | area }}{% if unit.area_alloc is not none and unit.area_alloc != unit.area %} (Umlage {{ unit.area_alloc | area }}){% endif %}{% if unit.parent_label %} · zu <a class="link" href="/wohnungen/{{ unit.parent_id }}">{{ unit.parent_label }}</a>{% endif %}{% if unit.rooms %} · {{ unit.rooms | num(1) | replace(",0", "") }} Zimmer{% endif %}{% if unit.features %} · {{ unit.features }}{% endif %}{% if unit.extras %} · {{ unit.extras }}{% endif %}</p>
   </div>
   {% if user.has("verwalter") %}
   <div class="flex flex-wrap gap-3">
@@ -46,7 +46,7 @@
     <div class="flex items-baseline justify-between gap-3"><h2 class="heading text-lg">Mietvertrag</h2>{% if unit.lease_id %}<a class="link text-sm" href="/wohnungen/{{ unit.id }}?tab=vertrag">Einzelheiten</a>{% endif %}</div>
     {% if unit.lease_id %}
     <dl class="facts mt-3">
-      <div><dt>Kaltmiete</dt><dd>{{ unit.cold | eur2 }}</dd></div>
+      <div><dt>Kaltmiete</dt><dd>{{ unit.cold | eur2 }}{% if unit.extra %}<span class="block text-xs text-muted">davon {{ unit.extra_label or "weiterer Bestandteil" }} {{ unit.extra | eur2 }}</span>{% endif %}</dd></div>
       <div><dt>Nebenkosten-Vorauszahlung</dt><dd>{{ unit.nk | eur2 }}</dd></div>
       <div><dt>Heizkosten-Vorauszahlung</dt><dd>{{ unit.heat | eur2 }}</dd></div>
       <div><dt>Gesamtmiete</dt><dd class="font-semibold">{{ (unit.cold + unit.nk + unit.heat) | eur2 }}</dd></div>
@@ -59,7 +59,7 @@
   <div class="card p-6">
     <h2 class="heading text-lg">Auf einen Blick</h2>
     <dl class="facts mt-3">
-      <div><dt>Kaltmiete je m²</dt><dd>{{ ((unit.cold / unit.area) | num(2)) ~ " €" if unit.lease_id and unit.area else "–" }}</dd></div>
+      <div><dt>Kaltmiete je m²</dt><dd>{{ (((unit.cold - unit.extra) / unit.area) | num(2)) ~ " €" if unit.lease_id and unit.area else "–" }}</dd></div>
       <div><dt>Einnahmen · 12 Monate</dt><dd>{{ totals.income | eur }}</dd></div>
       <div><dt>Ausgaben · 12 Monate</dt><dd>{{ totals.expenses | eur }}</dd></div>
       <div><dt>Ergebnis · 12 Monate</dt><dd class="font-semibold">{{ money(totals.result) }}</dd></div>
@@ -121,35 +121,44 @@
   <div class="flex flex-wrap items-start justify-between gap-4">
     <div>
       <h2 class="heading text-xl">{{ lease.tenant }}</h2>
-      <p class="mt-1 text-sm text-muted">{{ lease.start_on | day }} – {{ lease.end_on | day if lease.end_on else "unbefristet" }} · {{ duration(lease.start_on, lease.end_on) }} · {{ lease.persons }} {{ "Person" if lease.persons == 1 else "Personen" }}</p>
+      <p class="mt-1 text-sm text-muted">{% if lease.start_unknown %}bis {{ lease.end_on | day }} · Beginn unbekannt{% else %}{{ lease.start_on | day }} – {{ lease.end_on | day if lease.end_on else "unbefristet" }} · {{ duration(lease.start_on, lease.end_on) }}{% endif %} · {{ lease.persons }} {{ "Person" if lease.persons == 1 else "Personen" }}</p>
     </div>
     <div class="flex flex-wrap items-center gap-3">
-      <span class="badge {{ 'badge-ok' if current and unit.occupied else 'badge-off' }}">{{ "laufend" if current and unit.occupied else ("künftig" if lease.start_on > today else "beendet") }}</span>
+      {% set running = current and unit.occupied %}
+      {% if lease.legal_ref %}<span class="badge badge-bad">Rechtsstreit</span>{% endif %}
+      {% if running and lease.end_on %}<span class="badge badge-warn">{{ "gekündigt" if lease.terminated_on else "endet" }} zum {{ lease.end_on | day }}</span>
+      {% else %}<span class="badge {{ 'badge-ok' if running else 'badge-off' }}">{{ "laufend" if running else ("künftig" if lease.start_on > today else "beendet") }}</span>{% endif %}
       {% if user.has("verwalter") %}<a class="btn btn-quiet btn-small" href="/vertraege/{{ lease.id }}/bearbeiten">Bearbeiten</a>{% endif %}
     </div>
   </div>
   <div class="mt-5 grid gap-x-10 gap-y-6 xl:grid-cols-2">
-    <dl class="facts">
+    <dl class="facts min-w-0">
       <div><dt>Mietart</dt><dd>{{ rent_types[lease.rent_type] }}</dd></div>
-      <div><dt>Kaution</dt><dd>{{ lease.deposit | eur2 if lease.deposit is not none else "–" }}{% if lease.deposit_note %} · {{ lease.deposit_note }}{% endif %}</dd></div>
-      <div><dt>Kündigungsfrist</dt><dd>{{ lease.notice_months }} {{ "Monat" if lease.notice_months == 1 else "Monate" }}</dd></div>
+      <div><dt>Kaution</dt><dd>{{ lease.deposit | eur2 if lease.deposit is not none else "–" }}{% if lease.deposit_kind %} · {{ deposit_kinds[lease.deposit_kind] }}{% endif %}{% if lease.deposit_account %} · {{ lease.deposit_account }}{% endif %}{% if lease.deposit_note and lease.deposit_note != deposit_kinds.get(lease.deposit_kind) %} · {{ lease.deposit_note }}{% endif %}
+        {% if lease.deposit_received_on or lease.deposit_interest is not none or lease.deposit_returned_on %}<span class="block text-xs text-muted">{% if lease.deposit_received_on %}Eingang {{ lease.deposit_received_on | day }}{% endif %}{% if lease.deposit_interest is not none %} · Zinsen {{ lease.deposit_interest | eur2 }}{% endif %}{% if lease.deposit_returned_on %} · zurück {{ lease.deposit_returned_on | day }}{% if lease.deposit_returned is not none %} {{ lease.deposit_returned | eur2 }}{% endif %}{% endif %}</span>{% endif %}</dd></div>
+      <div><dt>Kündigungsfrist</dt><dd>{{ lease.notice_months }} {{ "Monat" if lease.notice_months == 1 else "Monate" }}{% if lease.min_term_until %} · Kündigungsausschluss bis {{ lease.min_term_until | day }}{% endif %}</dd></div>
+      {% if lease.terminated_on or lease.end_reason %}<div><dt>Kündigung</dt><dd>{% if lease.terminated_on %}vom {{ lease.terminated_on | day }}{% endif %}{% if lease.terminated_by %} · durch {{ terminated_by[lease.terminated_by] }}{% endif %}{% if lease.end_reason %} · {{ lease.end_reason }}{% endif %}</dd></div>{% endif %}
+      {% if lease.legal_ref %}<div><dt>Rechtsstreit</dt><dd>{{ lease.legal_ref }}</dd></div>{% endif %}
+      {% if increase.get(lease.id) %}<div><dt>Mieterhöhung frühestens</dt><dd>{{ "jetzt möglich" if increase[lease.id] <= today else "ab " ~ (increase[lease.id] | day) }}</dd></div>{% endif %}
       <div><dt>Kontakt</dt><dd>{{ lease.phone or "–" }}{% if lease.email %} · {{ lease.email }}{% endif %}</dd></div>
-      {% if lease.notes %}<div><dt>Notizen</dt><dd>{{ lease.notes }}</dd></div>{% endif %}
+      {% if lease.iban %}<div><dt>Konto des Mieters</dt><dd>{{ lease.iban }}{% if lease.bank %} · {{ lease.bank }}{% endif %}</dd></div>{% endif %}
+      {% if lease.new_address %}<div><dt>Neue Anschrift</dt><dd>{{ lease.new_address }}</dd></div>{% endif %}
+      {% if lease.notes %}<div><dt>Notizen</dt><dd class="whitespace-pre-line">{{ lease.notes }}</dd></div>{% endif %}
     </dl>
-    <div>
+    <div class="min-w-0">
       <p class="label-quiet">Miete im Verlauf</p>
       <div class="table-wrap mt-2"><table class="data-table">
         <thead><tr><th>Gültig ab</th><th class="num">Kaltmiete</th><th class="num">Nebenkosten</th><th class="num">Heizung</th><th>Anlass</th><th></th></tr></thead>
         <tbody>
           {% for term in terms[lease.id] | reverse %}
-          <tr><td class="whitespace-nowrap">{{ term.valid_from | day }}</td><td class="num">{{ term.cold | eur2 }}</td><td class="num">{{ term.nk | eur2 }}</td><td class="num">{{ term.heat | eur2 }}</td><td class="text-muted">{{ term.note }}</td>
+          <tr><td class="whitespace-nowrap">{{ term.valid_from | day }}</td><td class="num">{{ term.cold | eur2 }}{% if term.extra %}<span class="block text-xs text-muted">+ {{ term.extra | eur2 }} {{ term.extra_label }}</span>{% endif %}</td><td class="num">{{ term.nk | eur2 }}</td><td class="num">{{ term.heat | eur2 }}</td><td class="text-muted">{{ term.note }}{% if term.document_id %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="/dokumente?d={{ term.document_id }}" title="{{ term_documents.get(term.document_id, 'Dokument') }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}</td>
             <td class="text-right">{% if user.has("verwalter") and not loop.last %}<form method="post" action="/vertraege/{{ lease.id }}/miete/{{ term.id }}/loeschen"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-remove btn-small" data-frage="Die Anpassung ab {{ term.valid_from | day }} zurücknehmen?" aria-label="Anpassung löschen">{{ icon("trash", "h-4 w-4") }}</button></form>{% endif %}</td></tr>
           {% endfor %}
         </tbody>
       </table></div>
     </div>
   </div>
-  {% if user.has("verwalter") and (lease.end_on is none or lease.end_on >= today) %}
+  {% if user.has("verwalter") and not lease.start_unknown and (lease.end_on is none or lease.end_on >= today) %}
   {% set last = terms[lease.id][-1] if terms[lease.id] else none %}
   <form method="post" action="/vertraege/{{ lease.id }}/miete" class="mt-6 border-t border-line pt-5">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -159,10 +168,65 @@
       <div><label class="field-label" for="co{{ lease.id }}">Kaltmiete in €</label><input class="input" id="co{{ lease.id }}" name="cold" inputmode="decimal" value="{{ last.cold | input_amount if last }}" required></div>
       <div><label class="field-label" for="nk{{ lease.id }}">Nebenkosten in €</label><input class="input" id="nk{{ lease.id }}" name="nk" inputmode="decimal" value="{{ last.nk | input_amount if last }}" required></div>
       <div><label class="field-label" for="he{{ lease.id }}">Heizung in €</label><input class="input" id="he{{ lease.id }}" name="heat" inputmode="decimal" value="{{ last.heat | input_amount if last }}" required></div>
+      <div><label class="field-label" for="ex{{ lease.id }}">Zuschlag in €</label><input class="input" id="ex{{ lease.id }}" name="extra" inputmode="decimal" value="{{ last.extra | input_amount if last and last.extra }}"></div>
+      <div><label class="field-label" for="el{{ lease.id }}">Bezeichnung</label><input class="input" id="el{{ lease.id }}" name="extra_label" maxlength="60" value="{{ last.extra_label if last }}" placeholder="Garage, Stellplatz"></div>
       <div><label class="field-label" for="no{{ lease.id }}">Anlass</label><input class="input" id="no{{ lease.id }}" name="note" maxlength="120" placeholder="Mieterhöhung"></div>
+      {% if unit_documents %}<div class="sm:col-span-2"><label class="field-label" for="td{{ lease.id }}">Schreiben dazu</label><select class="input" id="td{{ lease.id }}" name="document_id"><option value="">–</option>{% for d in unit_documents %}<option value="{{ d.id }}">{{ d.name }}</option>{% endfor %}</select></div>{% endif %}
       <div class="flex items-end"><button type="submit" class="btn btn-quiet w-full">Anpassen</button></div>
     </div>
   </form>
+  {% endif %}
+  {% if not lease.start_unknown %}
+  <div class="mt-6 grid gap-x-10 gap-y-6 border-t border-line pt-5 xl:grid-cols-2">
+    <div class="min-w-0">
+      <p class="label-quiet">Personen</p>
+      {% if tenants[lease.id] %}
+      <div class="table-wrap mt-2"><table class="data-table">
+        <tbody>
+          {% for t in tenants[lease.id] %}
+          <tr><td>{{ t.name }}<span class="block text-xs text-muted">{{ "Vertragspartner" if t.party else "im Haushalt" }}{% if t.born_on %} · geb. {{ t.born_on | day }}{% endif %}{% if t.note %} · {{ t.note }}{% endif %}</span></td><td class="text-sm text-muted">{{ t.phone }}{{ " · " if t.phone and t.email }}{{ t.email }}</td>
+            <td class="text-right">{% if user.has("verwalter") %}<form method="post" action="/vertraege/{{ lease.id }}/personen"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" name="loeschen" value="{{ t.id }}" class="btn btn-remove btn-small" data-frage="{{ t.name }} entfernen?" aria-label="Person entfernen">{{ icon("trash", "h-4 w-4") }}</button></form>{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+      {% else %}<p class="mt-2 text-sm text-muted">{{ lease.tenant }}</p>{% endif %}
+      {% if user.has("verwalter") %}
+      <details class="mt-3">
+        <summary class="link cursor-pointer text-sm">Person hinzufügen</summary>
+        <form method="post" action="/vertraege/{{ lease.id }}/personen" class="mt-3 grid gap-3 sm:grid-cols-2">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <div><label class="field-label" for="pn{{ lease.id }}">Name</label><input class="input" id="pn{{ lease.id }}" name="name" maxlength="160" required></div>
+          <div><label class="field-label" for="pb{{ lease.id }}">Geboren am</label><input class="input" id="pb{{ lease.id }}" name="born_on" type="date"></div>
+          <div><label class="field-label" for="pp{{ lease.id }}">Telefon</label><input class="input" id="pp{{ lease.id }}" name="phone" maxlength="60"></div>
+          <div><label class="field-label" for="pe{{ lease.id }}">E-Mail</label><input class="input" id="pe{{ lease.id }}" name="email" type="email" maxlength="160"></div>
+          <div class="sm:col-span-2"><label class="field-label" for="po{{ lease.id }}">Anmerkung</label><input class="input" id="po{{ lease.id }}" name="note" maxlength="300" placeholder="früherer Name, ausgezogen am …"></div>
+          <label class="flex items-center gap-2.5 text-sm"><input type="checkbox" name="party" value="1" checked> Vertragspartner</label>
+          <div class="text-right"><button type="submit" class="btn btn-quiet btn-small">Hinzufügen</button></div>
+        </form>
+      </details>
+      {% endif %}
+    </div>
+    <div class="min-w-0">
+      <p class="label-quiet">Personen im Haushalt im Verlauf</p>
+      <div class="table-wrap mt-2"><table class="data-table">
+        <thead><tr><th>Gültig ab</th><th class="num">Personen</th><th></th></tr></thead>
+        <tbody>
+          {% for o in occupancy[lease.id] | reverse %}
+          <tr><td class="whitespace-nowrap">{{ o.valid_from | day }}</td><td class="num">{{ o.persons }}</td>
+            <td class="text-right">{% if user.has("verwalter") and not loop.last %}<form method="post" action="/vertraege/{{ lease.id }}/haushalt"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" name="loeschen" value="{{ o.valid_from }}" class="btn btn-remove btn-small" data-frage="Den Eintrag ab {{ o.valid_from | day }} zurücknehmen?" aria-label="Eintrag löschen">{{ icon("trash", "h-4 w-4") }}</button></form>{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+      {% if user.has("verwalter") %}
+      <form method="post" action="/vertraege/{{ lease.id }}/haushalt" class="mt-3 flex flex-wrap items-end gap-3">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="min-w-40 flex-1"><label class="field-label" for="of{{ lease.id }}">Gültig ab</label><input class="input" id="of{{ lease.id }}" name="valid_from" type="date" required></div>
+        <div class="w-28"><label class="field-label" for="op{{ lease.id }}">Personen</label><input class="input" id="op{{ lease.id }}" name="persons" inputmode="numeric" maxlength="2" required></div>
+        <button type="submit" class="btn btn-quiet">Eintragen</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
   {% endif %}
 </section>
 {% endfor %}
@@ -231,7 +295,7 @@
       <thead><tr><th>Dokument</th><th>Art</th><th>Datum</th><th class="num">Seiten</th><th></th></tr></thead>
       <tbody>
         {% for d in documents %}
-        <tr><td><a class="row-link inline-flex items-center gap-3" href="/dokumente?wohnung={{ unit.id }}&d={{ d.id }}"><span class="ext">{{ d.ext | ext }}</span>{{ d.name }}</a></td><td>{{ doc_category.get(d.category, d.category) }}</td><td class="whitespace-nowrap">{{ (d.doc_date or d.mtime) | day }}</td><td class="num">{{ d.pages or "–" }}</td>
+        <tr><td><a class="row-link inline-flex items-center gap-3" href="/dokumente?wohnung={{ unit.id }}&d={{ d.id }}"><span class="ext">{{ d.ext | ext }}</span>{{ d.name }}</a></td><td>{{ doc_category.get(d.category, d.category) }}{% if d.lease_tenant %}<span class="block text-xs text-muted">{{ d.lease_tenant }}</span>{% endif %}</td><td class="whitespace-nowrap">{{ (d.doc_date or d.mtime) | day }}</td><td class="num">{{ d.pages or "–" }}</td>
           <td class="text-right"><a class="link text-sm" href="/dokumente/{{ d.id }}/datei" target="_blank" rel="noopener">Öffnen</a></td></tr>
         {% endfor %}
       </tbody>

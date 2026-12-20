@@ -1,5 +1,6 @@
 """Die Anwendung im Ganzen: Anmeldung, Rollen, alle Seiten mit den Beispieldaten, die wichtigsten Abläufe."""
 
+import io
 import re
 from datetime import date
 
@@ -11,6 +12,12 @@ from tests.conftest import add_user, make_client
 from tools import beispieldaten
 
 pytestmark = pytest.mark.anyio
+
+
+def pdf_text(data: bytes) -> str:
+    from pypdf import PdfReader
+
+    return "\n".join(page.extract_text() for page in PdfReader(io.BytesIO(data)).pages)
 
 
 async def seeded(engine) -> None:
@@ -56,7 +63,8 @@ PAGES = ("/", "/?zeitraum=jahr", "/?zeitraum=5j", "/haeuser", "/haeuser/1", "/ha
          "/nebenkosten/1", "/nebenkosten/1?schritt=2", "/nebenkosten/1?schritt=3", "/nebenkosten/1?schritt=4",
          "/nebenkosten/1/belege?q=a", "/dokumente", "/dokumente?q=mietvertrag", "/dokumente?ohne=1", "/statistiken",
          "/statistiken?haus=1", "/statistiken?haus=1&wohnung=3", "/statistiken?zeitraum=5j", "/statistiken/export",
-         "/fristen", "/speicherorte", "/einstellungen", "/einstellungen?tab=benutzer", "/konto", "/schnellzugriff?q=lin")
+         "/fristen", "/fristen?wohnung=3", "/buchungen/offen", "/buchungen/offen/export", "/buchungen/import",
+         "/nebenkosten/kostenarten?haus=1", "/zaehler", "/zaehler?haus=1", "/einstellungen/protokoll", "/speicherorte", "/einstellungen", "/einstellungen?tab=benutzer", "/konto", "/schnellzugriff?q=lin")
 
 
 async def test_alle_seiten_mit_beispieldaten(engine, tmp_path):
@@ -149,14 +157,23 @@ async def test_nebenkosten_von_entwurf_bis_pdf(engine, tmp_path):
         for unit in range(1, 7):
             values[f"v_{by_name['Wasser und Abwasser']}_{unit}"] = str(20 + 5 * unit)
             values[f"v_{by_name['Heizung und Warmwasser']}_{unit}"] = str(round(heating / 6, 2)).replace(".", ",")
+        values[f"u_{by_name['Wasser und Abwasser']}"] = "m³"
         assert (await client.form("/nebenkosten/1/werte", values)).status_code == 303
+        # Datum der Abrechnung setzen, ohne abzuschließen
+        saved = await client.form("/nebenkosten/1/abschliessen", {"opt_pdf": "1", "opt_receipts": "1",
+                                                                  "issued_on": "2026-03-14", "nur_speichern": "1"})
+        assert saved.status_code == 303 and "schritt=4" in saved.headers["location"]
         preview = (await client.get("/nebenkosten/1?schritt=4")).text
+        assert 'value="2026-03-14"' in preview and "Abrechnung abschließen" in preview
         assert "Mira Petrović" in preview and "Jonas Sommer" in preview  # Mieterwechsel im Abrechnungsjahr
         lease = int(re.search(r"/nebenkosten/1/pdf/(\d+)", preview).group(1))
         pdf = await client.get(f"/nebenkosten/1/pdf/{lease}")
         assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF") and len(pdf.content) > 3000
+        printed = pdf_text(pdf.content)
+        assert "14.03.2026" in printed and "Verbrauch (m³)" in printed
 
-        response = await client.form("/nebenkosten/1/abschliessen", {"opt_pdf": "1", "opt_receipts": "1"})
+        response = await client.form("/nebenkosten/1/abschliessen", {"opt_pdf": "1", "opt_receipts": "1",
+                                                                     "issued_on": "2026-03-14"})
         assert response.status_code == 303
         closed = (await client.get("/nebenkosten/1")).text
         assert "abgeschlossen" in closed

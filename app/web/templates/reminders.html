@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon %}
+{% from "_macros.html" import icon, target_select %}
 {% block title %}Fristen und Hinweise{% endblock %}
 {% block content %}
 <header class="page-head">
@@ -28,7 +28,7 @@
           {% for r in own %}
           <tr class="{{ 'opacity-60' if r.done_at }}">
             <td class="whitespace-nowrap {{ 'text-danger' if not r.done_at and r.due_on < today }}">{{ r.due_on | day }}</td>
-            <td><span class="font-medium">{{ r.title }}</span><span class="block text-xs text-muted">{{ r.house_name or "alle Häuser" }}{% if r.repeat_months %} · alle {{ r.repeat_months }} Monate{% endif %}{% if r.note %} · {{ r.note }}{% endif %}</span></td>
+            <td><span class="font-medium">{{ r.title }}</span><span class="block text-xs text-muted">{{ r.house_name or "alle Häuser" }}{% if r.unit_label %} · <a class="link" href="/wohnungen/{{ r.unit_id }}">{{ r.unit_label }}</a>{% endif %}{% if r.document_id %} · <a class="link" href="/dokumente?d={{ r.document_id }}">{{ r.document_name }}</a>{% endif %}{% if r.repeat_months %} · alle {{ r.repeat_months }} Monate{% endif %}{% if r.note %} · {{ r.note }}{% endif %}</span></td>
             <td>
               {% if user.has("verwalter") %}
               <form method="post" class="flex justify-end gap-2">
@@ -51,9 +51,10 @@
       <div class="mt-4 grid gap-x-5 gap-y-4 sm:grid-cols-2">
         <div class="sm:col-span-2"><label class="field-label" for="title">Bezeichnung</label><input class="input" id="title" name="title" maxlength="160" placeholder="Wartung Heizung" required></div>
         <div><label class="field-label" for="due_on">Fällig am</label><input class="input" id="due_on" name="due_on" type="date" required></div>
-        <div><label class="field-label" for="house_id">Haus</label><select class="input" id="house_id" name="house_id"><option value="">Alle Häuser</option>{% for house in houses %}<option value="{{ house.id }}">{{ house.name }}</option>{% endfor %}</select></div>
+        <div><label class="field-label" for="target">Haus oder Wohnung</label>{{ target_select(houses, units_by_house, target, blank="Alle Häuser") }}</div>
         <div><label class="field-label" for="repeat_months">Wiederholen alle … Monate</label><input class="input" id="repeat_months" name="repeat_months" inputmode="numeric" maxlength="3"></div>
         <div><label class="field-label" for="note">Notiz</label><input class="input" id="note" name="note" maxlength="500"></div>
+        {% if document %}<p class="text-sm text-muted sm:col-span-2"><input type="hidden" name="document_id" value="{{ document.id }}">Zum Dokument „{{ document.name }}“</p>{% endif %}
       </div>
       <div class="form-actions"><button type="submit" class="btn btn-primary">Eintragen</button></div>
     </form>

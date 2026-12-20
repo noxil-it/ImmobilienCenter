@@ -48,7 +48,34 @@ def _house_form(row=None) -> dict:
     return {"name": row.name, "street": row.street, "zip": row.zip, "city": row.city,
             "year_built": row.year_built or "", "purchased_on": row.purchased_on.isoformat() if row.purchased_on else "",
             "purchase_price": fmt.number(row.purchase_price, 2) if row.purchase_price is not None else "",
-            "notes": row.notes}
+            "notes": row.notes, **_extra_form(row, estate.HOUSE_EXTRA)}
+
+
+def _extra_form(row, columns: dict) -> dict:
+    """Weitere Spalten als Formularwerte."""
+    values = {}
+    for column, kind in columns.items():
+        value = getattr(row, column)
+        if kind == "date":
+            values[column] = value.isoformat() if value else ""
+        elif kind == "decimal":
+            values[column] = fmt.number(value, 2) if value is not None else ""
+        else:
+            values[column] = value
+    return values
+
+
+def _extra_values(form, columns: dict) -> dict:
+    """Weitere Spalten aus dem Formular; ValueError oder Invalid bei unlesbarer Zahl oder unlesbarem Datum."""
+    values = {}
+    for column, kind in columns.items():
+        if kind == "date":
+            values[column] = fmt.parse_date(form.get(column))
+        elif kind == "decimal":
+            values[column] = _amount(form, column)
+        else:
+            values[column] = str(form.get(column) or "")
+    return values
 
 
 @router.get("/haeuser/neu")
@@ -77,7 +104,8 @@ async def _house_save(request: Request, session, house_id: int | None):
                 conn, house_id, name=str(form.get("name") or ""), street=str(form.get("street") or ""),
                 zip_code=str(form.get("zip") or ""), city=str(form.get("city") or ""),
                 year_built=fmt.parse_int(form.get("year_built")), purchased_on=fmt.parse_date(form.get("purchased_on")),
-                purchase_price=_amount(form, "purchase_price"), notes=str(form.get("notes") or ""))
+                purchase_price=_amount(form, "purchase_price"), notes=str(form.get("notes") or ""),
+                extra=_extra_values(form, estate.HOUSE_EXTRA))
     except (Invalid, ValueError) as exc:
         message = str(exc) if isinstance(exc, Invalid) else "Bitte die Eingaben prüfen (Zahl oder Datum nicht lesbar)."
         return await render(request, "house_form.html", {"house": row if house_id else None, "f": dict(form),
@@ -105,14 +133,15 @@ async def house_delete(request: Request, session: Admin, house_id: int):
 
 
 @router.get("/haeuser/{house_id}")
-async def house_page(request: Request, session: Reader, house_id: int, zeitraum: str = "12m"):
+async def house_page(request: Request, session: Reader, house_id: int, zeitraum: str = "12m",
+                     eigentuemer: OptInt = None):
     today = date.today()
     async with request.app.state.engine.connect() as conn:
         rows = await estate.houses(conn, today)
         house = next((row for row in rows if row.id == house_id), None)
         if house is None:
             raise HTTPException(404, "Dieses Haus gibt es nicht.")
-        period = ledger.period(zeitraum, today, await ledger.earliest(conn))
+        period = ledger.period(zeitraum, today, await ledger.earliest(conn, house_id))
         totals = await ledger.totals(conn, period.start, period.end, house_id=house_id)
         before = await ledger.totals(conn, *period.before, house_id=house_id) if period.before else None
         units = await estate.units(conn, today, house_id=house_id)
@@ -125,14 +154,41 @@ async def house_page(request: Request, session: Reader, house_id: int, zeitraum:
         folders = (await conn.execute(text(
             "SELECT f.folder, s.name FROM share_folders f JOIN shares s ON s.id = f.share_id WHERE f.house_id = :h "
             "ORDER BY s.name, f.folder"), {"h": house_id})).all()
+        owners = await estate.owners(conn, house_id)
     return await render(request, "house.html", {
         "house": house, "period": period, "totals": totals, "before": before,
         "change": {key: ledger.change(getattr(totals, key), getattr(before, key)) if before else None
                   for key in ("income", "expenses", "result")},
         "units": [(unit, per_unit.get(unit.id, ledger.Totals())) for unit in units], "shared": per_unit.get(None),
         "by_year": list(reversed(by_year)), "bookings": bookings, "booking_count": booking_count,
-        "expenses": expenses, "documents": documents, "folders": folders,
+        "expenses": expenses, "documents": documents, "folders": folders, "owners": owners, "today": today,
+        "edit_owner": next((owner for owner in owners if owner.id == eigentuemer), None),
     }, session=session, active="houses")
+
+
+@router.post("/haeuser/{house_id}/eigentuemer", dependencies=[Depends(csrf_protect)])
+async def owner_save(request: Request, session: Manager, house_id: int):
+    """Eigentümer oder Vermieter eines Zeitraums anlegen oder ändern (Feld id)."""
+    form = await request.form()
+    try:
+        async with request.app.state.engine.begin() as conn:
+            if await estate.house(conn, house_id) is None:
+                raise HTTPException(404, "Dieses Haus gibt es nicht.")
+            await estate.save_owner(
+                conn, house_id, fmt.parse_int(form.get("id")), role=str(form.get("role") or "eigentum"),
+                valid_from=fmt.parse_date(form.get("valid_from")), valid_to=fmt.parse_date(form.get("valid_to")),
+                sender=bool(form.get("sender")), **{key: str(form.get(key) or "") for key in estate.OWNER_TEXT})
+    except (Invalid, ValueError) as exc:
+        return redirect(f"/haeuser/{house_id}#eigentuemer",
+                        error=str(exc) if isinstance(exc, Invalid) else "Das Datum ist nicht lesbar.")
+    return redirect(f"/haeuser/{house_id}#eigentuemer", ok="Gespeichert.")
+
+
+@router.post("/haeuser/{house_id}/eigentuemer/{owner_id}/loeschen", dependencies=[Depends(csrf_protect)])
+async def owner_delete(request: Request, session: Manager, house_id: int, owner_id: int):
+    async with request.app.state.engine.begin() as conn:
+        await estate.delete_owner(conn, house_id, owner_id)
+    return redirect(f"/haeuser/{house_id}#eigentuemer", ok="Der Eintrag ist gelöscht.")
 
 
 # --- Wohnungen -------------------------------------------------------------------------------------------------------
@@ -156,18 +212,27 @@ async def units(request: Request, session: Reader, q: str = "", haus: OptInt = N
 def _unit_form(row) -> dict:
     return {"label": row.label, "position": row.position, "area": fmt.number(row.area, 2),
             "rooms": fmt.number(row.rooms, 1).removesuffix(",0") if row.rooms is not None else "",
-            "features": row.features, "extras": row.extras,
+            "features": row.features, "extras": row.extras, "kind": row.kind, "parent_id": row.parent_id,
+            "area_alloc": fmt.number(row.area_alloc, 2) if row.area_alloc is not None else "",
             "mea": fmt.number(row.mea, 3).rstrip("0").rstrip(",") if row.mea is not None else ""}
+
+
+async def _siblings(conn, house_id: int, unit_id: int | None) -> list:
+    """Die anderen Objekte des Hauses, als Hauptobjekt wählbar."""
+    return (await conn.execute(text(
+        "SELECT id, label FROM units WHERE house_id = :h AND id IS DISTINCT FROM :u AND parent_id IS NULL "
+        "ORDER BY sort, label"), {"h": house_id, "u": unit_id})).all()
 
 
 @router.get("/haeuser/{house_id}/wohnungen/neu")
 async def unit_new(request: Request, session: Manager, house_id: int):
     async with request.app.state.engine.connect() as conn:
         house = await estate.house(conn, house_id)
+        siblings = await _siblings(conn, house_id, None)
     if house is None:
         raise HTTPException(404, "Dieses Haus gibt es nicht.")
-    return await render(request, "unit_form.html", {"house": house, "unit": None, "f": {}}, session=session,
-                        active="units")
+    return await render(request, "unit_form.html", {"house": house, "unit": None, "f": {"kind": "wohnung"},
+                                                    "siblings": siblings}, session=session, active="units")
 
 
 @router.get("/wohnungen/{unit_id}/bearbeiten")
@@ -175,10 +240,11 @@ async def unit_edit(request: Request, session: Manager, unit_id: int):
     async with request.app.state.engine.connect() as conn:
         unit = await estate.unit(conn, unit_id, date.today())
         house = await estate.house(conn, unit.house_id) if unit else None
+        siblings = await _siblings(conn, unit.house_id, unit_id) if unit else []
     if unit is None:
         raise HTTPException(404, "Diese Wohnung gibt es nicht.")
-    return await render(request, "unit_form.html", {"house": house, "unit": unit, "f": _unit_form(unit)},
-                        session=session, active="units")
+    return await render(request, "unit_form.html", {"house": house, "unit": unit, "f": _unit_form(unit),
+                                                    "siblings": siblings}, session=session, active="units")
 
 
 async def _unit_save(request: Request, session, house_id: int, unit_id: int | None):
@@ -195,11 +261,14 @@ async def _unit_save(request: Request, session, house_id: int, unit_id: int | No
             saved = await estate.save_unit(
                 conn, unit_id, house_id=house_id, label=str(form.get("label") or ""),
                 position=str(form.get("position") or ""), area=area, rooms=_amount(form, "rooms"),
-                features=str(form.get("features") or ""), extras=str(form.get("extras") or ""), mea=_amount(form, "mea"))
-        except Invalid as exc:
-            return await render(request, "unit_form.html", {"house": house, "unit": unit, "f": dict(form),
-                                                            "error": str(exc)}, session=session, active="units",
-                                status_code=422)
+                features=str(form.get("features") or ""), extras=str(form.get("extras") or ""), mea=_amount(form, "mea"),
+                kind=str(form.get("kind") or "wohnung"), parent_id=fmt.parse_int(form.get("parent_id")),
+                area_alloc=_amount(form, "area_alloc"))
+        except (Invalid, ValueError) as exc:
+            return await render(request, "unit_form.html", {
+                "house": house, "unit": unit, "f": dict(form), "siblings": await _siblings(conn, house_id, unit_id),
+                "error": str(exc) if isinstance(exc, Invalid) else "Bitte die Eingaben prüfen."},
+                session=session, active="units", status_code=422)
     return redirect(f"/wohnungen/{saved}", ok="Die Wohnung ist gespeichert.")
 
 
@@ -238,6 +307,18 @@ async def unit_page(request: Request, session: Reader, unit_id: int, tab: str = 
         leases = await estate.leases(conn, unit_id)
         terms = await estate.terms(conn, [lease.id for lease in leases])
         context: dict = {"unit": unit, "tab": tab, "tabs": UNIT_TABS, "leases": leases, "terms": terms}
+        if tab == "vertrag":
+            ids = [lease.id for lease in leases]
+            documents, _ = await docs.for_unit(conn, unit_id, limit=200)
+            context.update({
+                "tenants": await estate.tenants(conn, ids), "unit_documents": documents,
+                "occupancy": {lease_id: await estate.occupancy(conn, lease_id) for lease_id in ids},
+                "term_documents": {row.id: row.name for row in await conn.execute(text(
+                    "SELECT d.id, d.name FROM documents d JOIN lease_terms t ON t.document_id = d.id "
+                    "WHERE t.lease_id = ANY(:ids)"), {"ids": ids})},
+                "increase": {lease.id: estate.increase_from(terms[lease.id]) for lease in leases
+                             if lease.rent_type == "standard" and not lease.start_unknown
+                             and (lease.end_on is None or lease.end_on >= today)}})
         if tab == "ueberblick":
             totals = await ledger.totals(conn, start, end, unit_id=unit_id)
             by_year = (await ledger.by_year(conn, unit_id=unit_id, last=today.year))[-5:]
@@ -304,7 +385,8 @@ def _lease_form(row) -> dict:
     return {"tenant": row.tenant, "email": row.email, "phone": row.phone, "persons": row.persons,
             "start_on": row.start_on.isoformat(), "end_on": row.end_on.isoformat() if row.end_on else "",
             "deposit": fmt.number(row.deposit, 2) if row.deposit is not None else "", "deposit_note": row.deposit_note,
-            "rent_type": row.rent_type, "notice_months": row.notice_months, "notes": row.notes}
+            "rent_type": row.rent_type, "notice_months": row.notice_months, "notes": row.notes,
+            "start_unknown": row.start_unknown, **_extra_form(row, estate.LEASE_EXTRA)}
 
 
 @router.get("/wohnungen/{unit_id}/vertrag/neu")
@@ -344,7 +426,8 @@ async def _lease_save(request: Request, session, unit_id: int, lease_id: int | N
                 deposit=_amount(form, "deposit"), deposit_note=str(form.get("deposit_note") or ""),
                 rent_type=str(form.get("rent_type") or "standard"),
                 notice_months=fmt.parse_int(form.get("notice_months"), default=3), notes=str(form.get("notes") or ""),
-                cold=_amount(form, "cold"), nk=_amount(form, "nk"), heat=_amount(form, "heat"))
+                cold=_amount(form, "cold"), nk=_amount(form, "nk"), heat=_amount(form, "heat"),
+                start_unknown=bool(form.get("start_unknown")), extra=_extra_values(form, estate.LEASE_EXTRA))
         except (Invalid, ValueError) as exc:
             message = str(exc) if isinstance(exc, Invalid) else "Bitte die Eingaben prüfen (Zahl oder Datum nicht lesbar)."
             return await render(request, "lease_form.html", {"unit": unit, "lease": lease, "f": dict(form),
@@ -380,7 +463,9 @@ async def lease_terms(request: Request, session: Manager, lease_id: int):
         async with request.app.state.engine.begin() as conn:
             await estate.set_terms(conn, lease_id, valid_from=fmt.parse_date(form.get("valid_from")),
                                    cold=_amount(form, "cold"), nk=_amount(form, "nk"), heat=_amount(form, "heat"),
-                                   note=str(form.get("note") or ""))
+                                   note=str(form.get("note") or ""), extra=_amount(form, "extra"),
+                                   extra_label=str(form.get("extra_label") or ""),
+                                   document_id=fmt.parse_int(form.get("document_id")))
     except (Invalid, ValueError) as exc:
         return redirect(f"/wohnungen/{unit_id}?tab=vertrag",
                         error=str(exc) if isinstance(exc, Invalid) else "Das Datum ist nicht lesbar.")
@@ -393,6 +478,44 @@ async def lease_terms_delete(request: Request, session: Manager, lease_id: int, 
     async with request.app.state.engine.begin() as conn:
         await estate.delete_terms(conn, lease_id, terms_id)
     return redirect(f"/wohnungen/{unit_id}?tab=vertrag", ok="Die Anpassung ist zurückgenommen.")
+
+
+@router.post("/vertraege/{lease_id}/haushalt", dependencies=[Depends(csrf_protect)])
+async def lease_occupancy(request: Request, session: Manager, lease_id: int):
+    """Personenzahl ab einem Datum festlegen; mit „loeschen“ einen Eintrag zurücknehmen."""
+    unit_id = await _lease_unit(request, lease_id)
+    form = await request.form()
+    try:
+        async with request.app.state.engine.begin() as conn:
+            if form.get("loeschen"):
+                await estate.delete_occupancy(conn, lease_id, fmt.parse_date(form.get("loeschen")))
+            else:
+                await estate.set_occupancy(conn, lease_id, fmt.parse_date(form.get("valid_from")),
+                                           fmt.parse_int(form.get("persons")))
+    except (Invalid, ValueError) as exc:
+        return redirect(f"/wohnungen/{unit_id}?tab=vertrag",
+                        error=str(exc) if isinstance(exc, Invalid) else "Bitte Datum und Zahl prüfen.")
+    return redirect(f"/wohnungen/{unit_id}?tab=vertrag", ok="Die Personenzahl ist gespeichert.")
+
+
+@router.post("/vertraege/{lease_id}/personen", dependencies=[Depends(csrf_protect)])
+async def lease_tenant(request: Request, session: Manager, lease_id: int):
+    """Person des Mietverhältnisses anlegen oder ändern (Feld id); mit „loeschen“ entfernen."""
+    unit_id = await _lease_unit(request, lease_id)
+    form = await request.form()
+    try:
+        async with request.app.state.engine.begin() as conn:
+            if form.get("loeschen"):
+                await estate.delete_tenant(conn, lease_id, fmt.parse_int(form.get("loeschen")))
+            else:
+                await estate.save_tenant(
+                    conn, lease_id, fmt.parse_int(form.get("id")), name=str(form.get("name") or ""),
+                    born_on=fmt.parse_date(form.get("born_on")), phone=str(form.get("phone") or ""),
+                    email=str(form.get("email") or ""), party=bool(form.get("party")), note=str(form.get("note") or ""))
+    except (Invalid, ValueError) as exc:
+        return redirect(f"/wohnungen/{unit_id}?tab=vertrag",
+                        error=str(exc) if isinstance(exc, Invalid) else "Das Datum ist nicht lesbar.")
+    return redirect(f"/wohnungen/{unit_id}?tab=vertrag", ok="Gespeichert.")
 
 
 @router.post("/vertraege/{lease_id}/loeschen", dependencies=[Depends(csrf_protect)])

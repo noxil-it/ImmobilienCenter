@@ -16,7 +16,26 @@
     <div><label class="field-label" for="year_built">Baujahr</label><input class="input" id="year_built" name="year_built" value="{{ f.year_built }}" inputmode="numeric" maxlength="4"></div>
     <div><label class="field-label" for="purchased_on">Gekauft am</label><input class="input" id="purchased_on" name="purchased_on" type="date" value="{{ f.purchased_on }}"></div>
     <div><label class="field-label" for="purchase_price">Kaufpreis in €</label><input class="input" id="purchase_price" name="purchase_price" value="{{ f.purchase_price }}" inputmode="decimal"></div>
-    <div class="sm:col-span-2 xl:col-span-3"><label class="field-label" for="notes">Notizen</label><input class="input" id="notes" name="notes" value="{{ f.notes }}" maxlength="500"></div>
+    <div><label class="field-label" for="purchase_note">Erwerb, Anmerkung</label><input class="input" id="purchase_note" name="purchase_note" value="{{ f.purchase_note }}" maxlength="200" placeholder="180.000 DM, Erbfall"></div>
+    <div><label class="field-label" for="stats_from">Auswertung „Gesamt“ ab</label><input class="input" id="stats_from" name="stats_from" type="date" value="{{ f.stats_from }}"></div>
+  </div>
+  <h2 class="heading mt-8 text-lg">Grundstück und Grundsteuer</h2>
+  <div class="form-grid mt-4">
+    <div class="sm:col-span-2"><label class="field-label" for="land_register">Grundbuch</label><input class="input" id="land_register" name="land_register" value="{{ f.land_register }}" maxlength="200" placeholder="Blatt 1234, Flur 5, Flurstück 67/8"></div>
+    <div><label class="field-label" for="plot_area">Grundstück in m²</label><input class="input" id="plot_area" name="plot_area" value="{{ f.plot_area }}" inputmode="decimal"></div>
+    <div><label class="field-label" for="tax_value">Grundsteuerwert in €</label><input class="input" id="tax_value" name="tax_value" value="{{ f.tax_value }}" inputmode="decimal"></div>
+    <div><label class="field-label" for="tax_base">Messbetrag in €</label><input class="input" id="tax_base" name="tax_base" value="{{ f.tax_base }}" inputmode="decimal"></div>
+    <div><label class="field-label" for="tax_ref">Aktenzeichen Finanzamt</label><input class="input" id="tax_ref" name="tax_ref" value="{{ f.tax_ref }}" maxlength="80"></div>
+  </div>
+  <h2 class="heading mt-8 text-lg">Energie und Heizung</h2>
+  <div class="form-grid mt-4">
+    <div><label class="field-label" for="energy_kind">Energieausweis</label><select class="input" id="energy_kind" name="energy_kind">{% for key, label in energy_kinds.items() %}<option value="{{ key }}" {{ "selected" if (f.energy_kind or "") == key }}>{{ label }}</option>{% endfor %}</select></div>
+    <div><label class="field-label" for="energy_issued">ausgestellt am</label><input class="input" id="energy_issued" name="energy_issued" type="date" value="{{ f.energy_issued }}"></div>
+    <div><label class="field-label" for="energy_valid">gültig bis</label><input class="input" id="energy_valid" name="energy_valid" type="date" value="{{ f.energy_valid }}"></div>
+    <div><label class="field-label" for="heating">Heizung</label><input class="input" id="heating" name="heating" value="{{ f.heating }}" maxlength="120" placeholder="Gas-Zentralheizung"></div>
+  </div>
+  <div class="form-grid mt-8">
+    <div class="sm:col-span-2 xl:col-span-3"><label class="field-label" for="notes">Notizen</label><textarea class="input" id="notes" name="notes" rows="4" maxlength="4000">{{ f.notes }}</textarea></div>
   </div>
   <div class="form-actions">
     <button type="submit" class="btn btn-primary">Speichern</button>

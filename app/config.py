@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     login_lock_minutes: int = 5
     login_address_failures: int = 20  # Fehlversuche je Minute und Adresse; 0: nicht zählen
 
+    # Änderungsprotokoll
+    audit_keep_days: int = 730  # ältere Zeilen werden gelöscht; 0: nie löschen
+
     # Indexer
     ocr_enabled: bool = True
     ocr_langs: str = "deu+eng"

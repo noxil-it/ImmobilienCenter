@@ -79,16 +79,21 @@ env.filters.update({
 })
 env.globals.update({
     "role_labels": ROLE_LABELS, "roles": ROLES, "duration": fmt.duration, "query": _query,
-    "booking_categories": ledger.CATEGORIES, "cost_groups": ledger.COST_GROUPS, "nk_keys": nk.KEYS,
+    "booking_categories": ledger.CATEGORIES,
+    "income_categories": [key for key, entry in ledger.CATEGORIES.items() if entry[1]],
+    "cost_groups": ledger.COST_GROUPS, "nk_keys": nk.KEYS,
     "nk_key_units": nk.KEY_UNITS, "doc_categories": match.CATEGORIES, "doc_category": match.CATEGORY_SINGULAR,
     "doc_states": DOC_STATES, "rent_types": estate.RENT_TYPES, "share_purposes": shares.PURPOSES,
-    "share_intervals": shares.INTERVALS, "months_short": fmt.MONTHS_SHORT,
+    "share_intervals": shares.INTERVALS, "months_short": fmt.MONTHS_SHORT, "unit_kinds": estate.UNIT_KINDS,
+    "owner_roles": estate.OWNER_ROLES, "terminated_by": estate.TERMINATED_BY, "deposit_kinds": estate.DEPOSIT_KINDS,
+    "energy_kinds": estate.ENERGY_KINDS,
 })
 
 # Seitenleiste: Gruppe -> (Schlüssel, Adresse, Beschriftung, mindestens diese Rolle)
 NAV = (
     ("Verwaltung", (("overview", "/", "Übersicht", "leser"), ("houses", "/haeuser", "Häuser", "leser"),
                     ("units", "/wohnungen", "Wohnungen & Mieter", "leser"),
+                    ("meters", "/zaehler", "Zähler", "leser"),
                     ("bookings", "/buchungen", "Buchungen", "leser"),
                     ("nk", "/nebenkosten", "Nebenkosten", "leser"))),
     ("Daten", (("documents", "/dokumente", "Dokumente", "leser"), ("stats", "/statistiken", "Statistiken", "leser"),

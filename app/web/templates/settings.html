@@ -2,7 +2,7 @@
 {% from "_macros.html" import icon, tab_bar %}
 {% block title %}Einstellungen{% endblock %}
 {% block content %}
-<header class="page-head"><div><h1 class="page-title">Einstellungen</h1></div></header>
+<header class="page-head"><div><h1 class="page-title">Einstellungen</h1></div><a class="btn btn-quiet" href="/einstellungen/protokoll">Änderungsprotokoll</a></header>
 <div class="mt-6">{{ tab_bar(tabs, tab, "Bereiche der Einstellungen") }}</div>
 {% if tab == "stammdaten" %}
 <form method="post" action="/einstellungen/stammdaten" class="card mt-5 p-6">

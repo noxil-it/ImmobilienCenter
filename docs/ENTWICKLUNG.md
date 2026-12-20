@@ -4,7 +4,7 @@
 
 | Ordner | Inhalt |
 |---|---|
-| `app/` | Anwendung (FastAPI). Fachlogik in `estate.py` (Häuser, Wohnungen, Verträge), `ledger.py` (Buchungen, Auswertung), `rents.py` (Mieten von selbst buchen), `nk.py` und `nkpdf.py` (Nebenkosten), `docs.py` (Dokumente, Suche), `shares.py` (Speicherorte), `hints.py` (Fristen) |
+| `app/` | Anwendung (FastAPI). Fachlogik in `estate.py` (Häuser, Wohnungen, Verträge), `ledger.py` (Buchungen, Auswertung), `rents.py` (Mieten von selbst buchen), `nk.py` und `nkpdf.py` (Nebenkosten), `docs.py` (Dokumente, Suche), `shares.py` (Speicherorte), `meters.py` (Zähler), `claims.py` (offene Posten), `importer.py` (Import von Buchungen), `audit.py` (Änderungsprotokoll), `hints.py` (Fristen) |
 | `app/web/` | Seiten (`*_pages.py`), Vorlagen (`templates/`), Stylesheet und Skripte (`static/`) |
 | `app/db/migrations/` | Schema als Alembic-Migrationen in SQL |
 | `indexer/` | Abgleich der Freigaben und Lesen der Dokumente (`service.py`); das Lesen einer Datei läuft in einem eigenen Prozess (`extract.py`) |
@@ -33,6 +33,9 @@ docker compose -f compose.yml -f compose.dev.yml --profile test run --rm tests
 ```bash
 docker compose -f compose.yml -f compose.dev.yml --profile test run --rm --no-deps tests ruff check --no-cache app indexer shared tests tools
 ```
+
+Immer im Projekt der Anwendung bleiben: kein eigener Projektname (`-p`), kein `docker compose down`. Ein zweites
+Projekt legt eigene Netze an, die sich mit denen des Hosts überschneiden können.
 
 Die Tests laufen gegen `testdb`, eine Wegwerf-Datenbank im Arbeitsspeicher in einem eigenen Netz; die echte Datenbank
 ist von dort nicht erreichbar. Code und Tests sind in den Test-Container eingehängt, neu gebaut werden muss er nur
@@ -73,3 +76,10 @@ docker run --rm -v "$PWD":/w -w /w python:3.12.16-slim-bookworm sh -c 'pip insta
 
 `VERSION` anheben, Eintrag in `CHANGES.md`, nach `main` schieben: Die Aktion `.github/workflows/docker-publish.yml`
 baut das Image und legt es als `ghcr.io/noxil-it/immobiliencenter` mit `latest` und der Version ab.
+
+## Regeln der Zuordnung ändern
+
+Wohnung, Haus und Art eines Dokuments ergeben sich aus `shared/match.py`. Wer dort etwas ändert oder einen Dateityp
+lesbar macht (`indexer/extract.py`), setzt `RULES` in `indexer/service.py` eine Zahl höher: Der Indexer ordnet dann
+beim nächsten Start alle bekannten Dateien einmal neu ein, aus Pfad und gespeichertem Text, ohne sie erneut zu lesen.
+Von Hand Zugeordnetes bleibt unberührt.

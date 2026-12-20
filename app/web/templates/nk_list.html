@@ -18,6 +18,7 @@
     <div class="min-w-44"><label class="field-label" for="start">Von</label><input class="input" id="start" name="start" type="date" value="{{ f.start }}" required></div>
     <div class="min-w-44"><label class="field-label" for="end">Bis</label><input class="input" id="end" name="end" type="date" value="{{ f.end }}" required></div>
     <button type="submit" class="btn btn-primary">Entwurf anlegen</button>
+    <button type="submit" name="manual" value="1" class="btn btn-quiet" title="Ergebnis einer früher verschickten Abrechnung eintragen">Nacherfassen</button>
   </div>
 </form>
 {% endif %}
@@ -32,7 +33,7 @@
         <tr>
           <td><a class="row-link" href="/nebenkosten/{{ s.id }}">{{ s.house_name }}</a></td>
           <td class="whitespace-nowrap">{{ s.period_start | day }} – {{ s.period_end | day }}</td>
-          <td>{% if s.status == "abgeschlossen" %}<span class="badge badge-ok">abgeschlossen</span>{% else %}<span class="badge badge-off">Entwurf · Schritt {{ s.step }} von 4</span>{% endif %}</td>
+          <td>{% if s.manual %}<span class="badge {{ 'badge-ok' if s.status == 'abgeschlossen' else 'badge-off' }}">nacherfasst</span>{% elif s.status == "abgeschlossen" %}<span class="badge badge-ok">abgeschlossen</span>{% else %}<span class="badge badge-off">Entwurf · Schritt {{ s.step }} von 4</span>{% endif %}</td>
           <td class="num">{{ s.total | eur2 }}</td>
           <td class="num">{{ s.positions }}{% if s.status == "entwurf" and s.missing %}<span class="block text-xs text-muted">{{ s.missing }} ohne Beleg</span>{% endif %}</td>
           <td class="whitespace-nowrap">{% if s.status == "abgeschlossen" %}<span class="text-muted">{{ s.finalized_at | day }} erledigt</span>{% else %}<span class="badge {{ 'badge-bad' if left < 30 else ('badge-warn' if left < 90 else 'badge-off') }}">{{ deadline | day }}</span>{% endif %}</td>

@@ -58,6 +58,9 @@ def setup_logging(level: str) -> None:
     uvicorn_access.propagate = False
     # httpx protokolliert sonst jede ausgehende Anfrage (auch jede Health-Abfrage) mit URL
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # die SMB-Bibliothek schreibt auf INFO jede einzelne Leseantwort: bei großen Dateien tausende Zeilen
+    for name in ("smbprotocol", "smbclient", "spnego"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 class RequestContextMiddleware:
@@ -100,6 +103,7 @@ class RequestContextMiddleware:
                     "method": scope["method"],
                     "path": scope["path"],
                     "status": status,
+                    "client": client_ip_var.get(),
                     "duration_ms": round((time.perf_counter() - start) * 1000),
                 },
             )

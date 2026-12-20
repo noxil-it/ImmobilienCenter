@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, target_select %}
+{% block title %}Offene Posten{% endblock %}
+{% block content %}
+{% set can = user.has("verwalter") %}
+<header class="page-head">
+  <div>
+    <p class="text-sm text-muted"><a class="link" href="/buchungen">Buchungen</a></p>
+    <h1 class="page-title mt-2">Offene Posten</h1>
+    <p class="page-sub">{{ arrears | length }} {{ "Miete" if arrears | length == 1 else "Mieten" }} nicht gezahlt · {{ summary.n }} {{ "Forderung" if summary.n == 1 else "Forderungen" }} offen</p>
+  </div>
+  <div class="flex flex-wrap gap-3">
+    <a class="btn btn-quiet" href="/buchungen/offen/export">{{ icon("download", "h-4 w-4") }}CSV</a>
+    {% if can %}<a class="btn btn-primary" href="#neu">{{ icon("plus", "h-4 w-4") }}Forderung</a>{% endif %}
+  </div>
+</header>
+<section class="mt-6 grid gap-5 sm:grid-cols-3" aria-label="Kennzahlen">
+  <div class="card kpi"><p class="label-quiet">Mietrückstände</p><p class="kpi-value {{ 'loss' if arrears_total }}">{{ arrears_total | eur2 }}</p><p class="kpi-note">{{ arrears | length }} {{ "Monat" if arrears | length == 1 else "Monate" }}</p></div>
+  <div class="card kpi"><p class="label-quiet">Forderungen</p><p class="kpi-value {{ 'loss' if summary.rest }}">{{ summary.rest | eur2 }}</p><p class="kpi-note">{{ summary.n }} offen</p></div>
+  <div class="card kpi"><p class="label-quiet">Überfällig</p><p class="kpi-value">{{ summary.overdue }}</p><p class="kpi-note">Fälligkeit überschritten</p></div>
+</section>
+
+<section class="card mt-5">
+  <div class="flex flex-wrap items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Mietrückstände</h2><a class="link text-sm" href="/buchungen/mieten">Mieten je Monat</a></div>
+  {% if arrears %}
+  <div class="table-wrap">
+    <table class="data-table [&_td]:align-middle">
+      <thead><tr><th>Mieter</th><th>Monat</th><th class="num">Betrag</th><th class="min-w-44">Stufe</th><th class="min-w-56">Notiz</th><th></th></tr></thead>
+      <tbody>
+        {% for item in arrears %}
+        {% set r = item.row %}
+        <tr>
+          <td><a class="row-link" href="/wohnungen/{{ r.unit_id }}?tab=zahlungen">{{ r.tenant }}</a><span class="block text-xs text-muted">{{ r.house_name }} · {{ r.unit_label }}</span></td>
+          <td class="whitespace-nowrap">{{ r.month | month_name }}</td>
+          <td class="num font-medium">{{ r.total | eur2 }}</td>
+          {% if can %}
+          <td><select class="input-cell" name="level" form="m{{ loop.index }}" aria-label="Stufe, {{ r.tenant }}, {{ r.month | month_name }}">{% for key, label in levels.items() %}<option value="{{ key }}" {{ "selected" if item.level == key }}>{{ label }}</option>{% endfor %}</select></td>
+          <td><input class="input-cell" name="note" form="m{{ loop.index }}" value="{{ item.note }}" maxlength="300" aria-label="Notiz, {{ r.tenant }}, {{ r.month | month_name }}"></td>
+          <td class="text-right whitespace-nowrap">
+            <form method="post" action="/buchungen/offen/miete" id="m{{ loop.index }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="lease" value="{{ r.lease_id }}"><input type="hidden" name="month" value="{{ r.month }}"><button type="submit" class="btn btn-quiet btn-small">Speichern</button></form>
+            <form method="post" action="/buchungen/mieten/gezahlt" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="lease" value="{{ r.lease_id }}"><input type="hidden" name="month" value="{{ r.month }}"><input type="hidden" name="back" value="/buchungen/offen"><button type="submit" class="btn btn-quiet btn-small">Gezahlt</button></form>
+          </td>
+          {% else %}
+          <td>{{ levels[item.level] }}</td><td class="text-muted">{{ item.note }}</td><td></td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<p class="empty empty-done px-6 pb-6 text-sm">Keine Miete ist als nicht gezahlt gekennzeichnet.</p>{% endif %}
+</section>
+
+<section class="card mt-5">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Forderungen</h2></div>
+  {% if open %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Schuldner</th><th>Forderung</th><th class="num">Betrag</th><th class="num">Offen</th><th>Fällig</th><th>Stufe</th><th></th></tr></thead>
+      <tbody>
+        {% for c in open %}
+        <tr>
+          <td>{{ c.debtor }}<span class="block text-xs text-muted">{{ c.house_name }}{% if c.unit_label %} · {{ c.unit_label }}{% endif %}</span></td>
+          <td>{{ kinds[c.kind] }}{% if c.label %}<span class="block text-xs text-muted">{{ c.label }}{% if c.document_id %} · <a class="link" href="/dokumente?d={{ c.document_id }}">Dokument</a>{% endif %}</span>{% endif %}{% if c.reference or c.note %}<span class="block text-xs text-muted">{{ c.reference }}{{ " · " if c.reference and c.note }}{{ c.note }}</span>{% endif %}</td>
+          <td class="num">{{ c.amount | eur2 }}</td>
+          <td class="num font-semibold">{{ c.rest | eur2 }}</td>
+          <td class="whitespace-nowrap {{ 'text-danger' if c.due_on and c.due_on < today }}">{{ c.due_on | day if c.due_on else "–" }}</td>
+          <td><span class="badge {{ 'badge-bad' if c.level == 4 else ('badge-warn' if c.level else 'badge-off') }}">{{ levels[c.level] }}</span></td>
+          <td class="text-right whitespace-nowrap">{% if can %}<a class="link text-sm" href="/buchungen/offen?forderung={{ c.id }}#neu">Ändern</a>{% endif %}</td>
+        </tr>
+        {% if can %}
+        <tr class="text-sm">
+          <td colspan="7" class="!pt-0">
+            <form method="post" action="/buchungen/offen/{{ c.id }}/zahlung" class="flex flex-wrap items-center justify-end gap-3">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <label class="flex items-center gap-2 text-muted">Zahlung <input class="input-cell num w-28" name="amount" value="{{ c.rest | input_amount }}" inputmode="decimal" aria-label="Zahlung in €, {{ c.debtor }}"></label>
+              <label class="flex items-center gap-2 text-muted">am <input class="input-cell w-40" name="paid_on" type="date" value="{{ today }}" aria-label="Datum der Zahlung, {{ c.debtor }}"></label>
+              <label class="flex items-center gap-2 text-muted"><input type="checkbox" name="book" value="1" checked> als Einnahme buchen</label>
+              <button type="submit" class="btn btn-quiet btn-small">Erfassen</button>
+              <button type="submit" formaction="/buchungen/offen/{{ c.id }}/ausbuchen" class="btn btn-quiet btn-small" data-frage="Die Forderung gegen {{ c.debtor }} über {{ c.rest | eur2 }} ausbuchen?">Ausbuchen</button>
+            </form>
+          </td>
+        </tr>
+        {% endif %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<p class="empty empty-done px-6 pb-6 text-sm">Keine offene Forderung.</p>{% endif %}
+</section>
+
+{% if can %}
+<form method="post" action="/buchungen/offen" class="card mt-5 p-6" id="neu">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if edit %}<input type="hidden" name="id" value="{{ edit.id }}">{% endif %}
+  <h2 class="heading text-lg">{{ "Forderung ändern" if edit else "Forderung eintragen" }}</h2>
+  <div class="form-grid mt-4">
+    <div><label class="field-label" for="kind">Art</label><select class="input" id="kind" name="kind">{% for key, label in kinds.items() %}<option value="{{ key }}" {{ "selected" if edit and edit.kind == key }}>{{ label }}</option>{% endfor %}</select></div>
+    <div><label class="field-label" for="lease_id">Mietverhältnis</label><select class="input" id="lease_id" name="lease_id"><option value="">–</option>{% for l in leases %}<option value="{{ l.id }}" {{ "selected" if edit and edit.lease_id == l.id }}>{{ l.house_name }} · {{ l.label }} · {{ l.tenant }} ({{ "bis " if l.start_unknown else l.start_on.year ~ "–" }}{{ l.end_on.year if l.end_on else "" }})</option>{% endfor %}</select></div>
+    <div><label class="field-label" for="target">sonst Haus oder Wohnung</label>{{ target_select(houses, units_by_house, (("u:" ~ edit.unit_id) if edit.unit_id else ("h:" ~ edit.house_id)) if edit else "", blank="–") }}</div>
+    <div><label class="field-label" for="debtor">Schuldner</label><input class="input" id="debtor" name="debtor" value="{{ edit.debtor if edit }}" maxlength="160" placeholder="wie Mieter"></div>
+    <div><label class="field-label" for="amount">Betrag in €</label><input class="input" id="amount" name="amount" value="{{ edit.amount | input_amount if edit }}" inputmode="decimal" required></div>
+    <div><label class="field-label" for="due_on">Fällig am</label><input class="input" id="due_on" name="due_on" type="date" value="{{ edit.due_on or '' if edit }}"></div>
+    <div><label class="field-label" for="level">Stufe</label><select class="input" id="level" name="level">{% for key, label in levels.items() %}<option value="{{ key }}" {{ "selected" if edit and edit.level == key }}>{{ label }}</option>{% endfor %}</select></div>
+    <div><label class="field-label" for="reference">Aktenzeichen, Gericht</label><input class="input" id="reference" name="reference" value="{{ edit.reference if edit }}" maxlength="200"></div>
+    <div class="sm:col-span-2"><label class="field-label" for="label">Bezeichnung</label><input class="input" id="label" name="label" value="{{ edit.label if edit }}" maxlength="200" placeholder="Miete 03–05/2024, Anwaltskosten"></div>
+    <div class="sm:col-span-2"><label class="field-label" for="note">Notiz</label><input class="input" id="note" name="note" value="{{ edit.note if edit }}" maxlength="1000"></div>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">Speichern</button>
+    {% if edit %}<a class="btn btn-quiet" href="/buchungen/offen">Abbrechen</a>
+    <button type="submit" formaction="/buchungen/offen/{{ edit.id }}/loeschen" class="btn btn-remove" data-frage="Die Forderung gegen {{ edit.debtor }} löschen?">Löschen</button>{% endif %}
+  </div>
+</form>
+{% endif %}
+
+{% if closed %}
+<details class="card mt-5">
+  <summary class="cursor-pointer px-6 py-5"><span class="heading text-lg">Erledigt</span> <span class="text-sm text-muted">{{ closed | length }}</span></summary>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Schuldner</th><th>Forderung</th><th class="num">Betrag</th><th class="num">Gezahlt</th><th>Erledigt</th><th></th></tr></thead>
+      <tbody>
+        {% for c in closed %}
+        <tr>
+          <td>{{ c.debtor }}<span class="block text-xs text-muted">{{ c.house_name }}{% if c.unit_label %} · {{ c.unit_label }}{% endif %}</span></td>
+          <td>{{ kinds[c.kind] }}{% if c.label %}<span class="block text-xs text-muted">{{ c.label }}</span>{% endif %}</td>
+          <td class="num">{{ c.amount | eur2 }}</td><td class="num">{{ c.paid | eur2 }}</td>
+          <td class="whitespace-nowrap">{{ c.closed_on | day }}{% if c.written_off %} <span class="badge badge-off">ausgebucht</span>{% endif %}</td>
+          <td class="text-right">{% if can and c.written_off %}<form method="post" action="/buchungen/offen/{{ c.id }}/ausbuchen"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" name="zurueck" value="1" class="btn btn-quiet btn-small">Wieder öffnen</button></form>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</details>
+{% endif %}
+{% endblock %}

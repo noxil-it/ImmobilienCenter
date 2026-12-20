@@ -10,6 +10,7 @@
   </div>
   <div class="flex flex-wrap items-center gap-3">
     {{ period_switch(period) }}
+    <a class="btn btn-quiet" href="/zaehler?haus={{ house.id }}">Zähler</a>
     {% if user.has("verwalter") %}<a class="btn btn-quiet" href="/haeuser/{{ house.id }}/bearbeiten">Bearbeiten</a>{% endif %}
   </div>
 </header>
@@ -29,11 +30,11 @@
   {% if units %}
   <div class="table-wrap">
     <table class="data-table">
-      <thead><tr><th>Wohnung</th><th>Mieter</th><th class="num">Fläche</th><th class="num">Kaltmiete</th><th class="num">€ / m²</th><th>Mietdauer</th><th class="num">Einnahmen</th><th class="num">Ausgaben</th><th class="num">Ergebnis</th></tr></thead>
+      <thead><tr><th>Objekt</th><th>Mieter</th><th class="num">Fläche</th><th class="num">Kaltmiete</th><th class="num">€ / m²</th><th>Mietdauer</th><th class="num">Einnahmen</th><th class="num">Ausgaben</th><th class="num">Ergebnis</th></tr></thead>
       <tbody>
         {% for unit, t in units %}
         <tr>
-          <td><a class="row-link" href="/wohnungen/{{ unit.id }}">{{ unit.label }}</a>{% if unit.position %}<span class="block text-xs text-muted">{{ unit.position }}</span>{% endif %}</td>
+          <td><a class="row-link" href="/wohnungen/{{ unit.id }}">{{ unit.label }}</a>{% if unit.kind != "wohnung" or unit.position or unit.parent_label %}<span class="block text-xs text-muted">{{ unit_kinds[unit.kind] if unit.kind != "wohnung" }}{{ " · " if unit.kind != "wohnung" and unit.position }}{{ unit.position }}{% if unit.parent_label %} · zu {{ unit.parent_label }}{% endif %}</span>{% endif %}</td>
           <td>{% if unit.occupied %}{{ unit.tenant }}{% elif unit.lease_id %}<span class="badge badge-off">ab {{ unit.start_on | day }}</span> {{ unit.tenant }}{% else %}<span class="badge badge-warn">Leerstand</span>{% endif %}</td>
           <td class="num">{{ unit.area | area }}</td>
           <td class="num">{{ unit.cold | eur2 if unit.occupied else "–" }}</td>
@@ -53,6 +54,72 @@
   {% else %}
   <p class="empty px-6 pb-6 text-sm">Noch keine Wohnung angelegt.</p>
   {% endif %}
+</section>
+
+<section class="mt-5 grid gap-5 xl:grid-cols-3">
+  <div class="card p-6">
+    <h2 class="heading text-lg">Stammdaten</h2>
+    <dl class="facts mt-3">
+      <div><dt>Grundbuch</dt><dd>{{ house.land_register or "–" }}</dd></div>
+      <div><dt>Grundstück</dt><dd>{{ house.plot_area | area if house.plot_area is not none else "–" }}</dd></div>
+      <div><dt>Grundsteuerwert</dt><dd>{{ house.tax_value | eur2 if house.tax_value is not none else "–" }}{% if house.tax_base is not none %} · Messbetrag {{ house.tax_base | eur2 }}{% endif %}</dd></div>
+      <div><dt>Aktenzeichen Finanzamt</dt><dd>{{ house.tax_ref or "–" }}</dd></div>
+      <div><dt>Energieausweis</dt><dd>{% if house.energy_kind or house.energy_valid %}{{ energy_kinds.get(house.energy_kind, "") if house.energy_kind }}{% if house.energy_valid %} <span class="{{ 'text-warning' if house.energy_valid < today }}">bis {{ house.energy_valid | day }}</span>{% endif %}{% else %}–{% endif %}</dd></div>
+      <div><dt>Heizung</dt><dd>{{ house.heating or "–" }}</dd></div>
+      <div><dt>Erwerb</dt><dd>{% if house.purchased_on or house.purchase_price is not none or house.purchase_note %}{{ house.purchased_on | day if house.purchased_on }}{{ " · " ~ (house.purchase_price | eur) if house.purchase_price is not none }}{{ " · " ~ house.purchase_note if house.purchase_note }}{% else %}–{% endif %}</dd></div>
+    </dl>
+  </div>
+  <div class="card xl:col-span-2" id="eigentuemer">
+    <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Eigentümer und Vermieter</h2></div>
+    {% if owners %}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Name</th><th>Rolle</th><th>Zeitraum</th><th>Bankverbindung</th><th></th></tr></thead>
+        <tbody>
+          {% for o in owners %}
+          <tr><td>{{ o.name }}{% if o.street or o.city %}<span class="block text-xs text-muted">{{ o.street }}{{ ", " if o.street and o.city }}{{ o.zip }} {{ o.city }}</span>{% endif %}</td>
+            <td>{{ owner_roles[o.role] }}{% if o.sender %}<span class="block text-xs text-muted">Absender</span>{% endif %}</td>
+            <td class="whitespace-nowrap">{{ o.valid_from | day if o.valid_from else "seit jeher" }} – {{ o.valid_to | day if o.valid_to else "heute" }}</td>
+            <td>{{ o.iban or "–" }}{% if o.bank %}<span class="block text-xs text-muted">{{ o.bank }}</span>{% endif %}</td>
+            <td class="text-right whitespace-nowrap">{% if user.has("verwalter") %}<a class="link text-sm" href="/haeuser/{{ house.id }}?eigentuemer={{ o.id }}#eigentuemer">Ändern</a>{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}<p class="empty px-6 pb-4 text-sm">Ohne Eintrag gilt der Absender aus den Einstellungen.</p>{% endif %}
+    {% if user.has("verwalter") %}
+    {% set o = edit_owner %}
+    <details class="border-t border-line px-6 py-4" {{ "open" if o }}>
+      <summary class="link cursor-pointer text-sm">{{ "Eintrag ändern" if o else "Eintrag hinzufügen" }}</summary>
+      <form method="post" action="/haeuser/{{ house.id }}/eigentuemer" class="mt-4">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        {% if o %}<input type="hidden" name="id" value="{{ o.id }}">{% endif %}
+        <div class="form-grid">
+          <div class="sm:col-span-2"><label class="field-label" for="o_name">Name oder Firma</label><input class="input" id="o_name" name="name" value="{{ o.name if o }}" maxlength="160" required></div>
+          <div><label class="field-label" for="o_role">Rolle</label><select class="input" id="o_role" name="role">{% for key, label in owner_roles.items() %}<option value="{{ key }}" {{ "selected" if o and o.role == key }}>{{ label }}</option>{% endfor %}</select></div>
+          <div><label class="field-label" for="o_from">von</label><input class="input" id="o_from" name="valid_from" type="date" value="{{ o.valid_from or '' if o }}"></div>
+          <div><label class="field-label" for="o_to">bis</label><input class="input" id="o_to" name="valid_to" type="date" value="{{ o.valid_to or '' if o }}"></div>
+          <div><label class="field-label" for="o_street">Straße und Hausnummer</label><input class="input" id="o_street" name="street" value="{{ o.street if o }}" maxlength="120"></div>
+          <div><label class="field-label" for="o_zip">PLZ</label><input class="input" id="o_zip" name="zip" value="{{ o.zip if o }}" maxlength="10"></div>
+          <div><label class="field-label" for="o_city">Ort</label><input class="input" id="o_city" name="city" value="{{ o.city if o }}" maxlength="80"></div>
+          <div><label class="field-label" for="o_phone">Telefon</label><input class="input" id="o_phone" name="phone" value="{{ o.phone if o }}" maxlength="60"></div>
+          <div><label class="field-label" for="o_email">E-Mail</label><input class="input" id="o_email" name="email" type="email" value="{{ o.email if o }}" maxlength="160"></div>
+          <div><label class="field-label" for="o_iban">IBAN</label><input class="input" id="o_iban" name="iban" value="{{ o.iban if o }}" maxlength="42"></div>
+          <div><label class="field-label" for="o_bank">Bank</label><input class="input" id="o_bank" name="bank" value="{{ o.bank if o }}" maxlength="80"></div>
+          <div class="sm:col-span-2"><label class="field-label" for="o_note">Anmerkung</label><input class="input" id="o_note" name="note" value="{{ o.note if o }}" maxlength="300" placeholder="Erbfall, Nießbrauch laut Vertrag vom …"></div>
+          <label class="flex items-center gap-2.5 self-end pb-2.5 text-sm"><input type="checkbox" name="sender" value="1" {{ "checked" if not o or o.sender }}> Absender der Abrechnungen</label>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">Speichern</button>
+          {% if o %}<a class="btn btn-quiet" href="/haeuser/{{ house.id }}#eigentuemer">Abbrechen</a>{% endif %}
+        </div>
+      </form>
+      {% if o %}
+      <form method="post" action="/haeuser/{{ house.id }}/eigentuemer/{{ o.id }}/loeschen" class="mt-3"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-remove btn-small" data-frage="Den Eintrag „{{ o.name }}“ löschen?">Eintrag löschen</button></form>
+      {% endif %}
+    </details>
+    {% endif %}
+  </div>
 </section>
 
 <section class="card mt-5">

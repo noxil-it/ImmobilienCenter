@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app import fmt, nk, rents
+from app import claims, fmt, meters, nk, rents
 
 SOON_DAYS = 90
 INDEXER_STALE_MINUTES = 10
@@ -90,7 +90,7 @@ async def items(conn: AsyncConnection, today: date, *, limit: int | None = None)
         names = ", ".join(f"{row.tenant} ({fmt.month_name(row.month)})" for row in unpaid[:2])
         hints.append(Hint("warning", f"{count} {'Miete' if count == 1 else 'Mieten'} nicht gezahlt",
                           names + (f" und {count - 2} weitere" if count > 2 else ""),
-                          f"/buchungen/mieten?monat={unpaid[0].month:%Y-%m}"))
+                          "/buchungen/offen"))
     for row in await conn.execute(text("""
             SELECT u.id, u.label, h.name, (SELECT max(p.end_on) FROM leases p WHERE p.unit_id = u.id AND p.end_on < :today) AS last_end
             FROM units u JOIN houses h ON h.id = u.house_id
@@ -100,11 +100,46 @@ async def items(conn: AsyncConnection, today: date, *, limit: int | None = None)
         since = f"seit {fmt.day(row.last_end + timedelta(days=1))}" if row.last_end else "noch kein Mietvertrag"
         hints.append(Hint("info", f"Leerstand {row.name} · {row.label}", since, f"/wohnungen/{row.id}"))
     for row in await conn.execute(text(
-            "SELECT r.id, r.title, r.due_on, h.name FROM reminders r LEFT JOIN houses h ON h.id = r.house_id "
-            "WHERE r.done_at IS NULL AND r.due_on <= :soon ORDER BY r.due_on"), {"soon": today + timedelta(days=45)}):
-        where = f"{row.name}, " if row.name else ""
+            "SELECT r.id, r.title, r.due_on, h.name, u.label FROM reminders r LEFT JOIN houses h ON h.id = r.house_id "
+            "LEFT JOIN units u ON u.id = r.unit_id WHERE r.done_at IS NULL AND r.due_on <= :soon ORDER BY r.due_on"),
+            {"soon": today + timedelta(days=45)}):
+        where = f"{row.name}{' · ' + row.label if row.label else ''}, " if row.name else ""
         hints.append(Hint(_level((row.due_on - today).days), row.title, f"{where}{_in_days(row.due_on, today)} "
                           f"({fmt.day(row.due_on)})", "/fristen", row.due_on))
+    # aus den Stammdaten abgeleitet: Energieausweis, Kündigungsausschluss, Kaution nach dem Auszug
+    for row in await conn.execute(text(
+            "SELECT id, name, energy_valid FROM houses WHERE energy_valid <= :soon ORDER BY energy_valid"),
+            {"soon": today + timedelta(days=180)}):
+        hints.append(Hint(_level((row.energy_valid - today).days), f"Energieausweis · {row.name}",
+                          f"gültig bis {fmt.day(row.energy_valid)}, {_in_days(row.energy_valid, today)}",
+                          f"/haeuser/{row.id}", row.energy_valid))
+    for row in await conn.execute(text(
+            "SELECT l.tenant, l.min_term_until, u.id AS unit_id, u.label, h.name FROM leases l "
+            "JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id "
+            "WHERE l.min_term_until BETWEEN :today AND :soon AND (l.end_on IS NULL OR l.end_on > l.min_term_until) "
+            "ORDER BY l.min_term_until"), {"today": today, "soon": today + timedelta(days=SOON_DAYS)}):
+        hints.append(Hint("info", f"Kündigungsausschluss endet · {row.tenant}",
+                          f"{row.name} · {row.label}, {_in_days(row.min_term_until, today)} "
+                          f"({fmt.day(row.min_term_until)})", f"/wohnungen/{row.unit_id}?tab=vertrag", row.min_term_until))
+    for row in await conn.execute(text(
+            "SELECT l.tenant, l.end_on, l.deposit, u.id AS unit_id, u.label, h.name FROM leases l "
+            "JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id "
+            "WHERE l.end_on < :today AND l.end_on >= :from AND l.deposit > 0 AND l.deposit_returned_on IS NULL "
+            "AND NOT l.start_unknown ORDER BY l.end_on"), {"today": today, "from": today - timedelta(days=3 * 365)}):
+        hints.append(Hint("warning" if (today - row.end_on).days > 180 else "info",
+                          f"Kaution noch nicht abgerechnet · {row.tenant}",
+                          f"{row.name} · {row.label}, Mietende {fmt.day(row.end_on)}, {fmt.eur2(row.deposit)}",
+                          f"/wohnungen/{row.unit_id}?tab=vertrag"))
+    for row in await meters.due(conn, today):
+        hints.append(Hint(_level((row.calibrated_until - today).days), f"Eichfrist · {meters.name(row)}",
+                          f"{row.house_name}, {_in_days(row.calibrated_until, today)} ({fmt.day(row.calibrated_until)})",
+                          f"/zaehler/{row.id}", row.calibrated_until))
+    owed = await claims.summary(conn, today)
+    if owed.n:
+        hints.append(Hint("warning" if owed.overdue else "info",
+                          f"{owed.n} {'Forderung' if owed.n == 1 else 'Forderungen'} offen",
+                          f"{fmt.eur2(owed.rest)}" + (f", {owed.overdue} überfällig" if owed.overdue else ""),
+                          "/buchungen/offen"))
     unassigned = (await conn.execute(text("SELECT count(*) FROM documents WHERE house_id IS NULL"))).scalar_one()
     if unassigned:
         hints.append(Hint("info", f"{fmt.number(unassigned)} {'Dokument' if unassigned == 1 else 'Dokumente'} ohne Zuordnung",

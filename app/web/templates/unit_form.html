@@ -11,11 +11,14 @@
   <div class="form-grid">
     <div><label class="field-label" for="label">Bezeichnung</label><input class="input" id="label" name="label" value="{{ f.label }}" maxlength="40" placeholder="WE 1" required autofocus></div>
     <div><label class="field-label" for="position">Lage</label><input class="input" id="position" name="position" value="{{ f.position }}" maxlength="80" placeholder="1. OG links"></div>
-    <div><label class="field-label" for="area">Wohnfläche in m²</label><input class="input" id="area" name="area" value="{{ f.area }}" inputmode="decimal" required></div>
+    <div><label class="field-label" for="kind">Art</label><select class="input" id="kind" name="kind">{% for key, label in unit_kinds.items() %}<option value="{{ key }}" {{ "selected" if (f.kind or "wohnung") == key }}>{{ label }}</option>{% endfor %}</select></div>
+    <div><label class="field-label" for="area">Fläche laut Vertrag in m²</label><input class="input" id="area" name="area" value="{{ f.area }}" inputmode="decimal" required></div>
+    <div><label class="field-label" for="area_alloc">Umlagefläche in m²</label><input class="input" id="area_alloc" name="area_alloc" value="{{ f.area_alloc }}" inputmode="decimal" placeholder="wie Vertrag"></div>
     <div><label class="field-label" for="rooms">Zimmer</label><input class="input" id="rooms" name="rooms" value="{{ f.rooms }}" inputmode="decimal"></div>
     <div><label class="field-label" for="mea">Miteigentumsanteile</label><input class="input" id="mea" name="mea" value="{{ f.mea }}" inputmode="decimal"></div>
     <div class="xl:col-span-2"><label class="field-label" for="features">Ausstattung</label><input class="input" id="features" name="features" value="{{ f.features }}" maxlength="200" placeholder="Balkon, Einbauküche"></div>
     <div><label class="field-label" for="extras">Zubehör</label><input class="input" id="extras" name="extras" value="{{ f.extras }}" maxlength="200" placeholder="Keller, Stellplatz"></div>
+    {% if siblings %}<div><label class="field-label" for="parent_id">Nebenobjekt von</label><select class="input" id="parent_id" name="parent_id"><option value="">–</option>{% for s in siblings %}<option value="{{ s.id }}" {{ "selected" if (f.parent_id | string) == (s.id | string) }}>{{ s.label }}</option>{% endfor %}</select></div>{% endif %}
   </div>
   <div class="form-actions">
     <button type="submit" class="btn btn-primary">Speichern</button>

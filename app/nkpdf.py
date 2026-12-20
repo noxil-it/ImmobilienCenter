@@ -63,11 +63,27 @@ def file_name(statement, share: nk.Share) -> str:
     return f"Nebenkostenabrechnung_{period}_{safe.strip('_')}.pdf"
 
 
+def _iban_short(iban: str) -> str:
+    """IBAN im Schreiben nur mit den letzten vier Stellen."""
+    plain = "".join(iban.split())
+    return f"{plain[:4]} … {plain[-4:]}" if len(plain) > 10 else plain
+
+
+def _time(share: nk.Share, result: nk.Result) -> str:
+    if result.mode == "monate":
+        return f"{fmt.number(share.weight, 2).removesuffix(',00')} von {fmt.number(result.weight, 2).removesuffix(',00')} Monaten"
+    return f"{share.days} von {result.days} Tagen"
+
+
+def _key_unit(key: str, result: nk.Result) -> str:
+    return "Personenmonate" if key == "personen" and result.mode == "monate" else nk.KEY_UNITS[key]
+
+
 def render(statement, share: nk.Share, result: nk.Result, sender: dict, *, receipts: list | None = None,
            today: date | None = None) -> bytes:
     """Das PDF für ein Mietverhältnis. sender: Stammdaten aus den Einstellungen (name, street, zip, city, phone,
     email, iban, bank). receipts: Positionen mit Belegnamen für die Anlage, oder None."""
-    today = today or date.today()
+    today = getattr(statement, "issued_on", None) or today or date.today()
     buffer = io.BytesIO()
     document = BaseDocTemplate(buffer, pagesize=A4, leftMargin=25 * mm, rightMargin=20 * mm, topMargin=20 * mm,
                                bottomMargin=20 * mm, title=f"Nebenkostenabrechnung {statement.house_name}",
@@ -108,7 +124,10 @@ def render(statement, share: nk.Share, result: nk.Result, sender: dict, *, recei
                                PageTemplate(id="later", frames=[frame_later], onPage=later_page)])
 
     street = statement.street or statement.house_name
-    address = [_esc(share.tenant), _esc(street), _esc(f"{statement.zip} {statement.city}".strip())]
+    to = share.address or {}
+    names = to.get("names") or [share.tenant]
+    address = [_esc(name) for name in names[:3]] + ([_esc(line) for line in to["lines"][:4]] if to.get("lines") else
+                                                    [_esc(street), _esc(f"{statement.zip} {statement.city}".strip())])
     contact = [_esc(part) for part in (sender.get("name"), sender.get("street"),
                                        " ".join(p for p in (sender.get("zip"), sender.get("city")) if p),
                                        sender.get("phone") and f"Tel. {sender['phone']}", sender.get("email")) if part]
@@ -122,12 +141,12 @@ def render(statement, share: nk.Share, result: nk.Result, sender: dict, *, recei
         f"Nebenkostenabrechnung {fmt.day(statement.period_start)} – {fmt.day(statement.period_end)}", TITLE))
     story.append(Paragraph(_esc(f"{statement.house_name} · {share.unit_label}"), BODY))
     story.append(Spacer(1, 6 * mm))
-    story.append(Paragraph(f"Guten Tag {_esc(share.tenant)},", BODY))
+    story.append(Paragraph(f"Guten Tag {_esc(' und '.join(names[:3]))},", BODY))
     story.append(Spacer(1, 2 * mm))
     partial = share.days < result.days
     story.append(Paragraph(
         "anbei erhalten Sie die Abrechnung der Betriebskosten für den oben genannten Zeitraum. "
-        + (f"Ihr Nutzungszeitraum: {fmt.day(share.start)} – {fmt.day(share.end)} ({share.days} von {result.days} Tagen). "
+        + (f"Ihr Nutzungszeitraum: {fmt.day(share.start)} – {fmt.day(share.end)} ({_time(share, result)}). "
            "Die Kosten sind entsprechend zeitanteilig berechnet." if partial
            else f"Ihr Nutzungszeitraum umfasst den gesamten Abrechnungszeitraum ({result.days} Tage)."), BODY))
     story.append(Spacer(1, 5 * mm))
@@ -136,9 +155,12 @@ def render(statement, share: nk.Share, result: nk.Result, sender: dict, *, recei
              Paragraph("Umlageschlüssel", CELL_HEAD), Paragraph("Gesamt", CELL_HEAD_RIGHT),
              Paragraph("Ihr Anteil", CELL_HEAD_RIGHT), Paragraph("Ihr Betrag", CELL_HEAD_RIGHT)]]
     for line in share.lines:
+        if not line.shown:
+            continue
         direct = line.key == "direkt"
         rows.append([Paragraph(_esc(line.name), CELL), Paragraph(fmt.eur2(line.total), CELL_RIGHT),
-                     Paragraph(f"{nk.KEYS[line.key]}" + ("" if direct else f" ({nk.KEY_UNITS[line.key]})"), CELL),
+                     Paragraph(f"{nk.KEYS[line.key]}"
+                               + ("" if direct else f" ({_esc(line.unit or _key_unit(line.key, result))})"), CELL),
                      Paragraph("–" if direct else _base(line.base_total, line.key), CELL_RIGHT),
                      Paragraph("–" if direct else _base(line.base, line.key), CELL_RIGHT),
                      Paragraph(fmt.eur2(line.amount), CELL_RIGHT)])
@@ -169,7 +191,8 @@ def render(statement, share: nk.Share, result: nk.Result, sender: dict, *, recei
 
     bank = ", ".join(part for part in (sender.get("iban") and f"IBAN {sender['iban']}", sender.get("bank")) if part)
     if balance > 0:
-        closing = "Das Guthaben überweisen wir Ihnen in den nächsten Tagen auf das uns bekannte Konto."
+        closing = ("Das Guthaben überweisen wir Ihnen in den nächsten Tagen auf "
+                   + (f"Ihr Konto {_esc(_iban_short(to['iban']))}." if to.get("iban") else "das uns bekannte Konto."))
     elif balance < 0:
         closing = ("Bitte überweisen Sie die Nachzahlung innerhalb von 30 Tagen"
                    + (f" auf das Konto {_esc(bank)}." if bank else "."))
@@ -177,6 +200,14 @@ def render(statement, share: nk.Share, result: nk.Result, sender: dict, *, recei
         closing = "Die Abrechnung ist ausgeglichen; es ist nichts zu zahlen."
     story.append(Paragraph(closing, BODY))
     story.append(Spacer(1, 2 * mm))
+    advance_from = getattr(statement, "advance_from", None)
+    if advance_from and share.advance_new:
+        story.append(Paragraph(
+            "Neuberechnung der Vorauszahlung: Aus den Kosten dieser Abrechnung"
+            + (f" und einer erwarteten Erhöhung von {fmt.number(statement.advance_pct, 1)} %" if statement.advance_pct else "")
+            + f" ergibt sich ab dem {fmt.day(advance_from)} eine monatliche Vorauszahlung von "
+              f"<b>{fmt.eur2(share.advance_new)}</b>. Bitte passen Sie Ihre Zahlung entsprechend an.", BODY))
+        story.append(Spacer(1, 2 * mm))
     story.append(Paragraph(
         "Die Belege zu dieser Abrechnung können Sie nach Absprache einsehen. Einwendungen gegen die Abrechnung sind "
         "innerhalb von zwölf Monaten nach Zugang mitzuteilen (§ 556 Abs. 3 BGB).", BODY))

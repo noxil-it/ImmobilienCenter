@@ -257,7 +257,7 @@
     @apply font-heading font-semibold tracking-tight;
   }
   .page-title {
-    @apply font-heading text-3xl font-semibold tracking-tight md:text-[2rem] md:leading-tight;
+    @apply font-heading text-3xl font-semibold tracking-tight [overflow-wrap:anywhere] md:text-[2rem] md:leading-tight;
   }
   /* Gewählter Punkt der Seitenleiste: Die Fläche ist ein eigenes Element hinter dem Text (.nav-pill), damit sie
      beim Seitenwechsel für sich vom alten zum neuen Punkt wandern kann, am Ende dieser Datei). */
@@ -348,6 +348,9 @@
   }
   /* Auswahlfeld (<select>, app.js): eigener Pfeil statt dem des Browsers, aufgeklappt dieselbe Liste wie oben. Der
      gewählte Eintrag trägt einen Haken, Gruppen (<optgroup>) eine kleine Überschrift */
+  textarea.input {
+    @apply block resize-y py-2.5 leading-relaxed;
+  }
   select.input {
     @apply cursor-pointer pr-9;
     appearance: none;
@@ -1218,14 +1221,17 @@
     @apply relative overflow-x-auto;
   }
   .card > .table-wrap .data-table :is(th, td):first-child,
+  .card > form > .table-wrap .data-table :is(th, td):first-child,
   .card > .data-table :is(th, td):first-child {
     @apply pl-6;
   }
   .card > .table-wrap .data-table :is(th, td):last-child,
+  .card > form > .table-wrap .data-table :is(th, td):last-child,
   .card > .data-table :is(th, td):last-child {
     @apply pr-6;
   }
   .card > .table-wrap .data-table tbody tr:last-child td,
+  .card > form > .table-wrap .data-table tbody tr:last-child td,
   .card > .data-table tbody tr:last-child td {
     @apply border-b-0;
   }

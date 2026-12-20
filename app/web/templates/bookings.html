@@ -10,6 +10,8 @@
   <div class="flex flex-wrap gap-3">
     <a class="btn btn-quiet" href="/buchungen/export{{ query(filters) }}">{{ icon("download", "h-4 w-4") }}CSV</a>
     <a class="btn btn-quiet" href="/buchungen/mieten">Mieten{% if unpaid %}<span class="badge badge-warn">{{ unpaid }} nicht gezahlt</span>{% endif %}</a>
+    <a class="btn btn-quiet" href="/buchungen/offen">Offene Posten{% if open_claims %}<span class="badge badge-warn">{{ open_claims }}</span>{% endif %}</a>
+    {% if user.has("verwalter") %}<a class="btn btn-quiet" href="/buchungen/import">Importieren</a>{% endif %}
     {% if user.has("verwalter") %}<a class="btn btn-primary" href="/buchungen/neu{{ query({'haus': filters.haus, 'wohnung': filters.wohnung}) }}">{{ icon("plus", "h-4 w-4") }}Buchung</a>{% endif %}
   </div>
 </header>
@@ -32,7 +34,7 @@
           <td class="whitespace-nowrap">{{ b.booked_on | day }}</td>
           <td><a class="hover:underline" href="{{ '/wohnungen/' ~ b.unit_id if b.unit_id else '/haeuser/' ~ b.house_id }}">{{ b.house_name }}{% if b.unit_label %} · {{ b.unit_label }}{% endif %}</a></td>
           <td>{{ booking_categories[b.category][0] }}{% if b.cost_type %}<span class="block text-xs text-muted">{{ b.cost_type }}</span>{% endif %}</td>
-          <td>{{ b.label }}{% if b.document_id %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="/dokumente?d={{ b.document_id }}" title="Beleg: {{ b.document_name }}" aria-label="Beleg {{ b.document_name }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}</td>
+          <td>{{ b.label }}{% if b.cost_year %} <span class="text-muted">· für {{ b.cost_year }}</span>{% endif %}{% if b.document_id %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="/dokumente?d={{ b.document_id }}" title="Beleg: {{ b.document_name }}{{ ', Seite ' ~ b.document_page if b.document_page }}" aria-label="Beleg {{ b.document_name }}">{{ icon("clip", "h-4 w-4") }}</a>{% if b.more_documents %}<span class="text-xs text-muted">+{{ b.more_documents }}</span>{% endif %}{% endif %}{% if b.split_of %} <span class="text-xs text-muted">· Teil eines Belegs</span>{% endif %}</td>
           <td>{{ b.party }}</td>
           <td class="num font-medium">{{ money(b.amount, 2) }}</td>
           <td class="text-right">{% if user.has("verwalter") %}<a class="link text-sm" href="/buchungen/{{ b.id }}/bearbeiten?zurueck={{ ('/buchungen' ~ query(filters, seite=page if page > 1 else none)) | urlencode }}">Ändern</a>{% endif %}</td>

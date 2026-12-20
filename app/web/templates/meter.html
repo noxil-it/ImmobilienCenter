@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}{{ meter_title(meter) }}{% endblock %}
+{% block content %}
+{% set can = user.has("verwalter") %}
+<header class="page-head">
+  <div>
+    <p class="text-sm text-muted"><a class="link" href="/zaehler?haus={{ meter.house_id }}">Zähler</a> › {{ meter.house_name }}{% if meter.unit_id %} › <a class="link" href="/wohnungen/{{ meter.unit_id }}">{{ meter.unit_label }}</a>{% endif %}</p>
+    <h1 class="page-title mt-2">{{ meter_title(meter) }}</h1>
+    <p class="page-sub">{{ meter_kinds[meter.kind][0] }}{% if meter.unit %} in {{ meter.unit }}{% endif %}{% if meter.number %} · Nr. {{ meter.number }}{% endif %}{% if meter.installed_on %} · eingebaut {{ meter.installed_on | day }}{% endif %}{% if meter.removed_on %} · ausgebaut {{ meter.removed_on | day }}{% endif %}{% if meter.calibrated_until %} · Eichfrist bis {{ meter.calibrated_until | day }}{% endif %}{% if meter.note %} · {{ meter.note }}{% endif %}</p>
+  </div>
+  <div class="flex flex-wrap items-center gap-3">
+    {% if meter.removed_on %}<span class="badge badge-off">ausgebaut</span>{% elif meter.calibrated_until and meter.calibrated_until < today %}<span class="badge badge-warn">Eichfrist abgelaufen</span>{% endif %}
+    {% if can %}<a class="btn btn-quiet" href="/zaehler/{{ meter.id }}/bearbeiten">Bearbeiten</a>{% endif %}
+  </div>
+</header>
+{% if error %}<p role="alert" class="notice notice-error mt-6">{{ error }}</p>{% endif %}
+{% if can %}
+<form method="post" action="/zaehler/{{ meter.id }}/ablesung" class="card mt-6 p-6" id="ablesung">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if f.reading %}<input type="hidden" name="reading" value="{{ f.reading }}">{% endif %}
+  <h2 class="heading text-lg">{{ "Ablesung ändern" if f.reading else "Ablesung erfassen" }}</h2>
+  <div class="form-grid mt-4">
+    <div><label class="field-label" for="read_on">Datum</label><input class="input" id="read_on" name="read_on" type="date" value="{{ f.read_on }}" required></div>
+    <div><label class="field-label" for="value">Stand{% if meter.unit %} in {{ meter.unit }}{% endif %}</label><input class="input" id="value" name="value" value="{{ f.value }}" inputmode="decimal" autocomplete="off" required></div>
+    <div class="sm:col-span-2"><label class="field-label" for="note">Notiz</label><input class="input" id="note" name="note" value="{{ f.note }}" maxlength="200" placeholder="Zwischenablesung, Zählerwechsel, geschätzt"></div>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">Speichern</button>
+    {% if f.reading %}<a class="btn btn-quiet" href="/zaehler/{{ meter.id }}">Abbrechen</a>{% endif %}
+  </div>
+</form>
+{% endif %}
+<section class="card mt-5">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Ablesungen</h2></div>
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="data-table [&_td]:align-middle">
+      <thead><tr><th>Datum</th><th class="num">Stand</th><th class="num">Verbrauch</th><th class="num max-md:hidden">Tage</th><th class="max-md:hidden">Notiz</th>{% if can %}<th><span class="sr-only">Ändern</span></th>{% endif %}</tr></thead>
+      <tbody>
+        {% for r in rows %}
+        <tr>
+          <td class="whitespace-nowrap">{{ r.read_on | day }}{% if r.note %}<span class="block text-xs whitespace-normal text-muted md:hidden">{{ r.note }}</span>{% endif %}</td>
+          <td class="num font-medium">{{ r.value | stand }}{% if r.document_id %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="/dokumente?d={{ r.document_id }}" title="Beleg: {{ r.document_name }}" aria-label="Beleg {{ r.document_name }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}</td>
+          <td class="num {{ 'text-danger' if r.used is not none and r.used < 0 }}">{{ r.used | stand }}</td>
+          <td class="num max-md:hidden">{{ r.days | num if r.days is not none else "–" }}</td>
+          <td class="max-md:hidden">{{ r.note }}</td>
+          {% if can %}
+          <td class="w-px">
+            <form method="post" action="/zaehler/{{ meter.id }}/ablesung/{{ r.id }}/loeschen" class="flex items-center justify-end gap-3">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <a class="link text-sm" href="/zaehler/{{ meter.id }}?ablesung={{ r.id }}#ablesung">Ändern</a>
+              <button type="submit" class="btn btn-remove btn-small" data-frage="Die Ablesung vom {{ r.read_on | day }} löschen?" aria-label="Ablesung löschen">{{ icon("trash", "h-4 w-4") }}</button>
+            </form>
+          </td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty px-6 pb-6 text-sm">Noch keine Ablesung.</p>
+  {% endif %}
+</section>
+{% endblock %}

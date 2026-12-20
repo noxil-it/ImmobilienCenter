@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Nebenkosten {{ statement.period_end.year }} · {{ statement.house_name }}{% endblock %}
+{% block content %}
+{% set can = user.has("verwalter") and not closed %}
+<header class="page-head">
+  <div>
+    <p class="text-sm text-muted"><a class="link" href="/nebenkosten">Nebenkosten</a></p>
+    <h1 class="page-title mt-2">{{ statement.house_name }}</h1>
+    <p class="page-sub">{{ statement.period_start | day }} – {{ statement.period_end | day }} · nacherfasst</p>
+  </div>
+  {% if closed %}<span class="badge badge-ok">festgehalten {{ statement.finalized_at | day }}</span>{% endif %}
+</header>
+<form method="post" action="/nebenkosten/{{ statement.id }}/nacherfassen" class="card mt-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Ergebnis wie verschickt</h2></div>
+  <div class="table-wrap">
+    <table class="data-table [&_td]:align-middle">
+      <thead><tr><th>Wohnung</th><th>Mieter</th><th class="num min-w-32">Kosten in €</th><th class="num min-w-32">Vorauszahlungen in €</th><th class="num">Ergebnis</th><th class="min-w-56">Abrechnung</th></tr></thead>
+      <tbody>
+        {% for s in shares %}
+        {% set r = stored.get(s.lease_id) %}
+        <tr>
+          <td><a class="row-link" href="/wohnungen/{{ s.unit_id }}?tab=nebenkosten">{{ s.unit_label }}</a></td>
+          <td>{{ s.tenant }}{% if s.days != (statement.period_end - statement.period_start).days + 1 %}<span class="block text-xs text-muted">{{ s.start | day }} – {{ s.end | day }}</span>{% endif %}</td>
+          <td><input class="input-cell num" name="costs_{{ s.lease_id }}" value="{{ r.costs | input_amount if r }}" inputmode="decimal" aria-label="Kosten, {{ s.tenant }}" {{ "disabled" if not can }}></td>
+          <td><input class="input-cell num" name="advances_{{ s.lease_id }}" value="{{ r.advances | input_amount if r }}" inputmode="decimal" aria-label="Vorauszahlungen, {{ s.tenant }}" {{ "disabled" if not can }}></td>
+          <td class="num font-semibold">{% if r %}<span class="{{ 'gain' if r.balance >= 0 else 'loss' }}">{{ "Guthaben" if r.balance >= 0 else "Nachzahlung" }} {{ (r.balance | abs) | eur2 }}</span>{% else %}–{% endif %}</td>
+          <td>{% if can %}<select class="input-cell" name="doc_{{ s.lease_id }}" aria-label="Abrechnung, {{ s.tenant }}"><option value="">kein Dokument</option>{% for d in documents if d.unit_id is none or d.unit_id == s.unit_id %}<option value="{{ d.id }}" {{ "selected" if r and r.document_id == d.id }}>{{ d.name }}</option>{% endfor %}</select>{% elif r and r.document_id %}<a class="link text-sm" href="/dokumente?d={{ r.document_id }}">Dokument</a>{% else %}–{% endif %}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="text-muted">Im Zeitraum gibt es kein Mietverhältnis.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if can %}
+  <div class="flex flex-wrap items-end gap-4 border-t border-line px-6 py-5">
+    <div class="min-w-44"><label class="field-label" for="issued_on">Datum der Abrechnung</label><input class="input" id="issued_on" name="issued_on" type="date" value="{{ statement.issued_on or '' }}"></div>
+    <span class="flex-1"></span>
+    <button type="submit" class="btn btn-primary">Festhalten</button>
+  </div>
+  {% endif %}
+</form>
+{% if user.has("verwalter") %}
+<div class="mt-5 flex flex-wrap gap-3">
+  {% if closed %}
+  <form method="post" action="/nebenkosten/{{ statement.id }}/oeffnen"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-quiet">Ändern</button></form>
+  {% endif %}
+  <form method="post" action="/nebenkosten/{{ statement.id }}/loeschen"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-remove" data-frage="Die nacherfasste Abrechnung löschen? Die Dokumente bleiben.">Löschen</button></form>
+</div>
+{% endif %}
+{% endblock %}

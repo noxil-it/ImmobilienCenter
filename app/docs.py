@@ -42,9 +42,19 @@ def highlight(snippet: str | None) -> Markup:
     return Markup(safe.replace(MARK_OPEN, "<mark>").replace(MARK_CLOSE, "</mark>"))
 
 
+# Belege, die noch zu buchen sind: Rechnungen und Bescheide ohne Buchung, die an keiner Abrechnung hängen und nicht
+# als „bewusst nicht gebucht“ gekennzeichnet sind
+UNBOOKED = ("d.category IN ('rechnung', 'bescheid') AND d.no_booking IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.document_id = d.id) "
+            "AND NOT EXISTS (SELECT 1 FROM booking_documents bd WHERE bd.document_id = d.id) "
+            "AND NOT EXISTS (SELECT 1 FROM nk_positions np WHERE np.document_id = d.id)")
+
+
 def _filters(*, houses: list[int], unit_id: int | None, categories: list[str], years: list[int], params: dict,
-             unassigned: bool = False) -> str:
+             unassigned: bool = False, unbooked: bool = False) -> str:
     where = " AND d.house_id IS NULL" if unassigned else ""
+    if unbooked:
+        where += f" AND {UNBOOKED}"
     if houses:
         where += " AND d.house_id = ANY(:houses)"
         params["houses"] = houses
@@ -62,12 +72,13 @@ def _filters(*, houses: list[int], unit_id: int | None, categories: list[str], y
 
 async def search(conn: AsyncConnection, query: str, *, houses: list[int] | None = None, unit_id: int | None = None,
                  categories: list[str] | None = None, years: list[int] | None = None, ocr: bool = True,
-                 unassigned: bool = False, sort: str = "relevanz", offset: int = 0, limit: int = PAGE_SIZE) -> dict:
+                 unassigned: bool = False, unbooked: bool = False, sort: str = "relevanz", offset: int = 0,
+                 limit: int = PAGE_SIZE) -> dict:
     """Treffer (oder ohne Eingabe: alle Dokumente) nach Filter, dazu ihre Zahl und die Zahlen je Filterwert."""
     expression = tsquery(query)
     params: dict = {"tsq": expression or "x", "like": f"%{query.strip()}%", "limit": limit, "offset": offset}
     filters = _filters(houses=houses or [], unit_id=unit_id, categories=categories or [], years=years or [], params=params,
-                       unassigned=unassigned)
+                       unassigned=unassigned, unbooked=unbooked)
     if expression:
         matched = f"""
             WITH q AS (SELECT to_tsquery('german', :tsq) AS query),
@@ -97,7 +108,7 @@ async def search(conn: AsyncConnection, query: str, *, houses: list[int] | None 
                ELSE left(first.body, 220) END AS snippet
         FROM (
           SELECT d.id, d.name, d.ext, d.path, d.share_id, d.size_bytes, d.pages, d.state, d.category, d.doc_date,
-                 d.mtime, d.house_id, d.unit_id, d.assigned, m.page AS hit_page, h.name AS house_name,
+                 d.mtime, d.house_id, d.unit_id, d.assigned, d.no_booking, m.page AS hit_page, h.name AS house_name,
                  u.label AS unit_label, s.host, s.share, s.subfolder,
                  (SELECT b.amount FROM bookings b WHERE b.document_id = d.id ORDER BY b.id LIMIT 1) AS booking_amount
           FROM matched m JOIN documents d ON d.id = m.id
@@ -207,7 +218,7 @@ async def folder_files(conn: AsyncConnection, root: str, folder: str, *, offset:
     source = (f"FROM documents d LEFT JOIN houses h ON h.id = d.house_id LEFT JOIN units u ON u.id = d.unit_id "
               f"WHERE {_root(root, params)} AND {DIR} = :dir")
     rows = (await conn.execute(text(
-        "SELECT d.id, d.name, d.ext, d.pages, d.state, d.category, d.doc_date, d.mtime, d.house_id, d.unit_id, "
+        "SELECT d.id, d.name, d.ext, d.pages, d.state, d.category, d.doc_date, d.mtime, d.house_id, d.unit_id, d.no_booking, "
         "NULL::int AS hit_page, NULL::text AS snippet, h.name AS house_name, u.label AS unit_label, "
         "(SELECT b.amount FROM bookings b WHERE b.document_id = d.id ORDER BY b.id LIMIT 1) AS booking_amount "
         f"{source} ORDER BY lower(d.name), d.id LIMIT :limit OFFSET :offset"),
@@ -228,6 +239,7 @@ async def get(conn: AsyncConnection, document_id: int):
         SELECT d.*, h.name AS house_name, u.label AS unit_label, s.name AS share_name, s.host, s.share, s.subfolder,
                (SELECT l.tenant FROM leases l WHERE l.unit_id = d.unit_id AND (l.end_on IS NULL OR l.end_on >= current_date)
                 ORDER BY l.start_on LIMIT 1) AS tenant,
+               (SELECT l.tenant FROM leases l WHERE l.id = d.lease_id) AS lease_tenant,
                EXISTS (SELECT 1 FROM document_thumbs t WHERE t.document_id = d.id) AS has_thumb
         FROM documents d LEFT JOIN houses h ON h.id = d.house_id LEFT JOIN units u ON u.id = d.unit_id
         LEFT JOIN shares s ON s.id = d.share_id WHERE d.id = :id"""), {"id": document_id})).one_or_none()
@@ -235,13 +247,15 @@ async def get(conn: AsyncConnection, document_id: int):
 
 async def linked_bookings(conn: AsyncConnection, document_id: int) -> list:
     return (await conn.execute(text(
-        "SELECT id, booked_on, label, amount FROM bookings WHERE document_id = :id ORDER BY booked_on"),
+        "SELECT id, booked_on, label, amount FROM bookings WHERE document_id = :id OR id IN "
+        "(SELECT booking_id FROM booking_documents WHERE document_id = :id) ORDER BY booked_on, id"),
         {"id": document_id})).all()
 
 
 async def for_unit(conn: AsyncConnection, unit_id: int, limit: int = 6) -> tuple[list, int]:
     rows = (await conn.execute(text(
         "SELECT d.id, d.name, d.ext, d.category, d.pages, d.doc_date, d.mtime, d.state, d.path, d.share_id, "
+        "(SELECT l.tenant FROM leases l WHERE l.id = d.lease_id) AS lease_tenant, "
         "EXISTS (SELECT 1 FROM bookings b WHERE b.document_id = d.id) AS booked FROM documents d "
         "WHERE d.unit_id = :u ORDER BY coalesce(d.doc_date, d.mtime::date, d.added_at::date) DESC NULLS LAST, d.name "
         "LIMIT :limit"), {"u": unit_id, "limit": limit})).all()
@@ -260,18 +274,22 @@ async def pick_list(conn: AsyncConnection, house_id: int, query: str = "", limit
 
 
 async def assign(conn: AsyncConnection, document_id: int, *, house_id: int | None, unit_id: int | None,
-                 category: str, doc_date: date | None) -> None:
-    """Von Hand zuordnen; der Abgleich lässt die Zuordnung danach in Ruhe."""
+                 category: str, doc_date: date | None, lease_id: int | None = None) -> None:
+    """Von Hand zuordnen; der Abgleich lässt die Zuordnung danach in Ruhe. Ein Mietverhältnis bestimmt die Wohnung."""
     if category not in CATEGORIES:
         raise Invalid("Unbekannte Art.")
+    if lease_id is not None:
+        unit_id = (await conn.execute(text("SELECT unit_id FROM leases WHERE id = :l"), {"l": lease_id})).scalar_one_or_none()
+        if unit_id is None:
+            raise Invalid("Dieses Mietverhältnis gibt es nicht.")
     if unit_id is not None:
         house_id = (await conn.execute(text("SELECT house_id FROM units WHERE id = :u"), {"u": unit_id})).scalar_one_or_none()
         if house_id is None:
             raise Invalid("Diese Wohnung gibt es nicht.")
     await conn.execute(text(
-        "UPDATE documents SET house_id = (SELECT id FROM houses WHERE id = :h), unit_id = :u, category = :c, "
-        "doc_date = :d, assigned = 'manual', category_manual = true WHERE id = :id"),
-        {"id": document_id, "h": house_id, "u": unit_id, "c": category, "d": doc_date})
+        "UPDATE documents SET house_id = (SELECT id FROM houses WHERE id = :h), unit_id = :u, lease_id = :l, "
+        "category = :c, doc_date = :d, assigned = 'manual', category_manual = true WHERE id = :id"),
+        {"id": document_id, "h": house_id, "u": unit_id, "l": lease_id, "c": category, "d": doc_date})
 
 
 def safe_name(name: str) -> str:
@@ -346,4 +364,15 @@ async def counts(conn: AsyncConnection):
     return (await conn.execute(text(
         "SELECT count(*) AS total, count(*) FILTER (WHERE state = 'pending') AS pending, "
         "count(*) FILTER (WHERE state = 'error') AS failed, count(*) FILTER (WHERE house_id IS NULL) AS unassigned, "
-        "max(indexed_at) AS indexed_at FROM documents"))).one()
+        f"count(*) FILTER (WHERE {UNBOOKED}) AS unbooked, max(indexed_at) AS indexed_at FROM documents d"))).one()
+
+
+async def set_no_booking(conn: AsyncConnection, document_id: int, reason: str | None, user_id: int | None) -> None:
+    """Einen Beleg als geprüft und bewusst nicht gebucht kennzeichnen (reason: der Grund, auch leer) oder das
+    Kennzeichen wieder nehmen (None)."""
+    found = (await conn.execute(text(
+        "UPDATE documents SET no_booking = :r, no_booking_by = :u WHERE id = :id RETURNING id"),
+        {"r": None if reason is None else reason.strip()[:300], "u": None if reason is None else user_id,
+         "id": document_id})).first()
+    if found is None:
+        raise Invalid("Dieses Dokument gibt es nicht.")

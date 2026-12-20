@@ -181,7 +181,9 @@ async def largest_expenses(conn: AsyncConnection, start: date, end: date, *, hou
 
 
 LIST_COLUMNS = ("b.id, b.booked_on, b.house_id, b.unit_id, b.lease_id, b.category, b.amount, b.rent_cold, b.rent_nk, "
-                "b.rent_heat, b.rent_month, b.label, b.party, b.cost_type_id, b.document_id, h.name AS house_name, "
+                "b.rent_heat, b.rent_month, b.label, b.party, b.cost_type_id, b.document_id, b.cost_year, b.split_of, "
+                "b.document_page, (SELECT count(*) FROM booking_documents x WHERE x.booking_id = b.id) AS more_documents, "
+                "h.name AS house_name, "
                 "u.label AS unit_label, c.name AS cost_type, d.name AS document_name")
 LIST_FROM = ("FROM bookings b JOIN houses h ON h.id = b.house_id LEFT JOIN units u ON u.id = b.unit_id "
              "LEFT JOIN cost_types c ON c.id = b.cost_type_id LEFT JOIN documents d ON d.id = b.document_id")
@@ -229,8 +231,12 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, booked_on: date
                unit_id: int | None, category: str, amount: Decimal | None, label: str, party: str,
                cost_type_id: int | None = None, document_id: int | None = None, user_id: int | None = None,
                rent_cold: Decimal | None = None, rent_nk: Decimal | None = None, rent_heat: Decimal | None = None,
-               rent_month: date | None = None) -> int:
+               rent_month: date | None = None, credit: bool = False, cost_year: int | None = None,
+               document_page: int | None = None, split_of: int | None = None) -> int:
     """Buchung anlegen oder ändern. amount ist der Betrag ohne Vorzeichen; das Vorzeichen folgt aus der Art.
+
+    credit kehrt es um: die Gutschrift eines Versorgers bei einer Ausgabe, die Rückzahlung bei einer Einnahme (nicht
+    bei der Miete). cost_year ist das Abrechnungsjahr von Betriebskosten, wenn es nicht das Jahr des Datums ist.
 
     Bei „miete“ teilt sich der Betrag in Kaltmiete und Vorauszahlungen. Fehlt die Aufteilung, wird sie aus dem
     laufenden Vertrag der Wohnung genommen (im Verhältnis seiner Miete)."""
@@ -252,7 +258,7 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, booked_on: date
             raise estate.Invalid("Eine Miete gehört zu einer Wohnung. Bitte die Wohnung wählen.")
         rent_month = fmt.month_start(rent_month or booked_on)
         lease = (await conn.execute(text(
-            "SELECT l.id FROM leases l WHERE l.unit_id = :u AND l.start_on <= :end "
+            "SELECT l.id FROM leases l WHERE l.unit_id = :u AND l.start_on <= :end AND NOT l.start_unknown "
             "AND (l.end_on IS NULL OR l.end_on >= :start) ORDER BY l.start_on DESC LIMIT 1"),
             {"u": unit_id, "start": rent_month, "end": fmt.month_end(rent_month)})).scalar_one_or_none()
         lease_id = lease
@@ -267,7 +273,7 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, booked_on: date
                 raise estate.Invalid("Bitte den Betrag angeben.")
             amount = fmt.cents(amount)
             due = await estate.terms_at(conn, lease, rent_month) if lease else None
-            total = (due.cold + due.nk + due.heat) if due else ZERO
+            total = (due.cold + due.extra + due.nk + due.heat) if due else ZERO
             if total > 0:
                 rent_nk = fmt.cents(amount * due.nk / total)
                 rent_heat = fmt.cents(amount * due.heat / total)
@@ -284,11 +290,19 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, booked_on: date
     if amount is None or amount <= 0:
         raise estate.Invalid("Bitte einen Betrag größer als 0 angeben.")
     if category != "betriebskosten":
-        cost_type_id = None
+        cost_type_id = cost_year = None
+    if cost_year is not None and not 1950 <= cost_year <= 2200:
+        raise estate.Invalid("Bitte das Abrechnungsjahr vierstellig angeben.")
+    if cost_year == booked_on.year:
+        cost_year = None
+    signed = fmt.cents(amount) if income else -fmt.cents(amount)
+    if credit and category != "miete":
+        signed = -signed
     values = {"on": booked_on, "house": house_id, "unit": unit_id, "lease": lease_id, "category": category,
-              "amount": fmt.cents(amount) if income else -fmt.cents(amount), "cold": rent_cold, "nk": rent_nk,
+              "amount": signed, "cold": rent_cold, "nk": rent_nk,
               "heat": rent_heat, "month": rent_month, "label": label.strip(), "party": party.strip(),
-              "cost_type": cost_type_id, "document": document_id}
+              "cost_type": cost_type_id, "document": document_id, "cost_year": cost_year,
+              "page": document_page if document_id and document_page and document_page > 0 else None}
     if category == "miete" and lease_id is not None:
         # eine Miete von Hand: Der Monat ist damit bezahlt
         await conn.execute(text("DELETE FROM rent_unpaid WHERE lease_id = :l AND month = :m"),
@@ -296,15 +310,53 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, booked_on: date
     if booking_id is None:
         return (await conn.execute(text(
             "INSERT INTO bookings (booked_on, house_id, unit_id, lease_id, category, amount, rent_cold, rent_nk, "
-            "rent_heat, rent_month, label, party, cost_type_id, document_id, created_by) VALUES (:on, :house, :unit, "
-            ":lease, :category, :amount, :cold, :nk, :heat, :month, :label, :party, :cost_type, :document, :user) "
-            "RETURNING id"), {**values, "user": user_id})).scalar_one()
+            "rent_heat, rent_month, label, party, cost_type_id, document_id, cost_year, document_page, split_of, "
+            "created_by) VALUES (:on, :house, :unit, :lease, :category, :amount, :cold, :nk, :heat, :month, :label, "
+            ":party, :cost_type, :document, :cost_year, :page, :split, :user) "
+            "RETURNING id"), {**values, "user": user_id, "split": split_of})).scalar_one()
     await conn.execute(text(
         "UPDATE bookings SET booked_on = :on, house_id = :house, unit_id = :unit, lease_id = :lease, "
         "category = :category, amount = :amount, rent_cold = :cold, rent_nk = :nk, rent_heat = :heat, "
         "rent_month = :month, label = :label, party = :party, cost_type_id = :cost_type, document_id = :document, "
-        "auto = false WHERE id = :id"), {**values, "id": booking_id})  # von Hand geändert: folgt nicht mehr dem Vertrag
+        "cost_year = :cost_year, document_page = :page, auto = false WHERE id = :id"), {**values, "id": booking_id})  # von Hand geändert: folgt nicht mehr dem Vertrag
     return booking_id
+
+
+async def parts(conn: AsyncConnection, row) -> list:
+    """Die anderen Buchungen, die aus demselben Beleg aufgeteilt wurden."""
+    head = row.split_of or row.id
+    return (await conn.execute(text(
+        "SELECT b.id, b.category, b.amount, b.label, b.document_page, c.name AS cost_type FROM bookings b "
+        "LEFT JOIN cost_types c ON c.id = b.cost_type_id WHERE (b.split_of = :head OR b.id = :head) AND b.id <> :id "
+        "ORDER BY b.id"), {"head": head, "id": row.id})).all()
+
+
+async def documents(conn: AsyncConnection, booking_id: int) -> list:
+    """Weitere Belege einer Buchung (Korrekturrechnung, Änderungsbescheid)."""
+    return (await conn.execute(text(
+        "SELECT d.id, d.name, d.ext, x.page FROM booking_documents x JOIN documents d ON d.id = x.document_id "
+        "WHERE x.booking_id = :b ORDER BY d.name"), {"b": booking_id})).all()
+
+
+async def add_document(conn: AsyncConnection, booking_id: int, document_id: int, page: int | None) -> None:
+    """Einen Beleg anhängen; der erste steht an der Buchung selbst."""
+    page = page if page and page > 0 else None
+    main = (await conn.execute(text("SELECT document_id FROM bookings WHERE id = :b"), {"b": booking_id})).one_or_none()
+    if main is None or not (await conn.execute(text("SELECT 1 FROM documents WHERE id = :d"), {"d": document_id})).first():
+        raise estate.Invalid("Diesen Beleg gibt es nicht.")
+    if main.document_id is None:
+        await conn.execute(text("UPDATE bookings SET document_id = :d, document_page = :p WHERE id = :b"),
+                           {"b": booking_id, "d": document_id, "p": page})
+    elif main.document_id != document_id:
+        await conn.execute(text(
+            "INSERT INTO booking_documents (booking_id, document_id, page) VALUES (:b, :d, :p) "
+            "ON CONFLICT (booking_id, document_id) DO UPDATE SET page = excluded.page"),
+            {"b": booking_id, "d": document_id, "p": page})
+
+
+async def remove_document(conn: AsyncConnection, booking_id: int, document_id: int) -> None:
+    await conn.execute(text("DELETE FROM booking_documents WHERE booking_id = :b AND document_id = :d"),
+                       {"b": booking_id, "d": document_id})
 
 
 async def delete(conn: AsyncConnection, booking_id: int, user_id: int | None = None) -> None:
@@ -361,8 +413,12 @@ def period(key: str, today: date, earliest: date | None) -> Period:
                   (fmt.add_months(start, -12), start - timedelta(days=1)), options)
 
 
-async def earliest(conn: AsyncConnection) -> date | None:
-    """Der früheste Tag, zu dem es etwas gibt: Kauf eines Hauses, Mietbeginn oder Buchung."""
+async def earliest(conn: AsyncConnection, house_id: int | None = None) -> date | None:
+    """Beginn des Zeitraums „Gesamt“: je Haus „Auswertung ab“, sonst der früheste Tag, zu dem es etwas gibt (Kauf,
+    Mietbeginn oder Buchung); über alle Häuser der früheste davon."""
     return (await conn.execute(text(
-        "SELECT least((SELECT min(purchased_on) FROM houses), (SELECT min(booked_on) FROM bookings), "
-        "(SELECT min(start_on) FROM leases))"))).scalar_one()
+        "SELECT min(coalesce(h.stats_from, least(h.purchased_on, "
+        "(SELECT min(b.booked_on) FROM bookings b WHERE b.house_id = h.id), "
+        "(SELECT min(l.start_on) FROM leases l JOIN units u ON u.id = l.unit_id WHERE u.house_id = h.id "
+        "AND NOT l.start_unknown)))) FROM houses h WHERE CAST(:h AS bigint) IS NULL OR h.id = :h"),
+        {"h": house_id})).scalar_one()

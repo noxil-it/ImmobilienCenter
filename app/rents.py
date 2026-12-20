@@ -16,7 +16,8 @@ from app import fmt
 # Was laut Vertrag fällig ist: je Vertrag und Monat bis :until, mit der Miete, die am Monatsersten gilt
 EXPECTED = """
     SELECT l.id AS lease_id, l.unit_id, u.house_id, l.tenant, m.month, greatest(l.start_on, m.month) AS first_day,
-           round(t.cold * s.share, 2) AS cold, round(t.nk * s.share, 2) AS nk, round(t.heat * s.share, 2) AS heat
+           round((t.cold + t.extra) * s.share, 2) AS cold, round(t.nk * s.share, 2) AS nk,
+           round(t.heat * s.share, 2) AS heat
     FROM leases l JOIN units u ON u.id = l.unit_id
     CROSS JOIN LATERAL (
         SELECT g::date AS month, (g + interval '1 month' - interval '1 day')::date AS last
@@ -24,13 +25,13 @@ EXPECTED = """
                              date_trunc('month', least(coalesce(l.end_on, CAST(:until AS date)),
                                                        CAST(:until AS date))::timestamp), interval '1 month') g) m
     CROSS JOIN LATERAL (
-        SELECT t.cold, t.nk, t.heat FROM lease_terms t WHERE t.lease_id = l.id
+        SELECT t.cold, t.extra, t.nk, t.heat FROM lease_terms t WHERE t.lease_id = l.id
         ORDER BY (t.valid_from <= m.month) DESC, CASE WHEN t.valid_from <= m.month THEN t.valid_from END DESC,
                  t.valid_from LIMIT 1) t
     CROSS JOIN LATERAL (
         SELECT (least(coalesce(l.end_on, m.last), m.last) - greatest(l.start_on, m.month) + 1)::numeric
                / (m.last - m.month + 1) AS share) s
-    WHERE t.cold + t.nk + t.heat > 0
+    WHERE t.cold + t.extra + t.nk + t.heat > 0 AND NOT l.start_unknown
 """
 LOCK = 20261220  # nur ein Abgleich zur selben Zeit
 

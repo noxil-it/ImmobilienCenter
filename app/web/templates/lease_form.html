@@ -14,21 +14,43 @@
     <div><label class="field-label" for="email">E-Mail</label><input class="input" id="email" name="email" type="email" value="{{ f.email }}" maxlength="160"></div>
     <div><label class="field-label" for="phone">Telefon</label><input class="input" id="phone" name="phone" value="{{ f.phone }}" maxlength="60"></div>
     <div><label class="field-label" for="persons">Personen im Haushalt</label><input class="input" id="persons" name="persons" value="{{ f.persons }}" inputmode="numeric" maxlength="2"></div>
+    <div><label class="field-label" for="iban">IBAN des Mieters</label><input class="input" id="iban" name="iban" value="{{ f.iban }}" maxlength="42"></div>
+    <div><label class="field-label" for="bank">Bank</label><input class="input" id="bank" name="bank" value="{{ f.bank }}" maxlength="80"></div>
+    <div class="sm:col-span-2"><label class="field-label" for="new_address">Anschrift nach dem Auszug</label><input class="input" id="new_address" name="new_address" value="{{ f.new_address }}" maxlength="200" placeholder="Straße 1, 12345 Ort"></div>
   </div>
   <h2 class="heading mt-8 text-lg">Vertrag</h2>
   <div class="form-grid mt-4">
-    <div><label class="field-label" for="start_on">Mietbeginn</label><input class="input" id="start_on" name="start_on" type="date" value="{{ f.start_on }}" required></div>
+    <div><label class="field-label" for="start_on">Mietbeginn</label><input class="input" id="start_on" name="start_on" type="date" value="{{ f.start_on }}"><label class="mt-2 flex items-center gap-2 text-sm text-muted"><input type="checkbox" name="start_unknown" value="1" {{ "checked" if f.start_unknown }}> Beginn unbekannt (Vormieter)</label></div>
     <div><label class="field-label" for="end_on">Mietende</label><input class="input" id="end_on" name="end_on" type="date" value="{{ f.end_on }}"></div>
     <div><label class="field-label" for="rent_type">Mietart</label><select class="input" id="rent_type" name="rent_type">{% for key, label in rent_types.items() %}<option value="{{ key }}" {{ "selected" if f.rent_type == key }}>{{ label }}</option>{% endfor %}</select></div>
     <div><label class="field-label" for="notice_months">Kündigungsfrist in Monaten</label><input class="input" id="notice_months" name="notice_months" value="{{ f.notice_months }}" inputmode="numeric" maxlength="2"></div>
-    <div><label class="field-label" for="deposit">Kaution in €</label><input class="input" id="deposit" name="deposit" value="{{ f.deposit }}" inputmode="decimal"></div>
-    <div><label class="field-label" for="deposit_note">Kaution hinterlegt als</label><input class="input" id="deposit_note" name="deposit_note" value="{{ f.deposit_note }}" maxlength="120" placeholder="Sparbuch"></div>
-    <div class="sm:col-span-2"><label class="field-label" for="notes">Notizen</label><input class="input" id="notes" name="notes" value="{{ f.notes }}" maxlength="500"></div>
+    <div><label class="field-label" for="min_term_until">Kündigungsausschluss bis</label><input class="input" id="min_term_until" name="min_term_until" type="date" value="{{ f.min_term_until }}"></div>
+  </div>
+  <h2 class="heading mt-8 text-lg">Kündigung und Ende</h2>
+  <div class="form-grid mt-4">
+    <div><label class="field-label" for="terminated_on">Kündigung vom</label><input class="input" id="terminated_on" name="terminated_on" type="date" value="{{ f.terminated_on }}"></div>
+    <div><label class="field-label" for="terminated_by">Gekündigt durch</label><select class="input" id="terminated_by" name="terminated_by">{% for key, label in terminated_by.items() %}<option value="{{ key }}" {{ "selected" if (f.terminated_by or "") == key }}>{{ label }}</option>{% endfor %}</select></div>
+    <div><label class="field-label" for="end_reason">Grund</label><input class="input" id="end_reason" name="end_reason" value="{{ f.end_reason }}" maxlength="200" placeholder="Eigenbedarf, Zahlungsverzug"></div>
+    <div><label class="field-label" for="legal_ref">Rechtsstreit</label><input class="input" id="legal_ref" name="legal_ref" value="{{ f.legal_ref }}" maxlength="200" placeholder="Gericht, Aktenzeichen, Räumungsfrist"></div>
+  </div>
+  <h2 class="heading mt-8 text-lg">Kaution</h2>
+  <div class="form-grid mt-4">
+    <div><label class="field-label" for="deposit">Betrag in €</label><input class="input" id="deposit" name="deposit" value="{{ f.deposit }}" inputmode="decimal"></div>
+    <div><label class="field-label" for="deposit_kind">Art</label><select class="input" id="deposit_kind" name="deposit_kind">{% for key, label in deposit_kinds.items() %}<option value="{{ key }}" {{ "selected" if (f.deposit_kind or "") == key }}>{{ label }}</option>{% endfor %}</select></div>
+    <div><label class="field-label" for="deposit_account">Konto</label><input class="input" id="deposit_account" name="deposit_account" value="{{ f.deposit_account }}" maxlength="120" placeholder="Bank, Kontonummer"></div>
+    <div><label class="field-label" for="deposit_received_on">Eingang am</label><input class="input" id="deposit_received_on" name="deposit_received_on" type="date" value="{{ f.deposit_received_on }}"></div>
+    <div><label class="field-label" for="deposit_interest">Zinsen bisher in €</label><input class="input" id="deposit_interest" name="deposit_interest" value="{{ f.deposit_interest }}" inputmode="decimal"></div>
+    <div><label class="field-label" for="deposit_returned_on">Zurückgezahlt am</label><input class="input" id="deposit_returned_on" name="deposit_returned_on" type="date" value="{{ f.deposit_returned_on }}"></div>
+    <div><label class="field-label" for="deposit_returned">Rückzahlung in €</label><input class="input" id="deposit_returned" name="deposit_returned" value="{{ f.deposit_returned }}" inputmode="decimal"></div>
+    <div><label class="field-label" for="deposit_note">Anmerkung</label><input class="input" id="deposit_note" name="deposit_note" value="{{ f.deposit_note }}" maxlength="500"></div>
+  </div>
+  <div class="form-grid mt-8">
+    <div class="sm:col-span-2 xl:col-span-3"><label class="field-label" for="notes">Notizen</label><textarea class="input" id="notes" name="notes" rows="5" maxlength="4000">{{ f.notes }}</textarea></div>
   </div>
   {% if not lease %}
   <h2 class="heading mt-8 text-lg">Miete ab Mietbeginn</h2>
   <div class="form-grid mt-4">
-    <div><label class="field-label" for="cold">Kaltmiete in €</label><input class="input" id="cold" name="cold" value="{{ f.cold }}" inputmode="decimal" required></div>
+    <div><label class="field-label" for="cold">Kaltmiete in €</label><input class="input" id="cold" name="cold" value="{{ f.cold }}" inputmode="decimal"></div>
     <div><label class="field-label" for="nk">Nebenkosten-Vorauszahlung in €</label><input class="input" id="nk" name="nk" value="{{ f.nk }}" inputmode="decimal"></div>
     <div><label class="field-label" for="heat">Heizkosten-Vorauszahlung in €</label><input class="input" id="heat" name="heat" value="{{ f.heat }}" inputmode="decimal"></div>
   </div>

@@ -16,7 +16,7 @@ from pathlib import Path
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
-from app import estate, fmt, ledger, nk, rents, stammdaten
+from app import claims, estate, fmt, ledger, meters, nk, rents, stammdaten
 from app.config import get_settings
 
 # Haus -> (Straße, PLZ, Ort, Baujahr, gekauft, Kaufpreis, Wohnungen)
@@ -175,6 +175,104 @@ async def fill(conn: AsyncConnection, today: date) -> None:
         "('Zählerstände ablesen', :c, :h0, 12, 'Wasser und Heizung')"),
         {"a": today + timedelta(days=24), "b": today + timedelta(days=61), "c": today - timedelta(days=3),
          "h0": house_ids[0], "h1": house_ids[1]})
+    await zaehler(conn, today)
+    await ausbau(conn, today, house_ids)
+
+
+async def ausbau(conn: AsyncConnection, today: date, house_ids: list[int]) -> None:
+    """Stammdaten zum ersten Haus, Eigentümer im Zeitverlauf, Personen eines Mietverhältnisses, eine Forderung."""
+    first = house_ids[0]
+    await conn.execute(text(
+        "UPDATE houses SET land_register = 'Leipzig Blatt 4711, Flur 12, Flurstück 88/3', plot_area = 612, "
+        "tax_value = 412000, tax_base = 127.72, tax_ref = '232/104/01234', energy_kind = 'verbrauch', "
+        "energy_issued = :issued, energy_valid = :valid, heating = 'Gas-Zentralheizung, Brennwert' WHERE id = :h"),
+        {"h": first, "issued": date(today.year - 10, today.month, 1) + timedelta(days=120),
+         "valid": date(today.year, today.month, 1) + timedelta(days=120)})
+    await estate.save_owner(conn, first, None, role="eigentum", valid_from=None, valid_to=date(today.year - 3, 12, 31),
+                            sender=True, name="Gerda Musterhof", street="Parkweg 8", zip="04155", city="Leipzig",
+                            iban="DE00 1111 1111 1111 1111 11", bank="Musterbank Leipzig", note="verstorben")
+    await estate.save_owner(conn, first, None, role="eigentum", valid_from=date(today.year - 2, 1, 1), valid_to=None,
+                            sender=True, name="Erbengemeinschaft Musterhof", street="Beispielallee 3", zip="04109",
+                            city="Leipzig", iban="DE00 2222 2222 2222 2222 22", bank="Musterbank Leipzig",
+                            note="Erbfall, Grundbuch berichtigt")
+    lease = (await conn.execute(text(
+        "SELECT l.id, l.unit_id, l.tenant, l.start_on FROM leases l JOIN units u ON u.id = l.unit_id "
+        "WHERE u.house_id = :h AND l.tenant = 'Familie Aydın'"), {"h": first})).one_or_none()
+    if lease is not None:
+        for name, born, party in (("Deniz Aydın", date(1986, 4, 12), True), ("Elif Aydın", date(1988, 9, 3), True),
+                                  ("Mert Aydın", date(2015, 1, 20), False), ("Lale Aydın", date(2018, 6, 7), False)):
+            await estate.save_tenant(conn, lease.id, None, name=name, born_on=born, phone="", email="", party=party,
+                                     note="")
+        await conn.execute(text(
+            "UPDATE leases SET iban = 'DE00 3333 3333 3333 3333 33', bank = 'Sparkasse Leipzig', "
+            "deposit_kind = 'sparbuch', deposit_received_on = start_on, min_term_until = :until WHERE id = :l"),
+            {"l": lease.id, "until": lease.start_on.replace(year=lease.start_on.year + 2)})
+    former = (await conn.execute(text(
+        "SELECT l.id FROM leases l JOIN units u ON u.id = l.unit_id WHERE u.house_id = :h AND l.tenant = 'Jonas Sommer'"),
+        {"h": first})).scalar_one_or_none()
+    if former is not None:
+        await claims.save(conn, None, house_id=None, unit_id=None, lease_id=former, debtor="", kind="schaden",
+                          label="Parkett im Wohnzimmer, Übergabeprotokoll", amount=D("640"),
+                          due_on=today - timedelta(days=40), level=2, reference="", note="Ratenzahlung angeboten")
+        await conn.execute(text(
+            "UPDATE leases SET new_address = 'Hafenstraße 5, 04179 Leipzig', terminated_by = 'mieter', "
+            "terminated_on = end_on - 92, deposit_kind = 'sparbuch', deposit_returned_on = end_on + 60, "
+            "deposit_returned = deposit - 300 WHERE id = :l"), {"l": former})
+
+
+# Zähler je Wohnung: (Art, Bezeichnung, Verbrauch im Jahr je m² Wohnfläche)
+UNIT_METERS = (("wasser_kalt", "Bad", "0.55"), ("wasser_warm", "Bad", "0.30"), ("waerme", "", "85"))
+
+
+async def zaehler(conn: AsyncConnection, today: date) -> None:
+    """Zähler mit Ständen zum Ende der letzten vier Jahre: je Haus Hauptwasserzähler und Allgemeinstrom, je Wohnung
+    Kaltwasser, Warmwasser und Wärmemenge. Zog im Zeitraum ein Mieter aus, gibt es dazu eine Zwischenablesung."""
+    rnd = random.Random(11)
+    days = [date(today.year - back, 12, 31) for back in (4, 3, 2, 1)]
+    installed = date(today.year - 5, 3, 1)
+    calibrated = date(installed.year + 6, 12, 31)
+    rows = []
+
+    async def meter(house_id: int, unit_id: int | None, kind: str, label: str, value: D, used: list[D],
+                    until: date | None = None, moves: tuple = ()) -> None:
+        meter_id = await meters.save(conn, None, house_id=house_id, unit_id=unit_id, kind=kind, label=label,
+                                     number=str(rnd.randint(10_000_000, 99_999_999)), installed_on=installed,
+                                     calibrated_until=until)
+        rows.append({"m": meter_id, "d": days[0], "v": value, "n": ""})
+        for before, day, part in zip(days, days[1:], used, strict=False):
+            for move in moves:
+                if before < move < day:
+                    share = D((move - before).days) / (day - before).days
+                    rows.append({"m": meter_id, "d": move, "v": (value + part * share).quantize(D("0.001")),
+                                 "n": "Zwischenablesung Mieterwechsel"})
+            value += part
+            rows.append({"m": meter_id, "d": day, "v": value, "n": ""})
+
+    houses = (await conn.execute(text("SELECT id FROM houses ORDER BY id"))).scalars().all()
+    for number, house_id in enumerate(houses):
+        units = (await conn.execute(text("SELECT id, area FROM units WHERE house_id = :h ORDER BY sort, id"),
+                                    {"h": house_id})).all()
+        water = [D(0)] * (len(days) - 1)
+        for unit in units:
+            moves = tuple((await conn.execute(text(
+                "SELECT end_on FROM leases WHERE unit_id = :u AND end_on > :a AND end_on < :b ORDER BY end_on"),
+                {"u": unit.id, "a": days[0], "b": days[-1]})).scalars().all())
+            for kind, label, per_area in UNIT_METERS:
+                heat = kind == "waerme"
+                used = [(unit.area * D(per_area) * rnd.randint(88, 112) / 100).quantize(D("1") if heat else D("0.001"))
+                        for _ in water]
+                if not heat:
+                    water = [total + part for total, part in zip(water, used, strict=True)]
+                start = D(rnd.randint(8000, 30000)) if heat else D(rnd.randint(40_000, 400_000)) / 1000
+                await meter(house_id, unit.id, kind, label, start, used, calibrated, moves)
+        # der Hauptzähler misst, was die Wohnungen verbrauchen, und etwas mehr (Treppenhaus, Garten)
+        await meter(house_id, None, "wasser_kalt", "Hauptzähler", D(rnd.randint(1500, 4000)),
+                    [(total * D("1.03")).quantize(D("0.001")) for total in water],
+                    today + timedelta(days=75) if number == 1 else calibrated)
+        await meter(house_id, None, "strom", "Allgemeinstrom", D(rnd.randint(12000, 30000)),
+                    [D(700 + 60 * len(units) + rnd.randint(-80, 80)) for _ in water])
+    if rows:
+        await conn.execute(text("INSERT INTO meter_readings (meter_id, read_on, value, note) VALUES (:m, :d, :v, :n)"), rows)
 
 
 async def daten() -> None:
@@ -230,6 +328,26 @@ def _scan(lines: list[str]) -> bytes:
         draw.text((110, 150 + number * 52), line, fill=20, font=font)
     buffer = io.BytesIO()
     image.convert("RGB").save(buffer, format="PDF", resolution=150)
+    return buffer.getvalue()
+
+
+def _odf(kind: str, body: str) -> bytes:
+    """Eine LibreOffice-Datei (kind: text oder spreadsheet) mit dem angegebenen Inhalt von office:body."""
+    import zipfile
+
+    ns = " ".join(f'xmlns:{key}="urn:oasis:names:tc:opendocument:xmlns:{key}:1.0"' for key in ("office", "text", "table"))
+    mime = f"application/vnd.oasis.opendocument.{kind}"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(zipfile.ZipInfo("mimetype"), mime)  # unkomprimiert und zuerst, so verlangt es das Format
+        archive.writestr("content.xml", f'<?xml version="1.0" encoding="UTF-8"?><office:document-content {ns} '
+                                        f'office:version="1.3"><office:body>{body}</office:body></office:document-content>')
+        archive.writestr("META-INF/manifest.xml",
+                         '<?xml version="1.0" encoding="UTF-8"?><manifest:manifest '
+                         'xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">'
+                         f'<manifest:file-entry manifest:full-path="/" manifest:media-type="{mime}"/>'
+                         '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
+                         "</manifest:manifest>")
     return buffer.getvalue()
 
 
@@ -301,6 +419,23 @@ def dateien(root: Path) -> int:
     buffer = io.BytesIO()
     book.save(buffer)
     write(f"{HOUSES[0][0]}/Zähler/Zählerstände {year}.xlsx", buffer.getvalue())
+    # LibreOffice: eine ältere Abrechnung als Tabelle, ein Schreiben als Text; dazu eine Mahnung im Ordner der Rechnungen
+    first = HOUSES[0]
+    rows = "".join(
+        "<table:table-row>" + "".join(f"<table:table-cell><text:p>{cell}</text:p></table:table-cell>" for cell in row)
+        + "</table:table-row>"
+        for row in (("Kostenart", "Gesamt", "Schlüssel"), ("Grundsteuer", "1.204,80 €", "Wohnfläche"),
+                    ("Gebäudeversicherung", "1.861,40 €", "Wohnfläche"), ("Müllabfuhr", "742,00 €", "Personen")))
+    write(f"{first[0]}/Nebenkosten/{year - 3}/Nebenkostenabrechnung {year - 3}.ods", _odf(
+        "spreadsheet", f'<office:spreadsheet><table:table table:name="Abrechnung {year - 3}">{rows}</table:table>'
+                       "</office:spreadsheet>"))
+    write(f"{first[0]}/{first[6][0][0]}/Mieterhöhung {year - 2}.odt", _odf(
+        "text", "<office:text><text:h>Mieterhöhungsverlangen</text:h><text:p>Sehr geehrte Mieterin, sehr geehrter Mieter,"
+                "</text:p><text:p>wir bitten um Zustimmung zur Anpassung der Kaltmiete an die ortsübliche "
+                f"Vergleichsmiete ab dem 01.07.{year - 2}.</text:p></office:text>"))
+    write(f"{first[0]}/Rechnungen/{year}/{year}-11-02 Mahnung Stadtwerke.pdf", _pdf([
+        "Stadtwerke Leipzig", "", f"Objekt: {first[0]}", "Zahlungserinnerung",
+        "Unsere Rechnung ist noch nicht ausgeglichen. Bitte überweisen Sie den offenen Betrag."], "Mahnung"))
     write(f"Posteingang/Scan_{today:%Y%m%d}_0001.pdf", _scan([
         "Stadtwerke Leipzig", "", "Hausverwaltung Musterhof", "Beispielallee 3, 04109 Leipzig", "",
         "Verbrauchsstelle: Gartenweg 4, 04229 Leipzig", "", f"Jahresabrechnung Fernwärme {year}", "",

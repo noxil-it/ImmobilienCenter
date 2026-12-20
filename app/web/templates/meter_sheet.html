@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Ablesung erfassen{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="text-sm text-muted"><a class="link" href="/zaehler?haus={{ house.id }}">Zähler</a></p>
+    <h1 class="page-title mt-2">Ablesung erfassen</h1>
+    <p class="page-sub">{{ house.name }} · Stichtag {{ read_on | day }}</p>
+  </div>
+  <form method="get" class="flex flex-wrap items-end gap-3">
+    <input type="hidden" name="haus" value="{{ house.id }}">
+    <div><label class="field-label" for="stichtag">Stichtag</label><input class="input" id="stichtag" name="stichtag" type="date" value="{{ read_on | iso }}" required></div>
+    <button type="submit" class="btn btn-quiet">Wechseln</button>
+  </form>
+</header>
+{% if error %}<p role="alert" class="notice notice-error mt-6">{{ error }}</p>{% endif %}
+{% if entries %}
+<form method="post" action="/zaehler/ablesung" class="card mt-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="house" value="{{ house.id }}">
+  <input type="hidden" name="read_on" value="{{ read_on | iso }}">
+  <div class="table-wrap">
+    <table class="data-table [&_td]:align-middle">
+      <thead><tr><th>Zähler</th><th class="max-md:hidden">Nummer</th><th class="num">Letzter Stand</th><th class="num">Stand am {{ read_on | day }}</th></tr></thead>
+      <tbody>
+        {% for entry in entries %}
+        {% set m = entry.meter %}
+        {% if loop.changed(m.unit_id) %}
+        <tr><td colspan="4" class="font-heading font-semibold">{{ m.unit_label or "Haus" }}</td></tr>
+        {% endif %}
+        <tr>
+          <td><label for="v_{{ m.id }}" class="font-medium">{{ meter_title(m) }}</label><span class="block text-xs text-muted">{{ m.unit }}{% if m.number %}<span class="md:hidden"> · Nr. {{ m.number }}</span>{% endif %}</span>
+            {% if errors.get(m.id) %}<span class="mt-1 block text-xs text-danger" role="alert">{{ errors[m.id] }}</span>{% endif %}</td>
+          <td class="max-md:hidden">{{ m.number }}</td>
+          <td class="num text-muted">{% if entry.previous %}{{ entry.previous.value | stand }}<span class="block text-xs">{{ entry.previous.read_on | day }}</span>{% else %}–{% endif %}</td>
+          <td class="w-36"><input class="input-cell num {{ 'border-danger' if errors.get(m.id) }}" id="v_{{ m.id }}" name="v_{{ m.id }}" value="{{ values[m.id] if m.id in values else (entry.current.value | stand_input if entry.current else '') }}" inputmode="decimal" autocomplete="off" {% if errors.get(m.id) %}aria-invalid="true"{% endif %}></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="form-actions border-t border-line px-6 py-5">
+    <button type="submit" class="btn btn-primary">Speichern</button>
+    <a class="btn btn-quiet" href="/zaehler?haus={{ house.id }}">Abbrechen</a>
+    <span class="text-sm text-muted">Leere Felder bleiben unberührt.</span>
+  </div>
+</form>
+{% else %}
+<section class="card mt-6"><p class="empty p-6">Am {{ read_on | day }} war in diesem Haus kein Zähler in Betrieb.</p></section>
+{% endif %}
+{% endblock %}

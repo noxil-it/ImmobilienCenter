@@ -15,7 +15,8 @@ import sys
 
 TEXT_EXTS = {"txt", "md", "csv", "log", "eml"}
 IMAGE_EXTS = {"jpg", "jpeg", "png", "tif", "tiff", "bmp", "gif", "webp"}
-SUPPORTED = TEXT_EXTS | IMAGE_EXTS | {"pdf", "docx", "xlsx"}
+SUPPORTED = TEXT_EXTS | IMAGE_EXTS | {"pdf", "docx", "xlsx", "odt", "ods"}
+ODF_MAX_BYTES = 80 * 1024 * 1024  # entpackter Inhalt einer LibreOffice-Datei; darüber wird sie nicht gelesen
 MIN_TEXT = 24  # weniger Zeichen auf einer PDF-Seite: vermutlich ein Scan
 THUMB_WIDTH = 560
 OCR_SCALE = 2.0
@@ -114,7 +115,11 @@ def read_docx(path: str) -> dict:
 def read_xlsx(path: str) -> dict:
     import openpyxl
 
-    book = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    with open(path, "rb") as handle:  # als Datei, nicht als Pfad: openpyxl lehnt Pfade ohne die Endung .xlsx ab
+        return _xlsx_pages(openpyxl.load_workbook(handle, read_only=True, data_only=True))
+
+
+def _xlsx_pages(book) -> dict:
     pages = []
     for sheet in book.worksheets:
         lines = [sheet.title]
@@ -126,6 +131,55 @@ def read_xlsx(path: str) -> dict:
                 break
         pages.append(clean("\n".join(lines)))
     return {"pages": pages, "count": len(pages), "ocr": False, "skipped": ""}
+
+
+_ODF = {"text": "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
+        "table": "urn:oasis:names:tc:opendocument:xmlns:table:1.0"}
+
+
+def _odf_text(node) -> str:
+    """Der Text eines Absatzes oder einer Zelle; Tabulatoren, Umbrüche und mehrfache Leerzeichen sind eigene Elemente."""
+    parts = [node.text or ""]
+    for child in node:
+        tag = child.tag.rsplit("}", 1)[-1]
+        if tag == "s":
+            parts.append(" " * min(int(child.get(f"{{{_ODF['text']}}}c") or 1), 100))
+        elif tag in ("tab", "line-break"):
+            parts.append(" ")
+        elif tag not in ("note", "annotation", "tracked-changes"):
+            parts.append(_odf_text(child))
+        parts.append(child.tail or "")
+    return "".join(parts)
+
+
+def read_odf(path: str, ext: str) -> dict:
+    """LibreOffice-Dateien (.odt, .ods): ein ZIP mit content.xml. Eine Tabelle je Blatt ist eine „Seite“."""
+    import zipfile
+    from xml.etree import ElementTree
+
+    with zipfile.ZipFile(path) as archive:
+        info = archive.getinfo("content.xml")
+        if info.file_size > ODF_MAX_BYTES:
+            return {"pages": [], "count": 0, "ocr": False, "skipped": "Inhalt zu groß"}
+        root = ElementTree.fromstring(archive.read(info))  # noqa: S314 - eigener Prozess mit Zeitgrenze, expat ohne DTD-Abruf
+    text_ns, table_ns = f"{{{_ODF['text']}}}", f"{{{_ODF['table']}}}"
+    if ext == "ods":
+        pages = []
+        for sheet in root.iter(f"{table_ns}table"):
+            lines, size = [sheet.get(f"{table_ns}name") or ""], 0
+            for row in sheet.iter(f"{table_ns}table-row"):
+                cells = [" ".join(_odf_text(p) for p in cell.iter(f"{text_ns}p")).strip()
+                         for cell in row.iter(f"{table_ns}table-cell")]
+                cells = [cell for cell in cells if cell]
+                if cells:
+                    lines.append(" | ".join(cells))
+                    size += sum(len(cell) for cell in cells)
+                if size > PAGE_CHARS:
+                    break
+            pages.append(clean("\n".join(lines)))
+        return {"pages": pages, "count": len(pages), "ocr": False, "skipped": ""}
+    lines = [_odf_text(node) for node in root.iter() if node.tag in (f"{text_ns}p", f"{text_ns}h")]
+    return {"pages": [clean("\n".join(line for line in lines if line.strip()))], "count": 1, "ocr": False, "skipped": ""}
 
 
 def read_text(path: str) -> dict:
@@ -149,6 +203,8 @@ def extract(path: str, ext: str, thumb: str, ocr: bool, langs: str, max_ocr_page
         return read_docx(path)
     if ext == "xlsx":
         return read_xlsx(path)
+    if ext in ("odt", "ods"):
+        return read_odf(path, ext)
     if ext in TEXT_EXTS:
         return read_text(path)
     return {"pages": [], "count": 0, "ocr": False, "skipped": "Dateityp ohne Text"}

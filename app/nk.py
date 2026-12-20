@@ -1,13 +1,17 @@
 """Nebenkostenabrechnung: Kostenpositionen eines Hauses auf die Mietverhältnisse des Zeitraums verteilen.
 
 Jede Position hat einen Umlageschlüssel. Der Anteil einer Wohnung folgt aus dem Schlüssel, der Anteil eines
-Mietverhältnisses daran aus seinen Tagen im Zeitraum (Mieterwechsel, Leerstand). Was auf Leerstand entfällt,
-trägt der Eigentümer; es steht in der Verteilung, aber in keiner Abrechnung.
+Mietverhältnisses daran aus seiner Zeit im Zeitraum (Mieterwechsel, Leerstand): nach Tagen oder, wenn die
+Abrechnung so eingestellt ist, nach Monaten (zehn von zwölf). Was auf Leerstand entfällt, trägt der Eigentümer; es
+steht in der Verteilung, aber in keiner Abrechnung. Eine Position kann auf einen Teil der Wohnungen beschränkt
+sein; die übrigen tragen dann nichts. Für Verbrauch und direkte Beträge kann bei Mieterwechsel der Wert eines
+Mietverhältnisses aus der Zwischenablesung eingetragen sein; der Rest der Wohnung verteilt sich nach Zeit.
 
     Wohnfläche   Fläche der Wohnung / Fläche aller Wohnungen
     Einheiten    jede Wohnung gleich
     Anteile      Miteigentumsanteile der Wohnung / Summe aller
-    Personen     Personen × Tage des Mietverhältnisses / Summe über alle Mietverhältnisse
+    Personen     Personen × Zeit des Mietverhältnisses / Summe über alle (die Personenzahl kann sich im Lauf des
+                 Vertrags ändern; Leerstand zählt mit der Personenzahl, die an der Abrechnung eingestellt ist)
     Verbrauch    eingetragener Verbrauch der Wohnung / Summe aller
     Direkt       der je Wohnung eingetragene Betrag (z. B. aus der Abrechnung des Messdienstes)
 
@@ -31,6 +35,7 @@ KEYS = {"flaeche": "Wohnfläche", "personen": "Personen", "einheiten": "Einheite
 KEY_UNITS = {"flaeche": "m²", "personen": "Personentage", "einheiten": "Einheiten", "verbrauch": "Einheiten",
              "mea": "Anteile", "direkt": "€"}
 PER_UNIT_KEYS = ("verbrauch", "direkt")  # brauchen einen Wert je Wohnung
+TIME_MODES = {"tage": "nach Tagen", "monate": "nach Monaten"}
 
 
 @dataclass(frozen=True)
@@ -49,6 +54,7 @@ class LeaseIn:
     persons: int
     start_on: date
     end_on: date | None
+    steps: tuple = ()  # Personenzahl im Verlauf: (gültig ab, Personen), zeitlich geordnet; leer: persons gilt durchweg
 
 
 @dataclass(frozen=True)
@@ -59,6 +65,9 @@ class PositionIn:
     amount: Decimal
     allocable: bool = True
     values: dict = field(default_factory=dict)  # Nummer der Wohnung -> Verbrauch oder Betrag
+    unit: str = ""  # Einheit des Verbrauchs (m³, kWh)
+    only: frozenset | None = None  # nur diese Wohnungen tragen die Position; None: alle
+    lease_values: dict = field(default_factory=dict)  # Mietverhältnis -> Verbrauch oder Betrag (Zwischenablesung)
 
 
 @dataclass
@@ -71,6 +80,13 @@ class Line:
     base_total: Decimal  # Bezugsgröße aller
     base: Decimal  # Bezugsgröße dieses Mietverhältnisses
     amount: Decimal
+    unit: str = ""  # Einheit des Verbrauchs, falls angegeben
+
+    @property
+    def shown(self) -> bool:
+        """Steht in der Abrechnung des Mieters: Ein direkt zugeordneter Betrag (auch die Gutschrift) einer anderen
+        Wohnung geht ihn nichts an."""
+        return not (self.key == "direkt" and self.amount == 0)
 
 
 @dataclass
@@ -86,6 +102,10 @@ class Share:
     days: int
     lines: list[Line] = field(default_factory=list)
     advances: Decimal = ZERO
+    weight: Decimal = ZERO  # Zeitanteil: Tage oder Monate (auch Bruchteile)
+    person_weight: Decimal = ZERO  # Personen × Zeit
+    advance_new: Decimal | None = None  # vorgeschlagene Vorauszahlung je Monat
+    address: dict | None = None  # für das Schreiben: names, lines (Anschrift nach Auszug), iban, bank
 
     @property
     def costs(self) -> Decimal:
@@ -102,6 +122,8 @@ class Result:
     shares: list[Share]
     warnings: list[str]
     days: int
+    weight: Decimal = ZERO  # Zeit des ganzen Zeitraums in der Zählweise der Abrechnung
+    mode: str = "tage"
 
     @property
     def tenants(self) -> list[Share]:
@@ -127,9 +149,42 @@ class Result:
         return list(rows.values())
 
 
-def occupancy(units: list[UnitIn], leases: list[LeaseIn], start: date, end: date) -> list[Share]:
+def span(first: date, last: date, mode: str = "tage") -> Decimal:
+    """Zeit von first bis last (einschließlich): in Tagen oder in Monaten, angebrochene Monate nach ihren Tagen."""
+    if first > last:
+        return ZERO
+    if mode != "monate":
+        return Decimal((last - first).days + 1)
+    total = ZERO
+    for month in fmt.months_in(first, last):
+        month_last = fmt.month_end(month)
+        lower, upper = max(month, first), min(month_last, last)
+        total += Decimal((upper - lower).days + 1) / Decimal(month_last.day)
+    return total
+
+
+def person_time(lease: LeaseIn, first: date, last: date, mode: str = "tage") -> Decimal:
+    """Personen × Zeit eines Mietverhältnisses von first bis last, mit der Personenzahl im Verlauf."""
+    if not lease.steps:
+        return lease.persons * span(first, last, mode)
+    total = ZERO
+    for index, (valid_from, persons) in enumerate(lease.steps):
+        lower = first if index == 0 else max(first, valid_from)  # vor dem ersten Eintrag gilt der erste
+        upper = last if index + 1 == len(lease.steps) else min(last, lease.steps[index + 1][0] - timedelta(days=1))
+        total += persons * span(lower, upper, mode)
+    return total
+
+
+def occupancy(units: list[UnitIn], leases: list[LeaseIn], start: date, end: date, mode: str = "tage",
+              vacancy_persons: int = 0) -> list[Share]:
     """Je Wohnung die Mietverhältnisse im Zeitraum, auf ihn beschnitten, und der Leerstand dazwischen."""
     shares: list[Share] = []
+
+    def vacant(unit: UnitIn, first: date, last: date) -> Share:
+        weight = span(first, last, mode)
+        return Share(unit.id, unit.label, None, "Leerstand", vacancy_persons, first, last, (last - first).days + 1,
+                     weight=weight, person_weight=vacancy_persons * weight)
+
     for unit in units:
         cursor = start
         own = sorted((lease for lease in leases if lease.unit_id == unit.id), key=lambda lease: lease.start_on)
@@ -138,44 +193,75 @@ def occupancy(units: list[UnitIn], leases: list[LeaseIn], start: date, end: date
             if first > last:
                 continue
             if first > cursor:
-                shares.append(Share(unit.id, unit.label, None, "Leerstand", 0, cursor, first - timedelta(days=1),
-                                    (first - cursor).days))
+                shares.append(vacant(unit, cursor, first - timedelta(days=1)))
             shares.append(Share(unit.id, unit.label, lease.id, lease.tenant, lease.persons, first, last,
-                                (last - first).days + 1))
+                                (last - first).days + 1, weight=span(first, last, mode),
+                                person_weight=person_time(lease, first, last, mode)))
             cursor = max(cursor, last + timedelta(days=1))
         if cursor <= end:
-            shares.append(Share(unit.id, unit.label, None, "Leerstand", 0, cursor, end, (end - cursor).days + 1))
+            shares.append(vacant(unit, cursor, end))
     return shares
 
 
+def _within_unit(position: PositionIn, per_unit: dict, shares: list[Share], warnings: list[str]) -> dict:
+    """Den Wert jeder Wohnung auf ihre Mietverhältnisse verteilen: nach Zeit; wer einen eigenen Wert aus der
+    Zwischenablesung hat, bekommt den, und der Rest der Wohnung geht nach Zeit an die übrigen."""
+    bases: dict[int, Decimal] = {}
+    by_unit: dict[int, list[Share]] = {}
+    for share in shares:
+        by_unit.setdefault(share.unit_id, []).append(share)
+    for unit_id, own in by_unit.items():
+        value = per_unit.get(unit_id, ZERO)
+        fixed = {id(share): fmt.dec(position.lease_values[share.lease_id]) for share in own
+                 if share.lease_id is not None and share.lease_id in position.lease_values} if value else {}
+        rest = [share for share in own if id(share) not in fixed]
+        left = value - sum(fixed.values(), ZERO)
+        time = sum((share.weight for share in rest), ZERO)
+        if fixed and left != 0 and not time:
+            warnings.append(f"„{position.name}“, {own[0].unit_label}: Die Werte der Mietverhältnisse ergeben "
+                            f"{fmt.number(value - left, 2)}, die Wohnung nennt {fmt.number(value, 2)}.")
+        for share in own:
+            if id(share) in fixed:
+                bases[id(share)] = fixed[id(share)]
+            else:
+                bases[id(share)] = left * share.weight / time if time else ZERO
+    return bases
+
+
 def distribute(units: list[UnitIn], leases: list[LeaseIn], positions: list[PositionIn], start: date,
-               end: date) -> Result:
+               end: date, *, mode: str = "tage", vacancy_persons: int = 0) -> Result:
     """Die umlagefähigen Positionen auf die Mietverhältnisse verteilen. Vorauszahlungen setzt der Aufrufer."""
     days = (end - start).days + 1
-    shares = occupancy(units, leases, start, end)
+    shares = occupancy(units, leases, start, end, mode, vacancy_persons)
     warnings: list[str] = []
-    by_unit = {unit.id: unit for unit in units}
     for position in positions:
-        if not position.allocable or position.amount == 0:
-            continue
         key = position.key
+        # „Direkt“ kann sich zu null ergänzen (Gutschrift für eine Wohnung, Umlage auf die anderen)
+        direct_values = key == "direkt" and any(fmt.dec(value) != 0 for value in position.values.values())
+        if not position.allocable or (position.amount == 0 and not direct_values):
+            continue
+        taking = [unit for unit in units if position.only is None or unit.id in position.only]
+        if not taking:
+            warnings.append(f"„{position.name}“: Keine Wohnung ist beteiligt; die Position ist nicht verteilt.")
+            continue
+        chosen = {unit.id for unit in taking}
         if key == "personen":
-            bases = {id(share): Decimal(share.persons * share.days) for share in shares}
+            bases = {id(share): share.person_weight if share.unit_id in chosen else ZERO for share in shares}
             total = sum(bases.values(), ZERO)
             if total == 0:
                 warnings.append(f"„{position.name}“: Keine Personen im Zeitraum, verteilt wird nach Wohnfläche.")
                 key = "flaeche"
         if key in ("flaeche", "einheiten", "mea", "verbrauch", "direkt"):
             if key == "flaeche":
-                per_unit = {unit.id: unit.area for unit in units}
+                per_unit = {unit.id: unit.area for unit in taking}
             elif key == "einheiten":
-                per_unit = {unit.id: Decimal(1) for unit in units}
+                per_unit = {unit.id: Decimal(1) for unit in taking}
             elif key == "mea":
-                per_unit = {unit.id: unit.mea or ZERO for unit in units}
-                if any(unit.mea is None for unit in units):
+                per_unit = {unit.id: unit.mea or ZERO for unit in taking}
+                if any(unit.mea is None for unit in taking):
                     warnings.append(f"„{position.name}“: Nicht bei jeder Wohnung sind Anteile eingetragen.")
             else:
-                per_unit = {unit.id: fmt.dec(position.values.get(unit.id, 0)) for unit in units}
+                per_unit = {unit.id: fmt.dec(position.values.get(unit.id, 0)) for unit in taking}
             unit_total = sum(per_unit.values(), ZERO)
             if key == "direkt":
                 if unit_total != position.amount:
@@ -185,8 +271,10 @@ def distribute(units: list[UnitIn], leases: list[LeaseIn], positions: list[Posit
                 what = {"flaeche": "Wohnflächen", "mea": "Anteile", "verbrauch": "Verbrauchswerte"}.get(key, "Werte")
                 warnings.append(f"„{position.name}“: Es fehlen die {what}; die Position ist nicht verteilt.")
                 continue
-            # Anteil der Wohnung nach Schlüssel, darin der Anteil des Mietverhältnisses nach Tagen
-            bases = {id(share): per_unit[share.unit_id] * share.days / days for share in shares}
+            # Anteil der Wohnung nach Schlüssel, darin der Anteil des Mietverhältnisses nach Zeit
+            bases = _within_unit(position if key in PER_UNIT_KEYS else PositionIn(position.id, position.name, key,
+                                                                                  position.amount),
+                                 per_unit, shares, warnings)
             total = unit_total
         for share in shares:
             base = bases[id(share)]
@@ -194,13 +282,23 @@ def distribute(units: list[UnitIn], leases: list[LeaseIn], positions: list[Posit
                 amount = fmt.cents(base)
             else:
                 amount = fmt.cents(position.amount * base / total) if total else ZERO
-            if base == 0 and amount == 0 and share.lease_id is None:
+            if base == 0 and amount == 0 and (share.lease_id is None or share.unit_id not in chosen):
                 continue
             share.lines.append(Line(position.id, position.name, key, position.amount,
-                                    position.amount if key == "direkt" else total, base, amount))
-    if not by_unit:
+                                    position.amount if key == "direkt" else total, base, amount,
+                                    position.unit if key == "verbrauch" else ""))
+    if not units:
         warnings.append("Das Haus hat noch keine Wohnungen.")
-    return Result(shares, warnings, days)
+    return Result(shares, warnings, days, span(start, end, mode), mode)
+
+
+def advance_proposal(costs: Decimal, weight: Decimal, total_weight: Decimal, months: Decimal, pct: Decimal) -> Decimal:
+    """Neue Vorauszahlung je Monat aus den Kosten eines Mietverhältnisses: auf den ganzen Zeitraum hochgerechnet,
+    um die erwartete Erhöhung in Prozent angehoben, durch die Monate geteilt und auf volle Euro aufgerundet."""
+    if weight <= 0 or months <= 0 or costs <= 0:
+        return ZERO
+    yearly = costs * total_weight / weight * (Decimal(100) + pct) / Decimal(100)
+    return (yearly / months).quantize(Decimal(1), rounding="ROUND_CEILING")
 
 
 def advances_due(terms: list, start: date, end: date) -> Decimal:
@@ -251,7 +349,7 @@ async def positions(conn: AsyncConnection, statement_id: int) -> list:
 
 
 async def create(conn: AsyncConnection, *, house_id: int, start: date | None, end: date | None,
-                 user_id: int | None) -> int:
+                 user_id: int | None, manual: bool = False) -> int:
     """Neuen Entwurf anlegen. Die Positionen kommen aus der letzten Abrechnung des Hauses (ohne Beträge), sonst aus
     dem Katalog der Kostenarten."""
     if start is None or end is None or end < start:
@@ -262,21 +360,42 @@ async def create(conn: AsyncConnection, *, house_id: int, start: date | None, en
             "SELECT 1 FROM nk_statements WHERE house_id = :h AND period_start <= :end AND period_end >= :start"),
             {"h": house_id, "start": start, "end": end})).first():
         raise estate.Invalid("Für diesen Zeitraum gibt es bei diesem Haus schon eine Abrechnung.")
+    # nacherfasste Jahre (die Abrechnungsfrist ist vorbei): keine PDFs, nichts auf die Freigabe, solange es niemand wählt
+    current = deadline(end) >= date.today()
     statement_id = (await conn.execute(text(
-        "INSERT INTO nk_statements (house_id, period_start, period_end, created_by) VALUES (:h, :start, :end, :u) "
-        "RETURNING id"), {"h": house_id, "start": start, "end": end, "u": user_id})).scalar_one()
+        "INSERT INTO nk_statements (house_id, period_start, period_end, created_by, opt_pdf, opt_store, manual) "
+        "VALUES (:h, :start, :end, :u, :current, :current, :manual) RETURNING id"),
+        {"h": house_id, "start": start, "end": end, "u": user_id, "current": current and not manual,
+         "manual": manual})).scalar_one()
+    if manual:  # nacherfasst: Das Ergebnis wird eingetragen, Positionen braucht es nicht
+        return statement_id
     previous = (await conn.execute(text(
-        "SELECT id FROM nk_statements WHERE house_id = :h AND id <> :id ORDER BY period_end DESC LIMIT 1"),
+        "SELECT id FROM nk_statements WHERE house_id = :h AND id <> :id AND NOT manual ORDER BY period_end DESC LIMIT 1"),
         {"h": house_id, "id": statement_id})).scalar_one_or_none()
     if previous is not None:
         await conn.execute(text(
-            "INSERT INTO nk_positions (statement_id, cost_type_id, name, dist_key, allocable, sort) "
-            "SELECT :id, cost_type_id, name, dist_key, allocable, sort FROM nk_positions WHERE statement_id = :prev"),
+            "INSERT INTO nk_positions (statement_id, cost_type_id, name, dist_key, allocable, sort, unit, meter_kind) "
+            "SELECT :id, cost_type_id, name, dist_key, allocable, sort, unit, meter_kind FROM nk_positions "
+            "WHERE statement_id = :prev"),
+            {"id": statement_id, "prev": previous})
+        # dazu, welche Wohnungen eine Position tragen, und die Zählweise der Zeit
+        await conn.execute(text(
+            "INSERT INTO nk_position_units (position_id, unit_id) SELECT n.id, pu.unit_id FROM nk_position_units pu "
+            "JOIN nk_positions o ON o.id = pu.position_id AND o.statement_id = :prev "
+            "JOIN nk_positions n ON n.statement_id = :id AND n.sort = o.sort AND n.name = o.name"),
+            {"id": statement_id, "prev": previous})
+        await conn.execute(text(
+            "UPDATE nk_statements s SET time_mode = o.time_mode, vacancy_persons = o.vacancy_persons, "
+            "advance_mode = o.advance_mode FROM nk_statements o WHERE s.id = :id AND o.id = :prev"),
             {"id": statement_id, "prev": previous})
     else:
+        # aus dem Katalog, mit dem Schlüssel des Hauses, wo einer hinterlegt ist; was über die Heizkostenabrechnung
+        # verteilt wird, ist keine eigene Position
         await conn.execute(text(
             "INSERT INTO nk_positions (statement_id, cost_type_id, name, dist_key, allocable, sort) "
-            "SELECT :id, id, name, dist_key, allocable, sort FROM cost_types WHERE active"), {"id": statement_id})
+            "SELECT :id, c.id, c.name, coalesce(k.dist_key, c.dist_key), c.allocable, c.sort FROM cost_types c "
+            "LEFT JOIN house_cost_keys k ON k.cost_type_id = c.id AND k.house_id = :h WHERE c.active AND NOT c.heating"),
+            {"id": statement_id, "h": house_id})
     return statement_id
 
 
@@ -286,9 +405,43 @@ async def booked(conn: AsyncConnection, house_id: int, start: date, end: date) -
         "SELECT b.cost_type_id, -sum(b.amount) AS total, count(*) AS n, "
         "count(DISTINCT b.document_id) AS docs, max(b.document_id) AS document_id FROM bookings b "
         "WHERE b.house_id = :h AND b.category = 'betriebskosten' AND b.cost_type_id IS NOT NULL "
-        "AND b.booked_on BETWEEN :start AND :end GROUP BY 1"), {"h": house_id, "start": start, "end": end})
+        # mit Abrechnungsjahr zählt das Jahr, in dem der Zeitraum endet; sonst das Datum der Buchung
+        "AND ((b.cost_year IS NULL AND b.booked_on BETWEEN :start AND :end) OR b.cost_year = :year) GROUP BY 1"),
+        {"h": house_id, "start": start, "end": end, "year": end.year})
     return {row.cost_type_id: {"total": fmt.dec(row.total), "count": row.n,
                                "document_id": row.document_id if row.docs == 1 else None} for row in rows}
+
+
+async def booked_heating(conn: AsyncConnection, house_id: int, start: date, end: date) -> list:
+    """Was im Zeitraum auf Kostenarten gebucht ist, die über die Heizkostenabrechnung verteilt werden."""
+    return (await conn.execute(text(
+        "SELECT c.name, -sum(b.amount) AS total FROM bookings b JOIN cost_types c ON c.id = b.cost_type_id "
+        "WHERE b.house_id = :h AND b.category = 'betriebskosten' AND c.heating "
+        "AND ((b.cost_year IS NULL AND b.booked_on BETWEEN :start AND :end) OR b.cost_year = :year) "
+        "GROUP BY c.name, c.sort ORDER BY c.sort, c.name"),
+        {"h": house_id, "start": start, "end": end, "year": end.year})).all()
+
+
+async def house_keys(conn: AsyncConnection, house_id: int) -> dict[int, str]:
+    """Umlageschlüssel je Kostenart, die für dieses Haus vom Katalog abweichen."""
+    return {row.cost_type_id: row.dist_key for row in await conn.execute(text(
+        "SELECT cost_type_id, dist_key FROM house_cost_keys WHERE house_id = :h"), {"h": house_id})}
+
+
+async def set_house_key(conn: AsyncConnection, house_id: int, cost_type_id: int, key: str) -> None:
+    """Schlüssel einer Kostenart für ein Haus festlegen; gleich dem Katalog oder leer: die Abweichung entfällt."""
+    default = (await conn.execute(text("SELECT dist_key FROM cost_types WHERE id = :c"),
+                                  {"c": cost_type_id})).scalar_one_or_none()
+    if default is None:
+        return
+    if key not in KEYS or key == default:
+        await conn.execute(text("DELETE FROM house_cost_keys WHERE house_id = :h AND cost_type_id = :c"),
+                           {"h": house_id, "c": cost_type_id})
+        return
+    await conn.execute(text(
+        "INSERT INTO house_cost_keys (house_id, cost_type_id, dist_key) VALUES (:h, :c, :k) "
+        "ON CONFLICT (house_id, cost_type_id) DO UPDATE SET dist_key = excluded.dist_key"),
+        {"h": house_id, "c": cost_type_id, "k": key})
 
 
 async def save_positions(conn: AsyncConnection, statement_id: int, items: list[dict]) -> None:
@@ -334,8 +487,45 @@ async def save_positions(conn: AsyncConnection, statement_id: int, items: list[d
         "AND p.dist_key NOT IN ('verbrauch', 'direkt')"), {"s": statement_id})
 
 
-async def save_values(conn: AsyncConnection, statement_id: int, values: dict[tuple[int, int], Decimal]) -> None:
-    """Verbrauch oder Betrag je (Position, Wohnung) speichern."""
+async def save_values(conn: AsyncConnection, statement_id: int, values: dict[tuple[int, int], Decimal],
+                      units: dict[int, str] | None = None, *, meter_kinds: dict[int, str] | None = None,
+                      only: dict[int, set[int]] | None = None,
+                      lease_values: dict[tuple[int, int], Decimal | None] | None = None) -> None:
+    """Verbrauch oder Betrag je (Position, Wohnung) speichern, dazu je Position die Einheit des Verbrauchs, die Art
+    des Zählers und die beteiligten Wohnungen (only: Position -> Wohnungen; alle oder keine: keine Beschränkung),
+    und Werte einzelner Mietverhältnisse aus der Zwischenablesung (None: Eintrag entfällt)."""
+    for position_id, unit in (units or {}).items():
+        await conn.execute(text("UPDATE nk_positions SET unit = :u WHERE id = :p AND statement_id = :s"),
+                           {"u": unit.strip()[:12], "p": position_id, "s": statement_id})
+    for position_id, kind in (meter_kinds or {}).items():
+        await conn.execute(text("UPDATE nk_positions SET meter_kind = :k WHERE id = :p AND statement_id = :s"),
+                           {"k": kind.strip()[:20], "p": position_id, "s": statement_id})
+    if only:
+        all_units = {row.id for row in await conn.execute(text(
+            "SELECT u.id FROM units u JOIN nk_statements s ON s.house_id = u.house_id WHERE s.id = :s"),
+            {"s": statement_id})}
+        for position_id, chosen in only.items():
+            await conn.execute(text(
+                "DELETE FROM nk_position_units pu USING nk_positions p WHERE pu.position_id = p.id AND p.id = :p "
+                "AND p.statement_id = :s"), {"p": position_id, "s": statement_id})
+            chosen &= all_units
+            if chosen and chosen != all_units:
+                await conn.execute(text(
+                    "INSERT INTO nk_position_units (position_id, unit_id) SELECT p.id, :u FROM nk_positions p "
+                    "WHERE p.id = :p AND p.statement_id = :s"),
+                    [{"p": position_id, "u": unit_id, "s": statement_id} for unit_id in sorted(chosen)])
+    for (position_id, lease_id), value in (lease_values or {}).items():
+        if value is None:
+            await conn.execute(text(
+                "DELETE FROM nk_lease_values v USING nk_positions p WHERE v.position_id = p.id AND p.id = :p "
+                "AND p.statement_id = :s AND v.lease_id = :l"), {"p": position_id, "l": lease_id, "s": statement_id})
+            continue
+        await conn.execute(text(
+            "INSERT INTO nk_lease_values (position_id, lease_id, value) SELECT p.id, l.id, :v FROM nk_positions p, "
+            "leases l JOIN units u ON u.id = l.unit_id, nk_statements s WHERE p.id = :p AND l.id = :l AND s.id = :s "
+            "AND p.statement_id = s.id AND u.house_id = s.house_id "
+            "ON CONFLICT (position_id, lease_id) DO UPDATE SET value = excluded.value"),
+            {"p": position_id, "l": lease_id, "v": value, "s": statement_id})
     for (position_id, unit_id), value in values.items():
         await conn.execute(text(
             "INSERT INTO nk_values (position_id, unit_id, value) SELECT p.id, u.id, :v FROM nk_positions p, units u, "
@@ -352,22 +542,43 @@ async def save_values(conn: AsyncConnection, statement_id: int, values: dict[tup
 async def compute(conn: AsyncConnection, row) -> Result:
     """Die Abrechnung `row` (aus statement) mit dem Stand der Datenbank rechnen."""
     unit_rows = (await conn.execute(text(
-        "SELECT id, label, area, mea FROM units WHERE house_id = :h ORDER BY sort, label"), {"h": row.house_id})).all()
+        # umgelegt wird nach der Umlagefläche, wo sie von der Vertragsfläche abweicht
+        "SELECT id, label, coalesce(area_alloc, area) AS area, mea FROM units WHERE house_id = :h ORDER BY sort, label"),
+        {"h": row.house_id})).all()
     units = [UnitIn(u.id, u.label, fmt.dec(u.area), u.mea) for u in unit_rows]
     lease_rows = (await conn.execute(text(
         "SELECT l.id, l.unit_id, l.tenant, l.persons, l.start_on, l.end_on FROM leases l JOIN units u ON u.id = l.unit_id "
-        "WHERE u.house_id = :h AND l.start_on <= :end AND (l.end_on IS NULL OR l.end_on >= :start)"),
+        "WHERE u.house_id = :h AND l.start_on <= :end AND (l.end_on IS NULL OR l.end_on >= :start) "
+        "AND NOT l.start_unknown"),  # Vorgänger ohne Vertragsdaten nehmen an keiner Abrechnung teil
         {"h": row.house_id, "start": row.period_start, "end": row.period_end})).all()
-    leases = [LeaseIn(r.id, r.unit_id, r.tenant, r.persons, r.start_on, r.end_on) for r in lease_rows]
+    steps: dict[int, list] = {}
+    for item in await conn.execute(text(
+            "SELECT lease_id, valid_from, persons FROM lease_occupancy WHERE lease_id = ANY(:ids) ORDER BY valid_from"),
+            {"ids": [r.id for r in lease_rows]}):
+        steps.setdefault(item.lease_id, []).append((item.valid_from, item.persons))
+    leases = [LeaseIn(r.id, r.unit_id, r.tenant, r.persons, r.start_on, r.end_on, tuple(steps.get(r.id, ())))
+              for r in lease_rows]
+    only: dict[int, set] = {}
+    for item in await conn.execute(text(
+            "SELECT pu.position_id, pu.unit_id FROM nk_position_units pu JOIN nk_positions p ON p.id = pu.position_id "
+            "WHERE p.statement_id = :s"), {"s": row.id}):
+        only.setdefault(item.position_id, set()).add(item.unit_id)
+    lease_values: dict[int, dict] = {}
+    for item in await conn.execute(text(
+            "SELECT v.position_id, v.lease_id, v.value FROM nk_lease_values v JOIN nk_positions p ON p.id = v.position_id "
+            "WHERE p.statement_id = :s"), {"s": row.id}):
+        lease_values.setdefault(item.position_id, {})[item.lease_id] = item.value
     value_rows = (await conn.execute(text(
         "SELECT v.position_id, v.unit_id, v.value FROM nk_values v JOIN nk_positions p ON p.id = v.position_id "
         "WHERE p.statement_id = :s"), {"s": row.id})).all()
     values: dict[int, dict] = {}
     for value in value_rows:
         values.setdefault(value.position_id, {})[value.unit_id] = value.value
-    items = [PositionIn(p.id, p.name, p.dist_key, fmt.dec(p.amount), p.allocable, values.get(p.id, {}))
+    items = [PositionIn(p.id, p.name, p.dist_key, fmt.dec(p.amount), p.allocable, values.get(p.id, {}), p.unit,
+                        frozenset(only[p.id]) if p.id in only else None, lease_values.get(p.id, {}))
              for p in await positions(conn, row.id)]
-    result = distribute(units, leases, items, row.period_start, row.period_end)
+    result = distribute(units, leases, items, row.period_start, row.period_end, mode=row.time_mode,
+                        vacancy_persons=row.vacancy_persons)
     lease_terms = await estate.terms(conn, [lease.id for lease in leases])
     paid = {}
     if row.advance_mode == "ist":
@@ -381,4 +592,17 @@ async def compute(conn: AsyncConnection, row) -> Result:
             share.advances = paid.get(share.lease_id, ZERO)
         else:
             share.advances = advances_due(lease_terms.get(share.lease_id, []), share.start, share.end)
+    if row.advance_from:  # Neuberechnung der Vorauszahlung für alle, deren Vertrag dann noch läuft
+        months = span(row.period_start, row.period_end, "monate")
+        running = {lease.id for lease in leases if lease.end_on is None or lease.end_on >= row.advance_from}
+        for share in result.tenants:
+            if share.lease_id in running:
+                share.advance_new = advance_proposal(share.costs, share.weight, result.weight, months,
+                                                     fmt.dec(row.advance_pct))
     return result
+
+
+def advance_now(terms: list, when: date) -> Decimal:
+    """Vereinbarte Vorauszahlung je Monat (Nebenkosten und Heizung) am Stichtag."""
+    valid = [term for term in terms if term.valid_from <= when] or terms[:1]
+    return fmt.dec(valid[-1].nk) + fmt.dec(valid[-1].heat) if valid else ZERO

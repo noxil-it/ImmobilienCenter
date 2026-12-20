@@ -47,10 +47,11 @@ async def engine(migrated_db):
         # cost_types bleibt: der Katalog kommt aus der Migration; eigene Kostenarten der Tests gehen wieder
         await conn.execute(text(
             "TRUNCATE users, sessions, settings, houses, units, leases, lease_terms, shares, share_folders, documents, "
-            "document_pages, document_thumbs, bookings, rent_unpaid, nk_statements, nk_positions, nk_values, nk_results, reminders "
+            "document_pages, document_thumbs, bookings, rent_unpaid, nk_statements, nk_positions, nk_values, nk_results, reminders, "
+            "claims, meters, meter_readings, house_owners, tenants, audit_log, house_cost_keys "
             "RESTART IDENTITY CASCADE"))
         await conn.execute(text("DELETE FROM cost_types WHERE NOT builtin"))
-        await conn.execute(text("UPDATE cost_types SET active = true"))
+        await conn.execute(text("UPDATE cost_types SET active = true, heating = false"))
     yield engine
     await engine.dispose()
 
