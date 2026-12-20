@@ -140,6 +140,7 @@
       <div><dt>Kaution</dt><dd>{{ lease.deposit | eur2 if lease.deposit is not none else "–" }}{% if lease.deposit_kind %} · {{ deposit_kinds[lease.deposit_kind] }}{% endif %}{% if lease.deposit_account %} · {{ lease.deposit_account }}{% endif %}{% if lease.deposit_note and lease.deposit_note != deposit_kinds.get(lease.deposit_kind) %} · {{ lease.deposit_note }}{% endif %}
         {% if lease.deposit_received_on or lease.deposit_interest is not none or lease.deposit_returned_on %}<span class="block text-xs text-muted">{% if lease.deposit_received_on %}Eingang {{ lease.deposit_received_on | day }}{% endif %}{% if lease.deposit_interest is not none %} · Zinsen {{ lease.deposit_interest | eur2 }}{% endif %}{% if lease.deposit_returned_on %} · zurück {{ lease.deposit_returned_on | day }}{% if lease.deposit_returned is not none %} {{ lease.deposit_returned | eur2 }}{% endif %}{% endif %}</span>{% endif %}</dd></div>
       <div><dt>Kündigungsfrist</dt><dd>{{ lease.notice_months }} {{ "Monat" if lease.notice_months == 1 else "Monate" }}{% if lease.min_term_until %} · Kündigungsausschluss bis {{ lease.min_term_until | day }}{% endif %}</dd></div>
+      {% if lease.pay_day != 1 %}<div><dt>Zahltag</dt><dd>am {{ lease.pay_day }}. des Monats</dd></div>{% endif %}
       {% if lease.terminated_on or lease.end_reason %}<div><dt>Kündigung</dt><dd>{% if lease.terminated_on %}vom {{ lease.terminated_on | day }}{% endif %}{% if lease.terminated_by %} · durch {{ terminated_by[lease.terminated_by] }}{% endif %}{% if lease.end_reason %} · {{ lease.end_reason }}{% endif %}</dd></div>{% endif %}
       {% if lease.legal_ref %}<div><dt>Rechtsstreit</dt><dd>{{ lease.legal_ref }}</dd></div>{% endif %}
       {% if increase.get(lease.id) %}<div><dt>Mieterhöhung frühestens</dt><dd>{{ "jetzt möglich" if increase[lease.id] <= today else "ab " ~ (increase[lease.id] | day) }}</dd></div>{% endif %}
@@ -245,12 +246,12 @@
   <h2 class="heading text-lg">Mieten · {{ period.title }}</h2>
   <div class="mt-4 grid grid-cols-4 gap-2 sm:grid-cols-6 xl:grid-cols-12">
     {% for m in months %}
-    <div class="month-cell month-{{ m.state }}" title="{{ m.month | month_name }}: {{ {'paid': 'gebucht', 'open': 'nicht gezahlt', 'none': 'keine Miete'}[m.state] }}">
+    <div class="month-cell month-{{ m.state }}" title="{{ m.month | month_name }}: {{ ('fällig am ' ~ (m.due | day)) if m.due else {'paid': 'gebucht', 'part': 'teilweise gezahlt', 'open': 'nicht gezahlt', 'none': 'keine Miete'}[m.state] }}{{ ', verrechnet' if m.offset }}">
       <span class="font-medium">{{ months_short[m.month.month - 1] }}</span><span class="text-muted">{{ m.month.strftime("%y") }}</span>
     </div>
     {% endfor %}
   </div>
-  <p class="legend mt-4"><span class="inline-flex items-center gap-1.5"><span class="dot dot-ok"></span>gebucht</span><span class="inline-flex items-center gap-1.5"><span class="dot dot-warn"></span>nicht gebucht</span></p>
+  <p class="legend mt-4"><span class="inline-flex items-center gap-1.5"><span class="dot dot-ok"></span>gebucht</span><span class="inline-flex items-center gap-1.5"><span class="inline-flex gap-0.5"><span class="dot dot-ok"></span><span class="dot dot-warn"></span></span>teilweise</span><span class="inline-flex items-center gap-1.5"><span class="dot dot-warn"></span>nicht gebucht</span>{% if user.has("verwalter") %}<a class="link ml-auto" href="/buchungen/mieten{% if unit.lease_id %}?vertrag={{ unit.lease_id }}{% endif %}#zeitraum">Zeitraum nicht gezahlt</a>{% endif %}</p>
 </section>
 {% endif %}
 <section class="card mt-5">

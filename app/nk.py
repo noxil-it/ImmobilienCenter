@@ -74,6 +74,7 @@ class PositionIn:
     lease_values: dict = field(default_factory=dict)  # Mietverhältnis -> Verbrauch oder Betrag (Zwischenablesung)
     vacancy_values: dict = field(default_factory=dict)  # Wohnung -> Verbrauch oder Betrag ihres Leerstands
     note: str = ""  # Erläuterung für die Abrechnung (Hochrechnung auf den Hauptzähler)
+    unit_notes: dict = field(default_factory=dict)  # Wohnung -> Erläuterung (Abzug vom gemessenen Verbrauch)
 
 
 @dataclass
@@ -319,7 +320,8 @@ def distribute(units: list[UnitIn], leases: list[LeaseIn], positions: list[Posit
             share.lines.append(Line(position.id, position.name, key, position.amount,
                                     position.amount if key == "direkt" else total, base, amount,
                                     position.unit if key == "verbrauch" else "",
-                                    position.note if key == "verbrauch" else ""))
+                                    " ".join(part for part in (position.note, position.unit_notes.get(share.unit_id))
+                                             if part) if key == "verbrauch" else ""))
     if not units:
         warnings.append("Das Haus hat noch keine Wohnungen.")
     return Result(shares, warnings, days, span(start, end, mode), mode)
@@ -365,9 +367,13 @@ def advances_due(terms: list, start: date, end: date) -> Decimal:
     for month in fmt.months_in(start, end):
         month_last = fmt.month_end(month)
         first, last = max(month, start), min(month_last, end)
-        valid = [term for term in terms if term.valid_from <= first] or terms[:1]
-        monthly = valid[-1].nk + valid[-1].heat
-        total += monthly * ((last - first).days + 1) / ((month_last - month).days + 1)
+        # ändert sich die Miete mitten im Monat, zählt jeder Stand mit seinen Tagen (wie bei den Mietbuchungen)
+        cuts = sorted({first, *(term.valid_from for term in terms if first < term.valid_from <= last)})
+        for index, begin in enumerate(cuts):
+            until = cuts[index + 1] - timedelta(days=1) if index + 1 < len(cuts) else last
+            valid = [term for term in terms if term.valid_from <= begin] or terms[:1]
+            monthly = valid[-1].nk + valid[-1].heat
+            total += monthly * ((until - begin).days + 1) / ((month_last - month).days + 1)
     return fmt.cents(total)
 
 
@@ -425,7 +431,9 @@ async def create(conn: AsyncConnection, *, house_id: int, start: date | None, en
     if manual:  # nacherfasst: Das Ergebnis wird eingetragen, Positionen braucht es nicht
         return statement_id
     previous = (await conn.execute(text(
-        "SELECT id FROM nk_statements WHERE house_id = :h AND id <> :id AND NOT manual ORDER BY period_end DESC LIMIT 1"),
+        # die letzte mit Positionen: auch eine nacherfasste, die aus einem Entwurf entstanden ist
+        "SELECT s.id FROM nk_statements s WHERE s.house_id = :h AND s.id <> :id "
+        "AND EXISTS (SELECT 1 FROM nk_positions p WHERE p.statement_id = s.id) ORDER BY s.period_end DESC LIMIT 1"),
         {"h": house_id, "id": statement_id})).scalar_one_or_none()
     if previous is not None:
         await conn.execute(text(
@@ -437,6 +445,11 @@ async def create(conn: AsyncConnection, *, house_id: int, start: date | None, en
         await conn.execute(text(
             "INSERT INTO nk_position_units (position_id, unit_id) SELECT n.id, pu.unit_id FROM nk_position_units pu "
             "JOIN nk_positions o ON o.id = pu.position_id AND o.statement_id = :prev "
+            "JOIN nk_positions n ON n.statement_id = :id AND n.sort = o.sort AND n.name = o.name"),
+            {"id": statement_id, "prev": previous})
+        await conn.execute(text(  # der Abzug je Wohnung gilt weiter, der gemessene Wert nicht
+            "INSERT INTO nk_unit_deducts (position_id, unit_id, amount, percent) SELECT n.id, d.unit_id, d.amount, "
+            "d.percent FROM nk_unit_deducts d JOIN nk_positions o ON o.id = d.position_id AND o.statement_id = :prev "
             "JOIN nk_positions n ON n.statement_id = :id AND n.sort = o.sort AND n.name = o.name"),
             {"id": statement_id, "prev": previous})
         await conn.execute(text(
@@ -621,6 +634,69 @@ async def save_values(conn: AsyncConnection, statement_id: int, values: dict[tup
         {"s": statement_id})
 
 
+def parse_deduct(raw) -> tuple[Decimal, bool] | None:
+    """Abzug je Wohnung aus der Eingabe: „12“ oder „12,5“ (Menge), „10 %“ (Anteil). Leer oder 0: kein Abzug."""
+    value = str(raw or "").strip()
+    percent = value.endswith("%")
+    amount = fmt.parse_decimal(value.rstrip("% "))
+    if amount is None or amount == 0:
+        return None
+    if amount < 0 or (percent and amount > 100):
+        raise ValueError(f"„{value}“ ist kein Abzug.")
+    return amount, percent
+
+
+def deducted(measured: Decimal, amount: Decimal, percent: bool) -> Decimal:
+    """Verbrauch einer Wohnung nach dem Abzug, nie unter null."""
+    net = measured * (100 - amount) / 100 if percent else measured - amount
+    return max(net, ZERO).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+
+
+async def unit_deducts(conn: AsyncConnection, statement_id: int) -> dict[tuple[int, int], object]:
+    return {(row.position_id, row.unit_id): row for row in await conn.execute(text(
+        "SELECT d.* FROM nk_unit_deducts d JOIN nk_positions p ON p.id = d.position_id WHERE p.statement_id = :s"),
+        {"s": statement_id})}
+
+
+async def save_unit_deducts(conn: AsyncConnection, statement_id: int, deducts: dict[tuple[int, int], tuple | None],
+                            measured: dict[tuple[int, int], Decimal] | None = None) -> None:
+    """Abzug je (Position, Wohnung): (Menge oder Prozent, percent) oder None (entfällt). measured: der gemessene
+    Verbrauch bei der Übernahme aus den Zählern."""
+    for (position_id, unit_id), entry in deducts.items():
+        if entry is None:
+            await conn.execute(text(
+                "DELETE FROM nk_unit_deducts d USING nk_positions p WHERE d.position_id = p.id AND p.id = :p "
+                "AND p.statement_id = :s AND d.unit_id = :u"), {"p": position_id, "u": unit_id, "s": statement_id})
+            continue
+        await conn.execute(text(
+            "INSERT INTO nk_unit_deducts (position_id, unit_id, amount, percent) SELECT p.id, u.id, :a, :pct "
+            "FROM nk_positions p, units u, nk_statements s WHERE p.id = :p AND u.id = :u AND s.id = :s "
+            "AND p.statement_id = s.id AND u.house_id = s.house_id "
+            "ON CONFLICT (position_id, unit_id) DO UPDATE SET amount = excluded.amount, percent = excluded.percent"),
+            {"p": position_id, "u": unit_id, "a": entry[0], "pct": entry[1], "s": statement_id})
+    for (position_id, unit_id), value in (measured or {}).items():
+        await conn.execute(text(
+            "UPDATE nk_unit_deducts d SET measured = :m FROM nk_positions p WHERE d.position_id = p.id AND p.id = :p "
+            "AND p.statement_id = :s AND d.unit_id = :u"), {"m": value, "p": position_id, "u": unit_id, "s": statement_id})
+
+
+def deduct_notes(position, deducts: dict, values: dict) -> dict[int, str]:
+    """Je Wohnung die Erläuterung zum Abzug. Leer, wenn der Wert danach von Hand geändert ist; bei Hochrechnung auf
+    den Hauptzähler steht der gemessene Verbrauch da, das Verhältnis erklärt die Erläuterung der Position."""
+    notes = {}
+    unit = f" {position.unit}" if position.unit else ""
+    for (position_id, unit_id), row in deducts.items():
+        if position_id != position.id or row.measured is None:
+            continue
+        net = deducted(fmt.dec(row.measured), fmt.dec(row.amount), row.percent)
+        if not position.meter_scale and fmt.dec(values.get(unit_id, 0)) != net:
+            continue
+        less = f"{_amount(row.amount)} %" if row.percent else f"{_amount(row.amount)}{unit}"
+        notes[unit_id] = (f"{position.name}: Verbrauch laut Zähler {_amount(row.measured)}{unit}, abzüglich {less}"
+                          f"{'' if position.meter_scale else f' = {_amount(net)}{unit}'}.")
+    return notes
+
+
 async def save_vacancy(conn: AsyncConnection, statement_id: int, persons: dict[int, int | None]) -> None:
     """Personenzahl für den Leerstand einzelner Wohnungen (None: es gilt die Zahl der Abrechnung)."""
     for unit_id, count in persons.items():
@@ -702,9 +778,11 @@ async def compute(conn: AsyncConnection, row) -> Result:
             "SELECT v.position_id, v.unit_id, v.value FROM nk_vacancy_values v JOIN nk_positions p "
             "ON p.id = v.position_id WHERE p.statement_id = :s"), {"s": row.id}):
         vacancy_values.setdefault(item.position_id, {})[item.unit_id] = item.value
+    deducts = await unit_deducts(conn, row.id)
     items = [PositionIn(p.id, p.name, p.dist_key, fmt.dec(p.amount), p.allocable, values.get(p.id, {}), p.unit,
                         frozenset(only[p.id]) if p.id in only else None, lease_values.get(p.id, {}),
-                        vacancy_values.get(p.id, {}), meter_note(p, values.get(p.id, {})))
+                        vacancy_values.get(p.id, {}), meter_note(p, values.get(p.id, {})),
+                        deduct_notes(p, deducts, values.get(p.id, {})))
              for p in await positions(conn, row.id)]
     result = distribute(units, leases, items, row.period_start, row.period_end, mode=row.time_mode,
                         vacancy_persons=row.vacancy_persons, vacancy_by_unit=await vacancy(conn, row.id))

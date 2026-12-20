@@ -1424,6 +1424,12 @@
     border-color: color-mix(in srgb, var(--ic-warning) 55%, transparent);
     background: color-mix(in srgb, var(--ic-warning) 12%, transparent);
   }
+  /* teilweise gezahlt: halb gebucht, halb offen */
+  .month-part {
+    border-color: color-mix(in srgb, var(--ic-warning) 55%, transparent);
+    background: linear-gradient(to right, color-mix(in srgb, var(--ic-success) 10%, transparent) 50%,
+      color-mix(in srgb, var(--ic-warning) 12%, transparent) 50%);
+  }
   .month-none {
     @apply border-dashed text-muted;
   }

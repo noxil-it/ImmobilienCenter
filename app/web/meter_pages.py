@@ -1,21 +1,24 @@
 """Zähler: Übersicht der Zählerstände je Haus, Sammelerfassung eines Stichtags, Import einer Tabelle, Verlauf,
-Stammdaten und Wechsel eines Zählers."""
+Stammdaten und Wechsel eines Zählers, Vorgänger nachträglich zuweisen."""
 
 import re
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from app import estate, fmt, importer, meters
+from app import docs, estate, fmt, importer, meters
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
 from app.web.common import Manager, OptInt, Reader, csv_response, env, redirect, render
 
 router = APIRouter(include_in_schema=False)
 YEARS, YEARS_MAX = 5, 10
-# Felder im Formular der Übernahme eines Imports: je Stand eines, dazu die des Formulars selbst
+# Felder im Formular der Übernahme eines Imports: je Stand eines, dazu die des Formulars selbst; das Formular
+# „Neu bewerten“ der Vorschau hat je Zeile der Datei höchstens eines
 IMPORT_FIELDS = meters.IMPORT_MAX_CELLS + 20
 _IMPORT_FIELD = re.compile(r"s_(\d{1,18})_(\d{4}-\d{2}-\d{2})")
+_IMPORT_CHOICE = re.compile(r"z_(-?\d{1,9})")
+PICK_LIMIT = 150  # so viele Dokumente des Hauses stehen als Beleg eines Wechsels zur Wahl
 
 env.filters.update({"stand": meters.stand, "stand_input": meters.plain})
 env.globals.update({"meter_kinds": meters.KINDS, "meter_title": meters.title, "meter_name": meters.name})
@@ -179,28 +182,40 @@ async def import_sample(request: Request, session: Manager, haus: int):
     return csv_response(f"Zählerstände {house.name} Muster.csv", header, rows)
 
 
-@router.post("/zaehler/import/vorschau", dependencies=[Depends(csrf_protect)])
+@router.post("/zaehler/import/vorschau", dependencies=[Depends(wide_form), Depends(csrf_protect)])
 async def import_preview(request: Request, session: Manager):
-    """Datei lesen und bewerten; gespeichert wird nichts."""
+    """Datei lesen und bewerten; gespeichert wird nichts. Aus der Vorschau kommt statt der Datei die gelesene
+    Tabelle zurück (Feld table), mit den Zeilen, die von Hand einem Zähler zugeordnet sind (z_<Zeile>)."""
     form = await request.form()
     raw_house = str(form.get("house") or "")
-    upload = form.get("file")
+    upload, stored = form.get("file"), form.get("table")
     async with request.app.state.engine.connect() as conn:
         if not raw_house.isdigit():
             return await _import_start(request, session, conn, None, "Bitte ein Haus wählen.", 422)
         house = await _house(conn, int(raw_house))
-        if not getattr(upload, "filename", ""):
-            return await _import_start(request, session, conn, house.id, "Bitte eine Datei wählen.", 422)
         try:
-            grid = meters.import_read(await upload.read(importer.MAX_BYTES + 1))
+            if getattr(upload, "filename", ""):
+                grid = meters.import_read(await upload.read(importer.MAX_BYTES + 1))
+                name = importer.clean(upload.filename, 100)
+            elif isinstance(stored, str) and stored:
+                grid, name = meters.import_load(stored), importer.clean(form.get("name"), 100)
+            else:
+                return await _import_start(request, session, conn, house.id, "Bitte eine Datei wählen.", 422)
         except importer.Unreadable as exc:
             return await _import_start(request, session, conn, house.id, str(exc), 422)
-        await meters.import_check(conn, house.id, grid)
+        chosen = {int(found[1]): int(raw) for key, raw in form.items()
+                  if (found := _IMPORT_CHOICE.fullmatch(key)) and isinstance(raw, str) and re.fullmatch(r"\d{1,18}", raw)}
+        await meters.import_check(conn, house.id, grid, chosen)
         counts = grid.counts()
+        table = grid.dump()
         return await render(request, "meter_import.html", {
             "house": house, "grid": grid, "counts": counts, "states": meters.IMPORT_STATES,
-            "name": importer.clean(upload.filename, 100), "take": counts["neu"] + counts["geaendert"],
+            "name": name, "take": counts["neu"] + counts["geaendert"],
             "unknown": sum(1 for row in grid.rows if row.meter is None),
+            "manual": sum(1 for row in grid.rows if row.manual), "chosen": chosen,
+            # die Tabelle für „Neu bewerten“; ist sie dafür zu groß, bleibt es bei der Zuordnung aus der Datei
+            "table": table if len(table) <= importer.MAX_BYTES else "",
+            "choices": await meters.import_choices(conn, house.id),
             "refused": [(row, cell) for row in grid.rows if row.meter is not None
                         for cell in row.cells.values() if cell.state == "abgelehnt"]},
             session=session, active="meters")
@@ -324,21 +339,30 @@ async def meter_delete(request: Request, session: Manager, meter_id: int):
 # --- Verlauf eines Zählers ------------------------------------------------------------------------------------------
 
 async def _history(request: Request, session, conn, meter, *, values: dict | None = None, editing=None,
-                   swap: dict | None = None, error: str = "", status_code: int = 200):
-    """Seite eines Zählers. values: Eingabe der Ablesung nach einem Fehler; swap: die des Zählerwechsels."""
+                   swap: dict | None = None, link: dict | None = None, error: str = "", status_code: int = 200):
+    """Seite eines Zählers. values: Eingabe der Ablesung nach einem Fehler; swap: die des Zählerwechsels; link: die
+    zum Vorgänger."""
     rows = await meters.readings(conn, meter.id)
-    # nach einem Zählerwechsel ohne Ausbaustand: Der fehlt, bis es eine Ablesung vom Tag des Ausbaus gibt
-    open_final = (meter.replaced_by is not None and meter.removed_on is not None
-                  and not any(row.read_on == meter.removed_on for row in rows))
+    can = session.user.has("verwalter")
+    previous = await meters.get(conn, meter.replaces_id) if meter.replaces_id else None
+    successor = await meters.get(conn, meter.replaced_by) if meter.replaced_by else None
+    open_final, open_initial, open_before = await meters.swap_open(conn, meter)
     if values is None:
         # ein ausgebauter Zähler nimmt nur noch Stände bis zum Ausbau: Das Feld steht auf diesem Tag
         day = min(meter.removed_on, date.today()) if meter.removed_on else date.today()
         values = ({"reading": editing.id, "read_on": editing.read_on.isoformat(), "value": meters.plain(editing.value),
                    "note": editing.note} if editing else {"read_on": day.isoformat()})
+    linking = link is not None
+    if link is None:
+        link = {"final": meters.plain(meter.swap_final), "initial": meters.plain(meter.swap_initial),
+                "document_id": str(meter.swap_document_id or "")}
     return await render(request, "meter.html", {
         "meter": meter, "rows": rows, "f": values, "error": error, "open_final": open_final,
-        "previous": await meters.get(conn, meter.replaces_id) if meter.replaces_id else None,
-        "successor": await meters.get(conn, meter.replaced_by) if meter.replaced_by else None,
+        "open_initial": open_initial, "open_before": open_before, "previous": previous, "successor": successor,
+        "swap_document": await meters.swap_document(conn, meter, successor),
+        "candidates": await meters.predecessors(conn, meter) if can and previous is None else [],
+        "documents": await docs.pick_list(conn, meter.house_id, limit=PICK_LIMIT) if can else [],
+        "v": link, "linking": linking,
         "w": swap if swap is not None else {"on": date.today().isoformat(), "initial": "0"}, "swapping": swap is not None},
         session=session, active="meters", status_code=status_code)
 
@@ -375,12 +399,47 @@ async def meter_replace(request: Request, session: Manager, meter_id: int):
         meter = await _meter(conn, meter_id)
         try:
             new_id = await meters.replace(
-                conn, meter_id, on=fmt.parse_date(form.get("on")), final=fmt.parse_decimal(form.get("final")),
-                number=str(form.get("number") or ""), initial=fmt.parse_decimal(form.get("initial")),
-                calibrated_until=fmt.parse_date(form.get("calibrated_until")), user_id=session.user.id)
+                conn, meter_id, on=fmt.parse_date(form.get("on")), installed_on=fmt.parse_date(form.get("installed_on")),
+                final=fmt.parse_decimal(form.get("final")), number=str(form.get("number") or ""),
+                initial=fmt.parse_decimal(form.get("initial")),
+                calibrated_until=fmt.parse_date(form.get("calibrated_until")), user_id=session.user.id,
+                document_id=fmt.parse_int(form.get("document_id")))
         except (Invalid, ValueError) as exc:
             return await _history(request, session, conn, meter, swap=dict(form), error=str(exc), status_code=422)
     return redirect(f"/zaehler/{new_id}", ok="Der Zähler ist gewechselt.")
+
+
+@router.post("/zaehler/{meter_id}/vorgaenger", dependencies=[Depends(csrf_protect)])
+async def meter_link(request: Request, session: Manager, meter_id: int):
+    """Vorgänger nachträglich zuweisen (Feld previous); hat der Zähler schon einen, die Angaben zum Wechsel
+    speichern: Ausbau- und Einbaustand ohne Datum, Beleg."""
+    form = await request.form()
+    async with request.app.state.engine.begin() as conn:
+        meter = await _meter(conn, meter_id)
+        try:
+            document_id = fmt.parse_int(form.get("document_id"))
+            if meter.replaces_id is None:
+                await meters.link(conn, meter_id, fmt.parse_int(form.get("previous")), document_id=document_id)
+            else:  # ein Stand, dessen Feld fehlt (der Tag ist bekannt), bleibt, wie er ist
+                await meters.swap_save(
+                    conn, meter_id, document_id=document_id,
+                    final=fmt.parse_decimal(form.get("final")) if "final" in form else meter.swap_final,
+                    initial=fmt.parse_decimal(form.get("initial")) if "initial" in form else meter.swap_initial)
+        except (Invalid, ValueError) as exc:
+            return await _history(request, session, conn, meter, link=dict(form), error=str(exc), status_code=422)
+    return redirect(f"/zaehler/{meter_id}", ok="Der Zählerwechsel ist gespeichert." if meter.replaces_id
+                    else "Der Vorgänger ist zugewiesen.")
+
+
+@router.post("/zaehler/{meter_id}/vorgaenger/loesen", dependencies=[Depends(csrf_protect)])
+async def meter_unlink(request: Request, session: Manager, meter_id: int):
+    async with request.app.state.engine.begin() as conn:
+        await _meter(conn, meter_id)
+        try:
+            await meters.unlink(conn, meter_id)
+        except Invalid as exc:
+            return redirect(f"/zaehler/{meter_id}", error=str(exc))
+    return redirect(f"/zaehler/{meter_id}", ok="Die Verbindung zum Vorgänger ist gelöst.")
 
 
 @router.post("/zaehler/{meter_id}/ablesung/{reading_id}/loeschen", dependencies=[Depends(csrf_protect)])

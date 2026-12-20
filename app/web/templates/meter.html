@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% from "_macros.html" import icon %}
 {% block title %}{{ meter_title(meter) }}{% endblock %}
+{% macro document_select(id, value) %}
+<select class="input" id="{{ id }}" name="document_id"><option value="">–</option>{% for d in documents %}<option value="{{ d.id }}" {{ "selected" if value | string == d.id | string }}>{{ d.name }}{% if d.doc_date %} · {{ d.doc_date | day }}{% endif %}</option>{% endfor %}</select>
+{% endmacro %}
 {% block content %}
 {% set can = user.has("verwalter") %}
 <header class="page-head">
@@ -13,12 +16,14 @@
       {% if previous %}Vorgänger <a class="link" href="/zaehler/{{ previous.id }}">{{ ("Nr. " ~ previous.number) if previous.number else meter_title(previous) }}</a>{% if previous.removed_on %} bis {{ previous.removed_on | day }}{% endif %}{% endif %}
       {% if previous and successor %} · {% endif %}
       {% if successor %}Nachfolger <a class="link" href="/zaehler/{{ successor.id }}">{{ ("Nr. " ~ successor.number) if successor.number else meter_title(successor) }}</a>{% if successor.installed_on %} seit {{ successor.installed_on | day }}{% endif %}{% endif %}
+      {% if swap_document %}<a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="/dokumente?d={{ swap_document.id }}" title="Beleg des Wechsels: {{ swap_document.name }}" aria-label="Beleg des Wechsels {{ swap_document.name }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}
     </p>
     {% endif %}
   </div>
   <div class="flex flex-wrap items-center gap-3">
-    {% if open_final %}<span class="badge badge-warn">Ausbaustand fehlt</span>{% endif %}
-    {% if meter.removed_on %}<span class="badge badge-off">ausgebaut</span>{% elif meter.calibrated_until and meter.calibrated_until < today %}<span class="badge badge-warn">Eichfrist abgelaufen</span>{% endif %}
+    {% if open_final and can and not meter.removed_on %}<a class="badge badge-warn" href="/zaehler/{{ successor.id }}#vorgaenger">Ausbaustand fehlt</a>{% elif open_final %}<span class="badge badge-warn">Ausbaustand fehlt</span>{% endif %}
+    {% if open_initial and can and not meter.installed_on %}<a class="badge badge-warn" href="#vorgaenger">Einbaustand fehlt</a>{% elif open_initial %}<span class="badge badge-warn">Einbaustand fehlt</span>{% endif %}
+    {% if meter.removed_on %}<span class="badge badge-off">ausgebaut</span>{% elif successor %}<span class="badge badge-off">gewechselt</span>{% elif meter.calibrated_until and meter.calibrated_until < today %}<span class="badge badge-warn">Eichfrist abgelaufen</span>{% endif %}
     {% if can %}<a class="btn btn-quiet" href="/zaehler/{{ meter.id }}/bearbeiten">Bearbeiten</a>{% endif %}
   </div>
 </header>
@@ -44,14 +49,51 @@
   <form method="post" action="/zaehler/{{ meter.id }}/wechsel" class="px-6 pb-6">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="form-grid">
-      <div><label class="field-label" for="w_on">Datum</label><input class="input" id="w_on" name="on" type="date" value="{{ w.on }}" required></div>
+      <div><label class="field-label" for="w_on">Ausbau</label><input class="input" id="w_on" name="on" type="date" value="{{ w.on }}"></div>
+      <div><label class="field-label" for="w_in">Einbau</label><input class="input" id="w_in" name="installed_on" type="date" value="{{ w.installed_on }}"></div>
       <div><label class="field-label" for="w_final">Ausbaustand{% if meter.unit %} in {{ meter.unit }}{% endif %}</label><input class="input" id="w_final" name="final" value="{{ w.final }}" inputmode="decimal" autocomplete="off" placeholder="noch nicht bekannt"></div>
       <div><label class="field-label" for="w_number">Neue Zählernummer</label><input class="input" id="w_number" name="number" value="{{ w.number }}" maxlength="60" autocomplete="off"></div>
       <div><label class="field-label" for="w_initial">Einbaustand</label><input class="input" id="w_initial" name="initial" value="{{ w.initial }}" inputmode="decimal" autocomplete="off"></div>
       <div><label class="field-label" for="w_calibrated">Eichfrist bis</label><input class="input" id="w_calibrated" name="calibrated_until" type="date" value="{{ w.calibrated_until }}"></div>
+      {% if documents %}<div class="sm:col-span-2"><label class="field-label" for="w_document">Beleg</label>{{ document_select("w_document", w.document_id) }}</div>{% endif %}
     </div>
     <div class="form-actions">
       <button type="submit" class="btn btn-primary">Wechseln</button>
+      <span class="text-sm text-muted">Einbau leer: am Tag des Ausbaus. Beide leer: Wechsel ohne Datum.</span>
+    </div>
+  </form>
+</details>
+{% endif %}
+{% if previous %}
+{% set undated = not previous.removed_on or not meter.installed_on %}
+<details class="card mt-5" id="vorgaenger" {{ "open" if linking or (undated and (open_before or open_initial)) }}>
+  <summary class="cursor-pointer px-6 py-5"><span class="heading text-lg">Zählerwechsel</span></summary>
+  <form method="post" action="/zaehler/{{ meter.id }}/vorgaenger" class="px-6 pb-6">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if undated or documents %}
+    <div class="form-grid">
+      {% if not previous.removed_on %}<div><label class="field-label" for="v_final">Ausbaustand ohne Datum</label><input class="input" id="v_final" name="final" value="{{ v.final }}" inputmode="decimal" autocomplete="off" placeholder="nicht bekannt"></div>{% endif %}
+      {% if not meter.installed_on %}<div><label class="field-label" for="v_initial">Einbaustand ohne Datum</label><input class="input" id="v_initial" name="initial" value="{{ v.initial }}" inputmode="decimal" autocomplete="off" placeholder="nicht bekannt"></div>{% endif %}
+      {% if documents %}<div class="sm:col-span-2"><label class="field-label" for="v_document">Beleg</label>{{ document_select("v_document", v.document_id) }}</div>{% endif %}
+    </div>
+    {% endif %}
+    <div class="form-actions">
+      {% if undated or documents %}<button type="submit" class="btn btn-primary">Speichern</button>{% endif %}
+      <button type="submit" class="btn btn-quiet" formaction="/zaehler/{{ meter.id }}/vorgaenger/loesen" data-frage="Die Verbindung zum Vorgänger lösen? Beide Zähler bleiben mit ihren Ablesungen erhalten.">Verbindung lösen</button>
+    </div>
+  </form>
+</details>
+{% elif candidates %}
+<details class="card mt-5" id="vorgaenger" {{ "open" if linking }}>
+  <summary class="cursor-pointer px-6 py-5"><span class="heading text-lg">Vorgänger zuweisen</span></summary>
+  <form method="post" action="/zaehler/{{ meter.id }}/vorgaenger" class="px-6 pb-6">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="form-grid">
+      <div class="sm:col-span-2"><label class="field-label" for="v_previous">Vorgänger</label><select class="input" id="v_previous" name="previous" required><option value="">Zähler wählen</option>{% for c in candidates %}<option value="{{ c.id }}" {{ "selected" if v.previous == c.id | string }}>{{ meter_title(c) }}{% if c.number %} · Nr. {{ c.number }}{% endif %}{% if c.removed_on %} · ausgebaut {{ c.removed_on | day }}{% endif %}</option>{% endfor %}</select></div>
+      {% if documents %}<div class="sm:col-span-2"><label class="field-label" for="v_document">Beleg</label>{{ document_select("v_document", v.document_id) }}</div>{% endif %}
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Zuweisen</button>
     </div>
   </form>
 </details>

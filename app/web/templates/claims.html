@@ -7,7 +7,7 @@
   <div>
     <p class="text-sm text-muted"><a class="link" href="/buchungen">Buchungen</a></p>
     <h1 class="page-title mt-2">Offene Posten</h1>
-    <p class="page-sub">{{ arrears | length }} {{ "Miete" if arrears | length == 1 else "Mieten" }} nicht gezahlt · {{ summary.n }} {{ "Forderung" if summary.n == 1 else "Forderungen" }} offen</p>
+    <p class="page-sub">{{ arrears | length }} {{ "Miete" if arrears | length == 1 else "Mieten" }} offen · {{ summary.n }} {{ "Forderung" if summary.n == 1 else "Forderungen" }} offen</p>
   </div>
   <div class="flex flex-wrap gap-3">
     <a class="btn btn-quiet" href="/buchungen/offen/export">{{ icon("download", "h-4 w-4") }}CSV</a>
@@ -31,14 +31,14 @@
         {% set r = item.row %}
         <tr>
           <td><a class="row-link" href="/wohnungen/{{ r.unit_id }}?tab=zahlungen">{{ r.tenant }}</a><span class="block text-xs text-muted">{{ r.house_name }} · {{ r.unit_label }}</span></td>
-          <td class="whitespace-nowrap">{{ r.month | month_name }}</td>
-          <td class="num font-medium">{{ r.total | eur2 }}</td>
+          <td class="whitespace-nowrap"><a class="hover:underline" href="/buchungen/mieten?monat={{ r.month.strftime('%Y-%m') }}">{{ r.month | month_name }}</a></td>
+          <td class="num font-medium">{{ r.rest | eur2 }}{% if r.paid %}<span class="block text-xs font-normal whitespace-nowrap text-muted">Rest von {{ r.total | eur2 }}</span>{% endif %}</td>
           {% if can %}
           <td><select class="input-cell" name="level" form="m{{ loop.index }}" aria-label="Stufe, {{ r.tenant }}, {{ r.month | month_name }}">{% for key, label in levels.items() %}<option value="{{ key }}" {{ "selected" if item.level == key }}>{{ label }}</option>{% endfor %}</select></td>
           <td><input class="input-cell" name="note" form="m{{ loop.index }}" value="{{ item.note }}" maxlength="300" aria-label="Notiz, {{ r.tenant }}, {{ r.month | month_name }}"></td>
           <td class="text-right whitespace-nowrap">
             <form method="post" action="/buchungen/offen/miete" id="m{{ loop.index }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="lease" value="{{ r.lease_id }}"><input type="hidden" name="month" value="{{ r.month }}"><button type="submit" class="btn btn-quiet btn-small">Speichern</button></form>
-            <form method="post" action="/buchungen/mieten/gezahlt" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="lease" value="{{ r.lease_id }}"><input type="hidden" name="month" value="{{ r.month }}"><input type="hidden" name="back" value="/buchungen/offen"><button type="submit" class="btn btn-quiet btn-small">Gezahlt</button></form>
+            <form method="post" action="/buchungen/mieten/gezahlt" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="lease" value="{{ r.lease_id }}"><input type="hidden" name="month" value="{{ r.month }}"><input type="hidden" name="back" value="/buchungen/offen"><button type="submit" class="btn btn-quiet btn-small">{{ "Rest gezahlt" if r.paid else "Gezahlt" }}</button></form>
           </td>
           {% else %}
           <td>{{ levels[item.level] }}</td><td class="text-muted">{{ item.note }}</td><td></td>
@@ -48,7 +48,7 @@
       </tbody>
     </table>
   </div>
-  {% else %}<p class="empty empty-done px-6 pb-6 text-sm">Keine Miete ist als nicht gezahlt gekennzeichnet.</p>{% endif %}
+  {% else %}<p class="empty empty-done px-6 pb-6 text-sm">Keine Miete ist offen.</p>{% endif %}
 </section>
 
 <section class="card mt-5">

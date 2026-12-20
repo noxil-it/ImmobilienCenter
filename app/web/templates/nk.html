@@ -80,10 +80,16 @@
   </div>
 </section>
 {% if user.has("verwalter") %}
-<form method="post" action="/nebenkosten/{{ statement.id }}/loeschen" class="mt-5 flex justify-end">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <button type="submit" class="btn btn-remove" data-frage="Diesen Entwurf mit allen Positionen löschen?">Entwurf löschen</button>
-</form>
+<div class="mt-5 flex flex-wrap justify-end gap-3">
+  <form method="post" action="/nebenkosten/{{ statement.id }}/nacherfasst">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn btn-quiet" title="Das Ergebnis eintragen, wie es verschickt wurde; die Positionen bleiben als Vorlage" data-frage="Diese Abrechnung nacherfassen statt rechnen? Die Positionen bleiben erhalten.">Nacherfassen</button>
+  </form>
+  <form method="post" action="/nebenkosten/{{ statement.id }}/loeschen">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn btn-remove" data-frage="Diesen Entwurf mit allen Positionen löschen?">Entwurf löschen</button>
+  </form>
+</div>
 {% endif %}
 
 {% elif step == 2 and not closed %}
@@ -186,7 +192,7 @@
         <tbody>
           {% for unit in units %}
           <tr><td class="pt-4 font-medium">{{ unit.label }}</td>
-            {% for p in per_unit %}<td><input class="input-cell num" name="v_{{ p.id }}_{{ unit.id }}" value="{{ values.get((p.id, unit.id)) | input_number if values.get((p.id, unit.id)) is not none }}" inputmode="decimal" aria-label="{{ p.name }}, {{ unit.label }}" {{ "disabled" if not can }}></td>{% endfor %}
+            {% for p in per_unit %}<td>{% if p.dist_key == "verbrauch" and p.meter_kind %}<span class="flex items-center gap-2"><input class="input-cell num min-w-0 flex-1" name="v_{{ p.id }}_{{ unit.id }}" value="{{ values.get((p.id, unit.id)) | input_number if values.get((p.id, unit.id)) is not none }}" inputmode="decimal" aria-label="{{ p.name }}, {{ unit.label }}" {{ "disabled" if not can }}><input class="input-cell num w-20 shrink-0" name="ud_{{ p.id }}_{{ unit.id }}" value="{{ unit_deducts.get((p.id, unit.id), '') }}" placeholder="Abzug" title="Abzug vom gemessenen Verbrauch: Menge oder Prozent, etwa 12 oder 10 %" aria-label="Abzug für {{ p.name }}, {{ unit.label }}" autocomplete="off" {{ "disabled" if not can }}></span>{% else %}<input class="input-cell num" name="v_{{ p.id }}_{{ unit.id }}" value="{{ values.get((p.id, unit.id)) | input_number if values.get((p.id, unit.id)) is not none }}" inputmode="decimal" aria-label="{{ p.name }}, {{ unit.label }}" {{ "disabled" if not can }}>{% endif %}</td>{% endfor %}
           </tr>
           {% for share in changes.get(unit.id, []) %}
           <tr class="text-sm"><td class="!pl-10 text-muted">davon {{ share.tenant }}<span class="block text-xs">{{ share.start | day }} – {{ share.end | day }}</span></td>

@@ -6,7 +6,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import text
 
-from app import docs, estate, fmt, ledger
+from app import docs, estate, fmt, ledger, rents
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
 from app.web.common import Admin, Manager, OptInt, Reader, csv_response, redirect, render
@@ -342,16 +342,23 @@ async def unit_page(request: Request, session: Reader, unit_id: int, tab: str = 
             months = []
             if rented and period.key != "gesamt":
                 ids = {"ids": [item.id for item in rented], "s": fmt.month_start(start), "e": end}
-                booked = {row.rent_month for row in await conn.execute(text(
-                    "SELECT rent_month FROM bookings WHERE category = 'miete' AND lease_id = ANY(:ids) "
-                    "AND rent_month BETWEEN :s AND :e"), ids)}
+                booked = {row.rent_month: row for row in await conn.execute(text(
+                    "SELECT rent_month, rent_credit + rent_deposit AS offsets FROM bookings WHERE category = 'miete' "
+                    "AND lease_id = ANY(:ids) AND rent_month BETWEEN :s AND :e"), ids)}
                 unpaid = {row.month for row in await conn.execute(text(
                     "SELECT month FROM rent_unpaid WHERE lease_id = ANY(:ids) AND month BETWEEN :s AND :e"), ids)}
                 for month in fmt.months_in(start, min(end, fmt.month_end(today))):
-                    running = any(item.start_on <= fmt.month_end(month) and (item.end_on is None or item.end_on >= month)
-                                  for item in rented)
-                    state = "paid" if month in booked else ("open" if month in unpaid else "none")
-                    months.append({"month": month, "state": state if running or month in booked else "none"})
+                    running = [item for item in rented if item.start_on <= fmt.month_end(month)
+                               and (item.end_on is None or item.end_on >= month)]
+                    # teilweise: gebucht ist, was beglichen wurde, der Rest ist offen
+                    state = (("part" if month in unpaid else "paid") if month in booked else
+                             ("open" if month in unpaid else "none"))
+                    # noch nicht gebucht, weil der Buchungstag (Zahltag) noch kommt
+                    due = [day for day in (rents.due_on(month, item.pay_day, item.start_on, item.end_on)
+                                           for item in running) if day > today] if state == "none" else []
+                    months.append({"month": month, "state": state if running or month in booked else "none",
+                                   "offset": bool(month in booked and booked[month].offsets),
+                                   "due": min(due) if due else None})
                 months = months if any(item["state"] != "none" for item in months) else []
             context.update({"bookings": bookings, "booking_count": booking_count, "total": total, "months": months})
         elif tab == "nebenkosten":
@@ -400,7 +407,7 @@ def _lease_form(row) -> dict:
             "end_on": row.end_on.isoformat() if row.end_on else "",
             "deposit": fmt.number(row.deposit, 2) if row.deposit is not None else "", "deposit_note": row.deposit_note,
             "rent_type": row.rent_type, "notice_months": row.notice_months, "notes": row.notes,
-            "start_unknown": row.start_unknown, **_extra_form(row, estate.LEASE_EXTRA)}
+            "pay_day": row.pay_day, "start_unknown": row.start_unknown, **_extra_form(row, estate.LEASE_EXTRA)}
 
 
 @router.get("/wohnungen/{unit_id}/vertrag/neu")
@@ -410,7 +417,8 @@ async def lease_new(request: Request, session: Manager, unit_id: int):
     if unit is None:
         raise HTTPException(404, "Diese Wohnung gibt es nicht.")
     return await render(request, "lease_form.html", {"unit": unit, "lease": None,
-                                                     "f": {"persons": 1, "notice_months": 3, "rent_type": "standard"}},
+                                                     "f": {"persons": 1, "notice_months": 3, "rent_type": "standard",
+                                                           "pay_day": 1}},
                         session=session, active="units")
 
 
@@ -441,7 +449,8 @@ async def _lease_save(request: Request, session, unit_id: int, lease_id: int | N
                 rent_type=str(form.get("rent_type") or "standard"),
                 notice_months=fmt.parse_int(form.get("notice_months"), default=3), notes=str(form.get("notes") or ""),
                 cold=_amount(form, "cold"), nk=_amount(form, "nk"), heat=_amount(form, "heat"),
-                start_unknown=bool(form.get("start_unknown")), extra=_extra_values(form, estate.LEASE_EXTRA))
+                start_unknown=bool(form.get("start_unknown")), extra=_extra_values(form, estate.LEASE_EXTRA),
+                pay_day=fmt.parse_int(form.get("pay_day")))
         except (Invalid, ValueError) as exc:
             message = str(exc) if isinstance(exc, Invalid) else "Bitte die Eingaben prüfen (Zahl oder Datum nicht lesbar)."
             return await render(request, "lease_form.html", {"unit": unit, "lease": lease, "f": dict(form),

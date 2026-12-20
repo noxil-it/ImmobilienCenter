@@ -1,5 +1,39 @@
 # ImmobilienCenter – Änderungen
 
+## 0.6.0 (20.12.2026)
+
+Was nach der Nachpflege mit 0.5.0 noch fehlte.
+
+- Abrechnung nacherfassen: Ein Entwurf lässt sich in „nacherfasst“ umwandeln (Schritt 1, „Nacherfassen“); seine
+  Positionen bleiben, seine Rechnung steht als Vorschlag in den Feldern
+- Ein neuer Entwurf übernimmt die Positionen der letzten Abrechnung mit Positionen, auch einer nacherfassten
+- Nacherfassen je Zeile: Abzüge und Gutschriften (die Kosten stehen davor wie im Schreiben), Datum des Schreibens,
+  neue Vorauszahlung, „Nachzahlung offen“ (sie steht dann bei den offenen Posten, fällig 30 Tage nach dem Schreiben)
+- Nacherfassen: Zeilen für Leerstand (Kosten, Dokument); ein Ergebnis für zwei Verträge nacheinander („ein Ergebnis
+  mit …“ am Nachmieter)
+- Abrechnung, Verbrauch aus Zählerständen: Abzug je Wohnung als Menge oder in Prozent (Gartenwasser beim Abwasser),
+  vom gemessenen Verbrauch und vor einer Hochrechnung auf den Hauptzähler; die Erläuterung steht im Ausdruck der
+  Wohnung, das Folgejahr übernimmt den Abzug
+- Zähler: Vorgänger nachträglich zuweisen und die Verbindung wieder lösen (Karte „Vorgänger zuweisen“ bzw.
+  „Zählerwechsel“ auf der Seite des Zählers)
+- Zählerwechsel: getrennte Daten für Ausbau und Einbau, Wechsel ohne bekanntes Datum (mit Ausbau- und Einbaustand
+  rechnet das Jahr trotzdem; ein Hinweis betrifft nur noch das Jahr des Wechsels), Beleg direkt am Wechsel. Als
+  Ausbau- oder Einbaustand gilt auch eine Ablesung bis 14 Tage um den Wechsel
+- Zähler-Import: nicht erkannte Zeilen in der Vorschau von Hand einem Zähler zuordnen; Zeilen ohne Nummer werden
+  über Art und Lage erkannt („Kaltwasser OG“, „KW EG links“), wenn das eindeutig ist; eine zweite Tabelle im Blatt
+  wird nicht mitgelesen (die Vorschau nennt die Zeile, ab der nicht gelesen wurde)
+- Mieten: „Nicht gezahlt“ für einen Zeitraum von–bis (und wieder zurück); von Hand gebuchte Monate bleiben
+- Mieten: Teilzahlung je Monat; der Rest bleibt offen (Mieten des Monats, offene Posten mit Mahnstufe, Hinweise,
+  Monatsraster der Wohnung „teilweise“) und lässt sich später ausgleichen. Der gezahlte Betrag verteilt sich
+  verhältnisgleich auf Kaltmiete, Nebenkosten und Heizung
+- Mieten: Verrechnung mit Guthaben oder Kaution. Die Miete gilt als beglichen, der Vermerk steht an der Buchung;
+  eine Gegenbuchung entsteht nicht, die Kaution im Vertrag bleibt (der Hinweis zur Kaution nennt den Betrag)
+- Mieten: Zahltag je Vertrag (1–28, Vorgabe 1). Eine Miete wird erst an ihrem Buchungstag gebucht, nie mit Datum
+  in der Zukunft; bis dahin steht sie als „fällig am …“ da
+- Mieten: Eine Mietanpassung mitten im Monat zählt anteilig nach Tagen, bei den Buchungen und bei den vereinbarten
+  Vorauszahlungen der Abrechnung. **Beim Update rechnet die App die automatischen Mietbuchungen solcher Monate
+  neu**, auch in vergangenen Jahren; von Hand geänderte bleiben
+
 ## 0.5.0 (20.12.2026)
 
 Was bei der Nachpflege mit 0.4.0 auffiel.

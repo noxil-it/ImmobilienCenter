@@ -87,7 +87,8 @@ async def items(conn: AsyncConnection, today: date, *, limit: int | None = None)
     unpaid = await rents.unpaid(conn, today)
     if unpaid:
         count = len(unpaid)
-        names = ", ".join(f"{row.tenant} ({fmt.month_name(row.month)})" for row in unpaid[:2])
+        names = ", ".join(f"{row.tenant} ({fmt.month_name(row.month)}{f', Rest {fmt.eur2(row.rest)}' if row.paid else ''})"
+                          for row in unpaid[:2])
         hints.append(Hint("warning", f"{count} {'Miete' if count == 1 else 'Mieten'} nicht gezahlt",
                           names + (f" und {count - 2} weitere" if count > 2 else ""),
                           "/buchungen/offen"))
@@ -122,13 +123,15 @@ async def items(conn: AsyncConnection, today: date, *, limit: int | None = None)
                           f"{row.name} · {row.label}, {_in_days(row.min_term_until, today)} "
                           f"({fmt.day(row.min_term_until)})", f"/wohnungen/{row.unit_id}?tab=vertrag", row.min_term_until))
     for row in await conn.execute(text(
-            "SELECT l.tenant, l.end_on, l.deposit, u.id AS unit_id, u.label, h.name FROM leases l "
+            "SELECT l.tenant, l.end_on, l.deposit, u.id AS unit_id, u.label, h.name, (SELECT sum(b.rent_deposit) "
+            "FROM bookings b WHERE b.category = 'miete' AND b.lease_id = l.id) AS used FROM leases l "
             "JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id "
             "WHERE l.end_on < :today AND l.end_on >= :from AND l.deposit > 0 AND l.deposit_returned_on IS NULL "
             "AND NOT l.start_unknown ORDER BY l.end_on"), {"today": today, "from": today - timedelta(days=3 * 365)}):
         hints.append(Hint("warning" if (today - row.end_on).days > 180 else "info",
                           f"Kaution noch nicht abgerechnet · {row.tenant}",
-                          f"{row.name} · {row.label}, Mietende {fmt.day(row.end_on)}, {fmt.eur2(row.deposit)}",
+                          f"{row.name} · {row.label}, Mietende {fmt.day(row.end_on)}, {fmt.eur2(row.deposit)}"
+                          + (f", davon {fmt.eur2(row.used)} mit Miete verrechnet" if row.used else ""),
                           f"/wohnungen/{row.unit_id}?tab=vertrag"))
     for row in await meters.due(conn, today):
         hints.append(Hint(_level((row.calibrated_until - today).days), f"Eichfrist · {meters.name(row)}",

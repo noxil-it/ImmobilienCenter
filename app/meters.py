@@ -4,14 +4,20 @@ Ein Zähler gehört zu einem Haus und, mit unit_id, zu einer Wohnung (ohne: Zäh
 Hauptwasserzähler). Je Zähler und Tag gibt es eine Ablesung. Der Verbrauch eines Zeitraums ist der Stand am Ende
 minus der Stand am Anfang; als Stand zu einem Stichtag gilt die Ablesung, die ihm am nächsten liegt (Jahreslisten
 werden selten genau am 31.12. abgelesen). Ein Zählerwechsel sind zwei Zähler: der alte mit Ausbau und Ausbaustand,
-der neue mit Einbau und Einbaustand. Nennt der neue seinen Vorgänger (replaces_id, siehe replace), sind beide eine
-Reihe: In Übersicht und Verbrauch zählen sie zusammen.
+der neue mit Einbau und Einbaustand. Nennt der neue seinen Vorgänger (replaces_id, siehe replace und link), sind
+beide eine Reihe: In Übersicht und Verbrauch zählen sie zusammen.
+
+Ausbau und Einbau haben je ihr Datum (removed_on des alten, installed_on des neuen Zählers); ist nur eines bekannt,
+gilt es für beide. Ein Wechsel geht auch ohne Datum: Dann fällt er zwischen die letzte Ablesung des alten und die
+erste des neuen Zählers, und Ausbau- und Einbaustand stehen ohne Datum beim neuen Zähler (swap_final, swap_initial).
+Was als Ausbau- und Einbaustand gilt, sagen _Swap.final und _Swap.initial.
 
 Stände vieler Jahre kommen über den Import einer Tabelle „Zähler × Datum“ (import_read, import_check, import_save).
 """
 
 import csv
 import io
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -42,6 +48,8 @@ KINDS = {
 TOLERANCE_DAYS = 45  # so weit darf eine Ablesung vom Stichtag entfernt sein
 CALIBRATION_DAYS = 180  # so lange vorher erscheint das Ende einer Eichfrist bei den Hinweisen
 FUTURE_DAYS = 31  # Ablesungen lassen sich höchstens so weit vordatieren (Jahresliste kurz vor dem 31.12.)
+SWAP_DAYS = 14  # so nah am Wechsel gilt die letzte Ablesung des alten Zählers als Ausbaustand (die erste des neuen
+#                 als Einbaustand), wenn es keinen Stand vom Tag selbst gibt
 ZERO = Decimal(0)
 QUANTUM = Decimal("0.001")
 VALUE_MAX = Decimal(10) ** 11  # numeric(14,3)
@@ -55,9 +63,10 @@ IMPORT_STATES = {"neu": ("neu", "badge-ok"), "geaendert": ("geändert", "badge-w
                  "gleich": ("unverändert", "badge-off"), "abgelehnt": ("abgelehnt", "badge-bad")}
 
 # replaced_by: der Nachfolger nach einem Zählerwechsel (der Zähler, dessen replaces_id auf diesen zeigt)
-_SELECT = ("SELECT m.*, h.name AS house_name, u.label AS unit_label, "
+_SELECT = ("SELECT m.*, h.name AS house_name, u.label AS unit_label, u.position AS unit_position, "
            "(SELECT s.id FROM meters s WHERE s.replaces_id = m.id) AS replaced_by FROM meters m "
            "JOIN houses h ON h.id = m.house_id LEFT JOIN units u ON u.id = m.unit_id")
+_LAST_READ = "(SELECT max(r.read_on) FROM meter_readings r WHERE r.meter_id = {})"
 # erst die Zähler des Hauses, dann die der Wohnungen in deren Reihenfolge; darin nach Art
 _ORDER = ("ORDER BY h.name, m.house_id, (m.unit_id IS NOT NULL), u.sort, u.label, m.unit_id, "
           "array_position(CAST(:kinds AS text[]), m.kind), m.sort, m.label, m.id")
@@ -151,7 +160,14 @@ async def listing(conn: AsyncConnection, house_id: int, *, kind: str | None = No
         where.append("m.kind = :kind")
         params["kind"] = kind
     if on is not None:
-        where.append("(m.installed_on IS NULL OR m.installed_on <= :on) AND (m.removed_on IS NULL OR m.removed_on >= :on)")
+        # Nach einem Wechsel ohne eigenes Datum gilt das des anderen Zählers der Reihe, sonst die letzte Ablesung
+        # des alten: bis dahin läuft der alte, danach der neue.
+        where.append(
+            "(m.installed_on IS NULL OR m.installed_on <= :on) AND (m.removed_on IS NULL OR m.removed_on >= :on) "
+            "AND NOT (m.removed_on IS NULL AND EXISTS (SELECT 1 FROM meters s WHERE s.replaces_id = m.id AND "
+            f"coalesce(s.installed_on, {_LAST_READ.format('m.id')}, DATE '0001-01-01') < :on)) "
+            "AND NOT (m.installed_on IS NULL AND EXISTS (SELECT 1 FROM meters p WHERE p.id = m.replaces_id AND "
+            f"(p.removed_on > :on OR (p.removed_on IS NULL AND {_LAST_READ.format('p.id')} >= :on))))")
         params["on"] = on
     return (await conn.execute(text(f"{_SELECT} WHERE {' AND '.join(where)} {_ORDER}"), params)).all()
 
@@ -160,7 +176,8 @@ async def summary(conn: AsyncConnection) -> list:
     """Alle Häuser mit der Zahl ihrer Zähler in Betrieb und dem Datum der letzten Ablesung."""
     return (await conn.execute(text("""
         SELECT h.id, h.name,
-               (SELECT count(*) FROM meters m WHERE m.house_id = h.id AND m.removed_on IS NULL) AS meters,
+               (SELECT count(*) FROM meters m WHERE m.house_id = h.id AND m.removed_on IS NULL
+                AND NOT EXISTS (SELECT 1 FROM meters s WHERE s.replaces_id = m.id)) AS meters,
                (SELECT max(r.read_on) FROM meter_readings r JOIN meters m ON m.id = r.meter_id
                 WHERE m.house_id = h.id) AS last_read
         FROM houses h ORDER BY h.name"""))).all()
@@ -185,6 +202,7 @@ async def save(conn: AsyncConnection, meter_id: int | None, *, house_id: int | N
     if installed_on and removed_on and removed_on < installed_on:
         raise Invalid("Der Ausbau liegt vor dem Einbau.")
     if meter_id is not None:
+        await _fits_chain(conn, meter_id, house_id, unit_id, kind, installed_on, removed_on)
         first, last = (await conn.execute(text(
             "SELECT min(read_on), max(read_on) FROM meter_readings WHERE meter_id = :id"), {"id": meter_id})).one()
         if installed_on and first and first < installed_on:
@@ -207,60 +225,224 @@ async def save(conn: AsyncConnection, meter_id: int | None, *, house_id: int | N
     return meter_id
 
 
+async def _fits_chain(conn: AsyncConnection, meter_id: int, house_id: int, unit_id: int | None, kind: str,
+                      installed_on: date | None, removed_on: date | None) -> None:
+    """Ein Zähler in einer Reihe (Zählerwechsel) bleibt bei Haus, Wohnung und Art der Reihe, und seine Daten passen
+    zu Vorgänger und Nachfolger."""
+    meter = await get(conn, meter_id)
+    if meter is None or (meter.replaces_id is None and meter.replaced_by is None):
+        return
+    if (house_id, unit_id, kind) != (meter.house_id, meter.unit_id, meter.kind):
+        raise Invalid("Nach einem Zählerwechsel bleiben Haus, Wohnung und Art der Reihe. Zum Ändern erst die Verbindung "
+                      "zum Vorgänger lösen.")
+    previous = await get(conn, meter.replaces_id) if meter.replaces_id else None
+    if previous is not None and installed_on and previous.removed_on and installed_on < previous.removed_on:
+        raise Invalid(f"Der Einbau liegt vor dem Ausbau des Vorgängers (am {fmt.day(previous.removed_on)}).")
+    successor = await get(conn, meter.replaced_by) if meter.replaced_by else None
+    if successor is not None and removed_on and successor.installed_on and removed_on > successor.installed_on:
+        raise Invalid(f"Der Ausbau liegt nach dem Einbau des Nachfolgers (am {fmt.day(successor.installed_on)}).")
+
+
 async def delete(conn: AsyncConnection, meter_id: int) -> None:
     """Zähler mit allen Ablesungen löschen (falsch angelegt). Ein ausgebauter Zähler bekommt stattdessen ein
     Ausbaudatum; seine Stände bleiben."""
     await conn.execute(text("DELETE FROM meters WHERE id = :id"), {"id": meter_id})
 
 
-async def replace(conn: AsyncConnection, meter_id: int, *, on: date | None, final: Decimal | None = None,
-                  number: str = "", initial: Decimal | None = None, calibrated_until: date | None = None,
-                  user_id: int | None = None) -> int:
+async def _own_document(conn: AsyncConnection, house_id: int, document_id: int | None) -> int | None:
+    """Beleg eines Wechsels: ein Dokument des Hauses oder eines ohne Zuordnung."""
+    if document_id is None:
+        return None
+    if not (await conn.execute(text("SELECT 1 FROM documents WHERE id = :id AND (house_id = :h OR house_id IS NULL)"),
+                               {"id": document_id, "h": house_id})).first():
+        raise Invalid("Dieses Dokument gehört nicht zum Haus.")
+    return document_id
+
+
+async def replace(conn: AsyncConnection, meter_id: int, *, on: date | None = None, installed_on: date | None = None,
+                  final: Decimal | None = None, number: str = "", initial: Decimal | None = None,
+                  calibrated_until: date | None = None, user_id: int | None = None,
+                  document_id: int | None = None) -> int:
     """Zählerwechsel in einem Schritt, ganz oder gar nicht: Der alte Zähler ist am Tag on ausgebaut und bekommt den
     Ausbaustand final als Ablesung dieses Tages (eine schon erfasste wird ersetzt). Der neue Zähler übernimmt Haus,
-    Wohnung, Art, Bezeichnung, Einheit und Platz in der Liste, nennt den alten als Vorgänger und bekommt den
-    Einbaustand initial (Vorgabe 0). Gibt den neuen Zähler zurück.
+    Wohnung, Art, Bezeichnung, Einheit und Platz in der Liste, nennt den alten als Vorgänger, ist am Tag
+    installed_on eingebaut (ohne Angabe am Tag des Ausbaus) und bekommt den Einbaustand initial (Vorgabe 0). Gibt
+    den neuen Zähler zurück. document_id: der Beleg des Wechsels, er steht beim neuen Zähler und an beiden Ständen.
+
+    Ohne on und installed_on ist es ein Wechsel ohne Datum: Der alte Zähler bleibt ohne Ausbau, der neue ohne
+    Einbau, und die beiden Stände stehen ohne Datum beim neuen Zähler.
 
     Der Ausbaustand darf fehlen (er steht manchmal erst im Bescheid des Versorgers): Dann ergibt sich für das Jahr
-    kein Verbrauch, bis er beim alten Zähler als Ablesung am Tag des Ausbaus nachgetragen ist."""
+    des Wechsels kein Verbrauch, bis er nachgetragen ist (als Ablesung am Tag des Ausbaus, ohne Datum mit
+    swap_save)."""
     meter = await get(conn, meter_id)
     if meter is None:
         raise Invalid("Diesen Zähler gibt es nicht.")
-    if on is None:
-        raise Invalid("Bitte das Datum des Wechsels angeben.")
     if meter.replaced_by is not None:
         raise Invalid("Der Zähler ist schon gewechselt.")
     if meter.removed_on is not None:
         raise Invalid(f"Der Zähler ist schon ausgebaut (am {fmt.day(meter.removed_on)}).")
-    if meter.installed_on and on < meter.installed_on:
+    removed, installed = on or installed_on, installed_on or on
+    if removed is not None and installed < removed:
+        raise Invalid("Der Einbau liegt vor dem Ausbau.")
+    if removed is not None and meter.installed_on and removed < meter.installed_on:
         raise Invalid(f"Der Wechsel liegt vor dem Einbau (am {fmt.day(meter.installed_on)}).")
     last = (await conn.execute(text(
         "SELECT read_on, value FROM meter_readings WHERE meter_id = :m ORDER BY read_on DESC LIMIT 2"),
         {"m": meter_id})).all()
-    if last and on < last[0].read_on:
+    if removed is not None and last and removed < last[0].read_on:
         raise Invalid(f"Der Wechsel liegt vor der letzten Ablesung (am {fmt.day(last[0].read_on)}).")
-    before = next((row for row in last if row.read_on < on), None)  # eine Ablesung am Tag selbst wird ersetzt
+    # eine Ablesung am Tag des Ausbaus wird ersetzt
+    before = next((row for row in last if removed is None or row.read_on < removed), None)
     if final is not None and before is not None and final < before.value:
         raise Invalid(f"Der Ausbaustand {stand(final)} ist kleiner als der letzte Stand ({stand(before.value)} am "
                       f"{fmt.day(before.read_on)}).")
     number = number.strip()[:60]
     if number and _number_key(number) == _number_key(meter.number):
         raise Invalid("Der neue Zähler braucht eine andere Nummer als der alte.")
-    final = _plausible(meter, on, final) if final is not None else None
-    _plausible(meter, on, ZERO if initial is None else initial)  # Datum und Einbaustand, bevor etwas geschrieben ist
+    initial = ZERO if initial is None else initial
+    if removed is None:  # ohne Datum: beide Stände stehen beim neuen Zähler
+        final, initial = (_value(final) if final is not None else None), _value(initial)
+    else:  # Datum und Stände prüfen, bevor etwas geschrieben ist
+        final = _plausible(meter, removed, final) if final is not None else None
+        _plausible(meter, installed, initial)
+    document_id = await _own_document(conn, meter.house_id, document_id)
     async with conn.begin_nested():
-        if final is not None:
-            await _write(conn, meter_id, on, final, NOTE_OUT, user_id, None)
-        await conn.execute(text("UPDATE meters SET removed_on = :on WHERE id = :id"), {"on": on, "id": meter_id})
+        if removed is not None:
+            if final is not None:
+                await _write(conn, meter_id, removed, final, NOTE_OUT, user_id, document_id)
+            await conn.execute(text("UPDATE meters SET removed_on = :on WHERE id = :id"), {"on": removed, "id": meter_id})
         new_id = (await conn.execute(text(
             "INSERT INTO meters (house_id, unit_id, kind, label, number, unit, installed_on, calibrated_until, sort, "
-            "replaces_id) SELECT house_id, unit_id, kind, label, :number, unit, :on, :calibrated, sort, id "
-            "FROM meters WHERE id = :id RETURNING id"),
-            {"number": number, "on": on, "calibrated": calibrated_until, "id": meter_id})).scalar_one()
-        new = await get(conn, new_id)
-        await _write(conn, new_id, on, _plausible(new, on, ZERO if initial is None else initial), NOTE_IN, user_id,
-                     None)
+            "replaces_id, swap_final, swap_initial, swap_document_id) SELECT house_id, unit_id, kind, label, :number, "
+            "unit, :on, :calibrated, sort, id, :final, :initial, :doc FROM meters WHERE id = :id RETURNING id"),
+            {"number": number, "on": installed, "calibrated": calibrated_until, "id": meter_id, "doc": document_id,
+             "final": final if removed is None else None, "initial": initial if removed is None else None})).scalar_one()
+        if installed is not None:
+            new = await get(conn, new_id)
+            await _write(conn, new_id, installed, _plausible(new, installed, initial), NOTE_IN, user_id, document_id)
     return new_id
+
+
+async def predecessors(conn: AsyncConnection, meter) -> list:
+    """Zähler, die Vorgänger von meter sein können: selbes Haus, selbe Wohnung, selbe Art, noch ohne Nachfolger;
+    nicht der Zähler selbst und keiner, der in der Reihe nach ihm kommt."""
+    rows = await listing(conn, meter.house_id, kind=meter.kind)
+    by_id = {row.id: row for row in rows}
+    later, follower = set(), by_id.get(meter.id)
+    while follower is not None and follower.id not in later:
+        later.add(follower.id)
+        follower = by_id.get(follower.replaced_by)
+    return [row for row in rows if row.unit_id == meter.unit_id and row.replaced_by is None
+            and row.id not in later and row.id != meter.id]
+
+
+async def link(conn: AsyncConnection, meter_id: int, previous_id: int | None, *,
+               document_id: int | None = None) -> None:
+    """Vorgänger nachträglich zuweisen: Zwei von Hand angelegte Zähler werden eine Reihe, wie nach replace. Daten
+    und Ablesungen beider Zähler bleiben, wie sie sind; sie müssen in der Reihenfolge zueinander passen."""
+    meter = await get(conn, meter_id)
+    if meter is None:
+        raise Invalid("Diesen Zähler gibt es nicht.")
+    if meter.replaces_id is not None:
+        raise Invalid("Der Zähler hat schon einen Vorgänger.")
+    previous = await get(conn, previous_id) if previous_id is not None else None
+    if previous is None:
+        raise Invalid("Bitte den Vorgänger wählen.")
+    if previous.id == meter.id:
+        raise Invalid("Ein Zähler kann nicht sein eigener Vorgänger sein.")
+    if (previous.house_id, previous.unit_id, previous.kind) != (meter.house_id, meter.unit_id, meter.kind):
+        raise Invalid("Der Vorgänger muss zum selben Haus, zur selben Wohnung und zur selben Art gehören.")
+    if previous.replaced_by is not None:
+        raise Invalid("Dieser Zähler hat schon einen Nachfolger.")
+    if (await conn.execute(text(
+            "WITH RECURSIVE later(id) AS (SELECT CAST(:start AS bigint) UNION SELECT m.id FROM meters m "
+            "JOIN later ON m.replaces_id = later.id) SELECT 1 FROM later WHERE id = :previous"),
+            {"start": meter.id, "previous": previous.id})).first():
+        raise Invalid("Dieser Zähler kommt in der Reihe nach dem Zähler selbst: Das ergäbe einen Kreis.")
+    out, since = previous.removed_on, meter.installed_on
+    if out and since and out > since:
+        raise Invalid(f"Der Vorgänger wurde erst am {fmt.day(out)} ausgebaut, nach dem Einbau dieses Zählers "
+                      f"(am {fmt.day(since)}).")
+    if previous.installed_on and since and previous.installed_on > since:
+        raise Invalid(f"Der Vorgänger wurde erst am {fmt.day(previous.installed_on)} eingebaut, nach diesem Zähler "
+                      f"(am {fmt.day(since)}).")
+    last = (await conn.execute(text(_LAST_READ.format(":m")[1:-1]), {"m": previous.id})).scalar_one()
+    first = (await conn.execute(text("SELECT min(read_on) FROM meter_readings WHERE meter_id = :m"),
+                                {"m": meter.id})).scalar_one()
+    if last and (since or first) and last > (since or first):
+        raise Invalid(f"Der Vorgänger hat noch eine Ablesung vom {fmt.day(last)}, nach "
+                      f"{'dem Einbau' if since else 'der ersten Ablesung'} dieses Zählers (am {fmt.day(since or first)}).")
+    if out and first and first < out:
+        raise Invalid(f"Dieser Zähler hat schon eine Ablesung vom {fmt.day(first)}, vor dem Ausbau des Vorgängers "
+                      f"(am {fmt.day(out)}).")
+    document_id = await _own_document(conn, meter.house_id, document_id)
+    await conn.execute(text(
+        "UPDATE meters SET replaces_id = :previous, swap_final = NULL, swap_initial = NULL, swap_document_id = :doc "
+        "WHERE id = :id"), {"previous": previous.id, "doc": document_id, "id": meter.id})
+
+
+async def unlink(conn: AsyncConnection, meter_id: int) -> int:
+    """Verbindung zum Vorgänger lösen: Beide Zähler stehen wieder für sich, mit ihren Daten und Ablesungen. Die
+    Angaben zum Wechsel (Stände ohne Datum, Beleg) entfallen. Gibt den bisherigen Vorgänger zurück."""
+    previous = (await conn.execute(text(
+        "UPDATE meters m SET replaces_id = NULL, swap_final = NULL, swap_initial = NULL, swap_document_id = NULL "
+        "FROM meters o WHERE m.id = :id AND o.id = m.id AND o.replaces_id IS NOT NULL RETURNING o.replaces_id"),
+        {"id": meter_id})).scalar_one_or_none()
+    if previous is None:
+        raise Invalid("Der Zähler hat keinen Vorgänger.")
+    return previous
+
+
+async def swap_save(conn: AsyncConnection, meter_id: int, *, final: Decimal | None, initial: Decimal | None,
+                    document_id: int | None) -> None:
+    """Angaben zum Wechsel beim Nachfolger meter_id: Ausbaustand des Vorgängers und Einbaustand ohne Datum (None:
+    nicht bekannt) und der Beleg. Die Stände ohne Datum gelten, solange es keine Ablesung vom Tag des Ausbaus bzw.
+    Einbaus gibt."""
+    meter = await get(conn, meter_id)
+    if meter is None or meter.replaces_id is None:
+        raise Invalid("Der Zähler hat keinen Vorgänger.")
+    if final is not None:
+        final = _value(final)
+        last = (await conn.execute(text(
+            "SELECT read_on, value FROM meter_readings WHERE meter_id = :m ORDER BY read_on DESC LIMIT 1"),
+            {"m": meter.replaces_id})).one_or_none()
+        if last is not None and final < last.value:
+            raise Invalid(f"Der Ausbaustand {stand(final)} ist kleiner als der letzte Stand des Vorgängers "
+                          f"({stand(last.value)} am {fmt.day(last.read_on)}).")
+    if initial is not None:
+        initial = _value(initial)
+        first = (await conn.execute(text(
+            "SELECT read_on, value, note FROM meter_readings WHERE meter_id = :m ORDER BY read_on LIMIT 1"),
+            {"m": meter.id})).one_or_none()
+        if first is not None and initial > first.value and not _excuses(first.note):
+            raise Invalid(f"Der Einbaustand {stand(initial)} ist größer als der erste Stand ({stand(first.value)} am "
+                          f"{fmt.day(first.read_on)}).")
+    document_id = await _own_document(conn, meter.house_id, document_id)
+    await conn.execute(text(
+        "UPDATE meters SET swap_final = :final, swap_initial = :initial, swap_document_id = :doc WHERE id = :id"),
+        {"final": final, "initial": initial, "doc": document_id, "id": meter.id})
+
+
+async def swap_document(conn: AsyncConnection, meter, successor=None):
+    """Der Beleg des Wechsels, mit dem der Zähler kam, sonst der des Wechsels, mit dem er ging: Zeile mit id und
+    name, oder None."""
+    for row in (meter, successor):
+        if row is not None and row.replaces_id is not None and row.swap_document_id is not None:
+            return (await conn.execute(text("SELECT id, name FROM documents WHERE id = :id"),
+                                       {"id": row.swap_document_id})).one_or_none()
+    return None
+
+
+async def swap_open(conn: AsyncConnection, meter) -> tuple[bool, bool, bool]:
+    """Was nach einem Zählerwechsel fehlt: der Ausbaustand dieses Zählers, sein Einbaustand, der Ausbaustand seines
+    Vorgängers."""
+    previous, successor = [await get(conn, other) if other else None for other in (meter.replaces_id, meter.replaced_by)]
+    by_meter = await _by_meter(conn, [row.id for row in (meter, previous, successor) if row is not None])
+    came = _Swap(previous, meter, by_meter[previous.id], by_meter[meter.id]) if previous is not None else None
+    went = _Swap(meter, successor, by_meter[meter.id], by_meter[successor.id]) if successor is not None else None
+    return (went is not None and went.final() is None, came is not None and came.initial() is None,
+            came is not None and came.final() is None)
 
 
 async def due(conn: AsyncConnection, today: date, *, days: int = CALIBRATION_DAYS) -> list:
@@ -268,6 +450,7 @@ async def due(conn: AsyncConnection, today: date, *, days: int = CALIBRATION_DAY
     Zeilen wie aus listing (mit house_name, unit_label, calibrated_until)."""
     return (await conn.execute(text(
         f"{_SELECT} WHERE m.calibrated_until <= :until AND (m.removed_on IS NULL OR m.removed_on > :today) "
+        "AND NOT (m.removed_on IS NULL AND EXISTS (SELECT 1 FROM meters s WHERE s.replaces_id = m.id)) "
         f"ORDER BY m.calibrated_until, {_ORDER.removeprefix('ORDER BY ')}"),
         {"until": today + timedelta(days=days), "today": today, "kinds": list(KINDS)})).all()
 
@@ -304,17 +487,23 @@ def _excuses(note: str | None) -> bool:
     return bool((note or "").strip()) and (note or "").strip() != IMPORT_NOTE
 
 
-def _plausible(meter, read_on: date | None, value: Decimal | None) -> Decimal:
-    """Prüft Datum und Stand gegen den Zähler selbst (noch nicht gegen die Nachbarn) und gibt den Stand auf drei
-    Stellen gerundet zurück."""
-    if read_on is None:
-        raise Invalid("Bitte das Datum der Ablesung angeben.")
+def _value(value: Decimal | None) -> Decimal:
+    """Prüft einen Stand für sich und gibt ihn auf drei Stellen gerundet zurück."""
     if value is None:
         raise Invalid("Bitte den Stand angeben.")
     if value < 0:
         raise Invalid("Der Stand darf nicht negativ sein.")
     if value >= VALUE_MAX:
         raise Invalid("Der Stand ist nicht plausibel.")
+    return value.quantize(QUANTUM, rounding=ROUND_HALF_UP)
+
+
+def _plausible(meter, read_on: date | None, value: Decimal | None) -> Decimal:
+    """Prüft Datum und Stand gegen den Zähler selbst (noch nicht gegen die Nachbarn) und gibt den Stand auf drei
+    Stellen gerundet zurück."""
+    if read_on is None:
+        raise Invalid("Bitte das Datum der Ablesung angeben.")
+    value = _value(value)
     if read_on.year < 1950:
         raise Invalid("Das Datum ist nicht plausibel.")
     if read_on > date.today() + timedelta(days=FUTURE_DAYS):
@@ -323,7 +512,26 @@ def _plausible(meter, read_on: date | None, value: Decimal | None) -> Decimal:
         raise Invalid(f"Der Zähler wurde erst am {fmt.day(meter.installed_on)} eingebaut.")
     if meter.removed_on and read_on > meter.removed_on:
         raise Invalid(f"Der Zähler wurde am {fmt.day(meter.removed_on)} ausgebaut.")
-    return value.quantize(QUANTUM, rounding=ROUND_HALF_UP)
+    return value
+
+
+async def _in_order(conn: AsyncConnection, meter, read_on: date) -> None:
+    """Ein Zähler einer Reihe ohne eigenes Datum für Ausbau oder Einbau: Eine Ablesung fällt nicht in die Zeit des
+    anderen Zählers (dessen Datum, sonst dessen Ablesungen)."""
+    if meter.replaced_by is not None and meter.removed_on is None:
+        other = (await conn.execute(text(
+            "SELECT installed_on, (SELECT min(read_on) FROM meter_readings WHERE meter_id = :id) AS first "
+            "FROM meters WHERE id = :id"), {"id": meter.replaced_by})).one()
+        if (other.installed_on or other.first) and read_on > (other.installed_on or other.first):
+            raise Invalid(f"Der Nachfolger ist seit dem {fmt.day(other.installed_on)} eingebaut." if other.installed_on
+                          else f"Der Nachfolger hat schon eine Ablesung vom {fmt.day(other.first)}.")
+    if meter.replaces_id is not None and meter.installed_on is None:
+        other = (await conn.execute(text(
+            "SELECT removed_on, (SELECT max(read_on) FROM meter_readings WHERE meter_id = :id) AS last "
+            "FROM meters WHERE id = :id"), {"id": meter.replaces_id})).one()
+        if (other.removed_on or other.last) and read_on < (other.removed_on or other.last):
+            raise Invalid(f"Der Vorgänger wurde erst am {fmt.day(other.removed_on)} ausgebaut." if other.removed_on
+                          else f"Der Vorgänger hat noch eine Ablesung vom {fmt.day(other.last)}.")
 
 
 async def _checked(conn: AsyncConnection, meter, read_on: date | None, value: Decimal | None, note: str,
@@ -331,6 +539,7 @@ async def _checked(conn: AsyncConnection, meter, read_on: date | None, value: De
     """Prüft einen Stand gegen den Zähler und seine Nachbarn und gibt ihn auf drei Stellen gerundet zurück. Ein
     Stand, der nicht in die Reihe passt (kleiner als der vorige, größer als der folgende), braucht eine Notiz."""
     value = _plausible(meter, read_on, value)
+    await _in_order(conn, meter, read_on)
     if not _excuses(note):
         params = {"m": meter.id, "d": read_on, "id": reading_id}
         before = (await conn.execute(text(
@@ -449,47 +658,172 @@ def _nearest(rows: list, day: date, tolerance: int):
     return best
 
 
-def _usage(meter, rows: list, start: date, end: date, tolerance: int) -> Usage | None:
-    """Verbrauch eines Zählers von start bis end aus seinen Ablesungen (zeitlich geordnet). None: Der Zähler war
-    im Zeitraum nicht in Betrieb."""
-    if (meter.installed_on and meter.installed_on > end) or (meter.removed_on and meter.removed_on < start):
+def _gap(row, day: date) -> int:
+    """Abstand einer Ablesung zum Beginn von day in Tagen; der Vortag ist so gut wie der Tag selbst."""
+    days = (row.read_on - day).days
+    return min(abs(days), abs(days + 1))
+
+
+@dataclass
+class _Stand:
+    """Ein Stand ohne Datum: Ausbau- oder Einbaustand eines Wechsels, dessen Tag nicht bekannt ist."""
+
+    value: Decimal
+    read_on: date | None = None
+
+
+@dataclass
+class _Swap:
+    """Ein Zählerwechsel in einer Reihe: alter und neuer Zähler mit ihren Ablesungen (zeitlich geordnet)."""
+
+    old: object
+    new: object
+    old_rows: list
+    new_rows: list
+
+    @property
+    def out(self) -> date | None:
+        """Tag des Ausbaus; ist nur der Einbau bekannt, gilt der. None: Wechsel ohne Datum."""
+        return self.old.removed_on or self.new.installed_on
+
+    @property
+    def since(self) -> date | None:
+        """Tag des Einbaus; ist nur der Ausbau bekannt, gilt der."""
+        return self.new.installed_on or self.old.removed_on
+
+    @property
+    def text(self) -> str:
+        return "Zählerwechsel ohne Datum" if self.out is None else ""
+
+    def side(self, day: date, tolerance: int) -> str | None:
+        """Welcher Zähler zu Beginn von day lief: "old", "new" oder "" (keiner, zwischen Ausbau und Einbau).
+
+        Ohne Datum fällt der Wechsel zwischen die letzte Ablesung des alten und die erste des neuen Zählers. Für
+        einen Tag dazwischen gilt der Zähler, dessen Ablesung ihm am nächsten liegt (höchstens tolerance Tage, bei
+        gleichem Abstand der alte); liegt keine so nah, ist es ungewiss (None)."""
+        if self.out is not None:
+            return "old" if self.out >= day else "new" if self.since < day else ""
+        if self.new_rows and self.new_rows[0].read_on <= day:
+            return "new"
+        if self.old_rows and self.old_rows[-1].read_on >= day - timedelta(days=1):
+            return "old"
+        old, new = _nearest(self.old_rows, day, tolerance), _nearest(self.new_rows, day, tolerance)
+        if old is None or new is None:
+            return "old" if old is not None else "new" if new is not None else None
+        return "new" if _gap(new, day) < _gap(old, day) else "old"
+
+    def final(self):
+        """Der Ausbaustand: die Ablesung des alten Zählers vom Tag des Ausbaus; sonst der Stand ohne Datum
+        (swap_final); sonst seine letzte Ablesung, wenn sie höchstens SWAP_DAYS vor dem Wechsel liegt (ohne Datum:
+        vor der ersten Ablesung des neuen Zählers). Eine ältere Ablesung ist kein Ausbaustand: Was der Zähler
+        danach noch gezählt hat, fehlte im Verbrauch. None: Der Ausbaustand fehlt."""
+        if self.old.removed_on is not None:
+            exact = next((row for row in reversed(self.old_rows) if row.read_on == self.old.removed_on), None)
+            if exact is not None:
+                return exact
+        if self.new.swap_final is not None:
+            return _Stand(self.new.swap_final)
+        day = self.out or (self.new_rows[0].read_on if self.new_rows else None)
+        last = self.old_rows[-1] if self.old_rows else None
+        return last if last and day and 0 <= (day - last.read_on).days <= SWAP_DAYS else None
+
+    def initial(self):
+        """Der Einbaustand, entsprechend: die Ablesung des neuen Zählers vom Tag des Einbaus; sonst der Stand ohne
+        Datum (swap_initial); sonst seine erste Ablesung, wenn sie höchstens SWAP_DAYS nach dem Wechsel liegt."""
+        if self.new.installed_on is not None:
+            exact = next((row for row in self.new_rows if row.read_on == self.new.installed_on), None)
+            if exact is not None:
+                return exact
+        if self.new.swap_initial is not None:
+            return _Stand(self.new.swap_initial)
+        day = self.since or (self.old_rows[-1].read_on if self.old_rows else None)
+        first = self.new_rows[0] if self.new_rows else None
+        return first if first and day and 0 <= (first.read_on - day).days <= SWAP_DAYS else None
+
+
+def _swaps(chain: list, by_meter: dict[int, list]) -> dict[int, tuple[_Swap | None, _Swap | None]]:
+    """Je Zähler einer Reihe (der aktuelle zuerst, wie aus _chains): der Wechsel, mit dem er kam, und der, mit dem
+    er ging."""
+    swaps = [_Swap(old, new, by_meter[old.id], by_meter[new.id]) for new, old in zip(chain, chain[1:], strict=False)]
+    return {meter.id: (swaps[index] if index < len(swaps) else None, swaps[index - 1] if index else None)
+            for index, meter in enumerate(chain)}
+
+
+def _usage(meter, rows: list, start: date, end: date, tolerance: int, came: _Swap | None = None,
+           went: _Swap | None = None) -> Usage | None:
+    """Verbrauch eines Zählers von start bis end aus seinen Ablesungen (zeitlich geordnet). came, went: der
+    Zählerwechsel, mit dem er kam bzw. ging (siehe _swaps). None: Der Zähler war im Zeitraum nicht in Betrieb.
+
+    Lief der Zähler schon vor start, ist der Anfang die Ablesung um start; kam er im Zeitraum durch einen Wechsel,
+    der Einbaustand; wurde er sonst im Zeitraum eingebaut, seine erste Ablesung darin. Für das Ende gilt dasselbe
+    mit end, Ausbaustand und letzter Ablesung. Bei einem Wechsel ohne Datum kann ungewiss sein, welcher Zähler an
+    einem der beiden Tage lief: Dann meldet der alte den fehlenden Stand am Ende, der neue den am Anfang."""
+    after = end + timedelta(days=1)  # Stände gelten zum Beginn eines Tages: das Ende ist der Beginn des Folgetags
+    if came is not None:
+        at_start, at_end = came.side(start, tolerance), came.side(after, tolerance)
+        if at_end != "new" and (at_end is not None or at_start is not None):
+            return None
+        head = "stand" if at_start == "new" else "open" if at_start is None else "swap"
+    elif meter.installed_on and meter.installed_on > end:
         return None
-    inside = [row for row in rows if start <= row.read_on <= end]
-    new = meter.installed_on is not None and start <= meter.installed_on <= end
-    gone = meter.removed_on is not None and start <= meter.removed_on <= end
-    # nach einem Zählerwechsel (replace) zählt nur der Stand vom Tag des Wechsels als Einbau- bzw. Ausbaustand
-    swapped_in, swapped_out = new and meter.replaces_id is not None, gone and meter.replaced_by is not None
-    if not rows and not swapped_out:
+    else:
+        head = "first" if meter.installed_on is not None and meter.installed_on >= start else "stand"
+    if went is not None:
+        at_start, at_end = went.side(start, tolerance), went.side(after, tolerance)
+        if at_start != "old":
+            return None
+        tail = "stand" if at_end == "old" else "open" if at_end is None else "swap"
+    elif meter.removed_on and meter.removed_on < start:
+        return None
+    else:
+        tail = "last" if meter.removed_on is not None and meter.removed_on <= end else "stand"
+    if not rows and "swap" not in (head, tail):
         return Usage(None, hint="noch keine Ablesung")
-    # sonst im Zeitraum ein- oder ausgebaut: die erste bzw. letzte Ablesung darin
-    if swapped_in:
-        begin = next((row for row in inside if row.read_on == meter.installed_on), None)
-    else:
-        begin = (inside[0] if inside else None) if new else _nearest(rows, start, tolerance)
-    if swapped_out:
-        last = next((row for row in inside if row.read_on == meter.removed_on), None)
-    else:
-        last = (inside[-1] if inside else None) if gone else _nearest(rows, end + timedelta(days=1), tolerance)
+    inside = [row for row in rows if start <= row.read_on <= end]
     missing, swaps, gaps = [], [], []
-    if begin is None and swapped_in:
-        swaps.append(f"Zählerwechsel am {fmt.day(meter.installed_on)}, {NOTE_IN} fehlt")
+    if head == "swap":
+        begin = came.initial()
+    elif head == "open":
+        begin = None
+    else:
+        begin = (inside[0] if inside else None) if head == "first" else _nearest(rows, start, tolerance)
+    if tail == "swap":
+        last = went.final()
+    elif tail == "open":
+        last = None
+    else:
+        last = (inside[-1] if inside else None) if tail == "last" else _nearest(rows, after, tolerance)
+    before = start - timedelta(days=1)
+    if begin is None and head == "swap":
+        swaps.append(f"{came.text or f'Zählerwechsel am {fmt.day(came.since)}'}, {NOTE_IN} fehlt")
         gaps.append(f"{NOTE_IN} fehlt")
+    elif begin is None and head == "open":
+        swaps.append(f"{came.text}, kein Stand um den {fmt.day(before)}")
+        gaps.append("Wechsel ohne Datum")
     elif begin is None:
-        missing.append(f"ab dem Einbau am {fmt.day(meter.installed_on)}" if new
-                       else f"um den {fmt.day(start - timedelta(days=1))}")
-    if last is None and swapped_out:
-        swaps.append(f"Zählerwechsel am {fmt.day(meter.removed_on)}, {NOTE_OUT} fehlt")
+        missing.append(f"ab dem Einbau am {fmt.day(meter.installed_on)}" if head == "first"
+                       else f"um den {fmt.day(before)}")
+    if last is None and tail == "swap":
+        swaps.append(f"{went.text or f'Zählerwechsel am {fmt.day(went.out)}'}, {NOTE_OUT} fehlt")
         gaps.append(f"{NOTE_OUT} fehlt")
+    elif last is None and tail == "open":
+        swaps.append(f"{went.text}, kein Stand um den {fmt.day(end)}")
+        gaps.append("Wechsel ohne Datum")
     elif last is None:
-        missing.append(f"bis zum Ausbau am {fmt.day(meter.removed_on)}" if gone else f"um den {fmt.day(end)}")
+        missing.append(f"bis zum Ausbau am {fmt.day(meter.removed_on)}" if tail == "last" else f"um den {fmt.day(end)}")
     if missing or swaps:
         parts = (["kein Stand " + " und ".join(missing)] if missing else []) + swaps
         return Usage(None, begin, last, "; ".join(parts), ", ".join(gaps))
-    if begin.read_on >= last.read_on:
+    if begin.read_on is not None and last.read_on is not None and begin.read_on >= last.read_on:
+        # der Stand des Wechsels ist zugleich der zum Anfang oder Ende des Zeitraums: nichts verbraucht
+        if begin.read_on == last.read_on and {head, tail} == {"swap", "stand"}:
+            return Usage(ZERO, begin, last)
         return Usage(None, begin, last, f"nur ein Stand im Zeitraum (vom {fmt.day(begin.read_on)})")
     if last.value < begin.value:
-        return Usage(None, begin, last, f"Stand am {fmt.day(last.read_on)} ({stand(last.value)}) kleiner als am "
-                                        f"{fmt.day(begin.read_on)} ({stand(begin.value)}), Zählerwechsel?")
+        at_end = f"am {fmt.day(last.read_on)}" if last.read_on else "beim Ausbau"
+        at_start = f"am {fmt.day(begin.read_on)}" if begin.read_on else "beim Einbau"
+        return Usage(None, begin, last, f"Stand {at_end} ({stand(last.value)}) kleiner als {at_start} "
+                                        f"({stand(begin.value)}), Zählerwechsel?")
     return Usage(last.value - begin.value, begin, last)
 
 
@@ -521,17 +855,21 @@ async def consumption(conn: AsyncConnection, house_id: int, kind: str, start: da
     bis zu seiner letzten Ablesung im Zeitraum. Zweiter Wert: Hinweise zu Zählern, die nicht mitzählen, weil ein
     Stand fehlt oder der Verbrauch negativ wäre („WE 2 · Kaltwasser Küche: kein Stand um den 31.12.2025“).
 
-    Nach einem Zählerwechsel (replace) zählen alter und neuer Zähler zusammen: alter bis zum Ausbaustand, neuer ab
-    dem Einbaustand, beide vom Tag des Wechsels. Fehlt einer davon, zählt die ganze Reihe nicht, und der Hinweis
-    nennt ihn („…: Zählerwechsel am 14.05.2025, Ausbaustand fehlt“)."""
+    Nach einem Zählerwechsel (replace, link) zählen alter und neuer Zähler zusammen: alter bis zum Ausbaustand,
+    neuer ab dem Einbaustand (siehe _Swap.final und _Swap.initial). Fehlt einer davon, zählt die ganze Reihe nicht,
+    und der Hinweis nennt ihn („…: Zählerwechsel am 14.05.2025, Ausbaustand fehlt“). Ein Wechsel ohne Datum fällt
+    zwischen die letzte Ablesung des alten und die erste des neuen Zählers; nur ein Zeitraum, in den er fällt,
+    braucht die beiden Stände („…: Zählerwechsel ohne Datum, Ausbaustand fehlt“) oder, wenn er mitten darin
+    beginnt oder endet, einen Stand um diesen Tag („…: Zählerwechsel ohne Datum, kein Stand um den 30.06.2025“)."""
     rows = await listing(conn, house_id, kind=kind)
     by_meter = await _by_meter(conn, [row.id for row in rows])
     result: dict[int | None, Decimal] = {}
     hints: list[str] = []
     for chain in _chains(rows):
         parts, problems = [], []
+        swaps = _swaps(chain, by_meter)
         for meter in reversed(chain):  # der älteste zuerst
-            usage = _usage(meter, by_meter[meter.id], start, end, tolerance_days)
+            usage = _usage(meter, by_meter[meter.id], start, end, tolerance_days, *swaps[meter.id])
             if usage is None:
                 continue
             if usage.value is None:
@@ -558,14 +896,16 @@ async def overview(conn: AsyncConnection, house_id: int, years: list[int]) -> li
     for chain in _chains(rows):
         line = Line(chain[0], {}, {}, next((by_meter[meter.id][-1] for meter in chain if by_meter[meter.id]), None),
                     chain[1:])
+        swaps = _swaps(chain, by_meter)
         for year in years:
-            closing = date(year, 12, 31)
-            current = next((meter for meter in chain if meter.installed_on is None or meter.installed_on <= closing),
-                           chain[-1])
-            line.states[year] = _nearest(by_meter[current.id], date(year + 1, 1, 1), TOLERANCE_DAYS)
+            closing, after = date(year, 12, 31), date(year + 1, 1, 1)
+            # der jüngste Zähler, der zum Jahresende schon lief (der älteste hat keinen Wechsel, mit dem er kam)
+            current = next((meter for meter in chain if swaps[meter.id][0] is None
+                            or swaps[meter.id][0].side(after, TOLERANCE_DAYS) == "new"), chain[-1])
+            line.states[year] = _nearest(by_meter[current.id], after, TOLERANCE_DAYS)
             parts = [usage for meter in reversed(chain)
-                     if (usage := _usage(meter, by_meter[meter.id], date(year, 1, 1), closing, TOLERANCE_DAYS))
-                     is not None]
+                     if (usage := _usage(meter, by_meter[meter.id], date(year, 1, 1), closing, TOLERANCE_DAYS,
+                                         *swaps[meter.id])) is not None]
             complete = bool(parts) and all(usage.value is not None for usage in parts)
             line.used[year] = sum((usage.value for usage in parts), ZERO) if complete else None
             if any(usage.gap for usage in parts):
@@ -582,6 +922,12 @@ async def overview(conn: AsyncConnection, house_id: int, years: list[int]) -> li
 # und Zähler). Die gedrehte Form (Datum in der ersten Spalte, Zähler als Spaltenköpfe) wird ebenso gelesen. Der Inhalt
 # der Datei sind fremde Daten: Zellen werden gekürzt, in SQL gehen nur Parameter. import_read kommt ohne Datenbank
 # aus; import_check ordnet zu und bewertet, import_save schreibt.
+#
+# Gelesen wird die erste Tabelle des Blatts: Eine Leerzeile nach der ersten Zeile mit Ständen oder eine neue Kopfzeile
+# beendet sie, ebenso eine leere Spalte in der Kopfzeile nach den Stichtagen (Sheet.notes sagt, ab wo nicht gelesen
+# wurde). Zeilen, die sich keinem Zähler zuordnen lassen, kann der Anwender in der Vorschau von Hand zuordnen; dazu
+# steht die gelesene Tabelle als Text in der Vorschau (Sheet.dump) und kommt mit der Zuordnung zurück (import_load).
+# Sie ist dann so fremd wie die Datei und wird genauso geprüft.
 
 @dataclass
 class Cell:
@@ -616,6 +962,7 @@ class ImportRow:
     cells: dict = field(default_factory=dict)  # Stichtag -> Cell
     meter: object = None  # der erkannte Zähler; reicht die Zeile über einen Zählerwechsel, der aktuelle
     error: str = ""  # nicht erkannt: warum
+    manual: bool = False  # in der Vorschau von Hand zugeordnet
 
     @property
     def text(self) -> str:
@@ -628,6 +975,26 @@ class Sheet:
     days: list  # Stichtage, zeitlich geordnet
     rows: list  # ImportRow
     turned: bool = False  # gedrehte Form: Zähler stehen in Spalten
+    rest: int | None = None  # ab dieser Zeile (gedreht: Spalte) nicht gelesen: Dort beginnt eine weitere Tabelle
+    rest_across: int | None = None  # dasselbe quer dazu: ab dieser Spalte (gedreht: Zeile)
+
+    @property
+    def notes(self) -> list[str]:
+        """Vermerke für die Vorschau: ab wo nicht gelesen wurde."""
+        down, across = ("Spalte", "Zeile") if self.turned else ("Zeile", "Spalte")
+        return [f"Ab {word} {number} nicht gelesen (nur die erste Tabelle)."
+                for word, number in ((down, self.rest), (across, self.rest_across)) if number]
+
+    def dump(self) -> str:
+        """Die gelesene Tabelle als Text (JSON) für ein verstecktes Feld der Vorschau; import_load liest sie wieder.
+        Je Zeile die Angaben zum Zähler und ihre Stände als [Platz des Stichtags, Stand]: ein lesbarer Stand als
+        Zahl in einem Text, ein unlesbarer als Liste mit seinem Text."""
+        place = {day: index for index, day in enumerate(self.days)}
+        rows = [[row.line, row.number, row.unit, row.label, row.other,
+                 [[place[day], f"{cell.value:f}" if cell.value is not None else [_cell_text(cell.raw)[:100]]]
+                  for day, cell in row.cells.items()]] for row in self.rows]
+        return json.dumps({"d": [day.isoformat() for day in self.days], "t": self.turned,
+                           "x": [self.rest, self.rest_across], "r": rows}, ensure_ascii=False, separators=(",", ":"))
 
     def counts(self) -> dict[str, int]:
         """Stand -> Zahl der Zellen, über die erkannten Zeilen."""
@@ -775,13 +1142,15 @@ def _xlsx_table(data: bytes) -> list[tuple[int, list]]:
                 raise Unreadable("Die Excel-Datei ist zu groß. Bitte nur das Blatt mit den Zählerständen speichern.")
         book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         page = book.worksheets[0]
+        filled = 0
         for number, row in enumerate(page.iter_rows(values_only=True), start=1):
             cells = [cell(value) for value in row[:IMPORT_MAX_LINES + 1]]
             while cells and cells[-1] == "":
                 cells.pop()
-            if cells:
+            if cells or (table and table[-1][1]):  # je Lücke bleibt eine Leerzeile: Nach ihr endet die Tabelle
                 table.append((number, cells))
-            if len(table) > IMPORT_MAX_LINES or number > 50 * IMPORT_MAX_LINES:  # der Rest wäre ohnehin zu viel
+            filled += bool(cells)
+            if filled > IMPORT_MAX_LINES or number > 50 * IMPORT_MAX_LINES:  # der Rest wäre ohnehin zu viel
                 break
         book.close()
     except Unreadable:
@@ -808,36 +1177,67 @@ def import_read(data: bytes) -> Sheet:
         tables = [table for delimiter in sorted((";", "\t", ","), key=lambda sign: -head.count(sign))
                   if (table := _csv_table(content, delimiter)) is not None]
     for table in tables:
-        table = [(line, cells) for line, cells in table if any(cell != "" for cell in cells)]
-        if len(table) > IMPORT_MAX_LINES or any(len(cells) > IMPORT_MAX_LINES for _, cells in table):
+        table = _squeeze(table)
+        filled = [cells for _, cells in table if cells]
+        if len(filled) > IMPORT_MAX_LINES or any(len(cells) > IMPORT_MAX_LINES for cells in filled):
             raise Unreadable(f"Die Tabelle hat mehr als {fmt.number(IMPORT_MAX_LINES)} Zeilen oder Spalten.")
         # leere Spalten vor der Tabelle zählen nicht
-        indent = min((next(index for index, cell in enumerate(cells) if cell != "") for _, cells in table), default=0)
+        indent = min((next(index for index, cell in enumerate(cells) if cell != "") for cells in filled), default=0)
         table = [(line, cells[indent:]) for line, cells in table]
         # Stehen die Stichtage in einer Kopfzeile oder (gedreht) in der ersten Spalte? Ausgeschriebene Daten
         # zählen mehr als Jahreszahlen: So sehen auch Zählernummern aus.
         header = _header(table)
         across = _score(table[header][1]) if header is not None else (0, 0)
         columns = [(index, list(column)) for index, column in
-                   enumerate(zip_longest(*(cells for _, cells in table), fillvalue=""), start=1)]
+                   enumerate(zip_longest(*(cells for _, cells in table), fillvalue=""), start=indent + 1)]
         down = _score(columns[0][1]) if columns else (0, 0)
         for turned in ((False, True) if across >= down else (True, False)):
-            try:
-                return _grid(columns if turned else table, turned)
+            try:  # numbers: die Nummer in der Datei zu jeder Zelle einer Zeile (gedreht: die Zeile, sonst die Spalte)
+                if turned:
+                    return _grid(columns, True, [line for line, _ in table])
+                return _grid(table, False, range(indent + 1, indent + IMPORT_MAX_LINES + 2))
             except _NoTable:
                 continue
     raise Unreadable(
         "In der Datei ist keine Tabelle mit Stichtagen: eine Zeile je Zähler, eine Spalte je Datum (siehe Muster).")
 
 
-def _grid(lines: list[tuple[int, list]], turned: bool) -> Sheet:
-    """Tabelle mit den Zählern in Zeilen lesen; die gedrehte Form kommt schon gedreht hier an."""
+def _squeeze(table: list[tuple[int, list]]) -> list[tuple[int, list]]:
+    """Leerzeilen: vor der ersten und nach der letzten gefüllten Zeile keine, dazwischen je Lücke eine."""
+    result: list[tuple[int, list]] = []
+    for line, cells in table:
+        if any(cell != "" for cell in cells):
+            result.append((line, cells))
+        elif result and result[-1][1]:
+            result.append((line, []))
+    if result and not result[-1][1]:
+        result.pop()
+    return result
+
+
+def _again(cells: list, dated: dict[date, int]) -> bool:
+    """Beginnt mit dieser Zeile eine weitere Tabelle? Sie wiederholt die Stichtage der Kopfzeile oder nennt selbst
+    mindestens zwei ausgeschriebene Daten."""
+    same = sum(1 for day, index in dated.items()
+               if index < len(cells) and (found := _as_day(cells[index])) is not None and found[0] == day)
+    return (len(dated) >= 2 and same == len(dated)) or _score(cells)[0] >= 2
+
+
+def _grid(lines: list[tuple[int, list]], turned: bool, numbers) -> Sheet:
+    """Tabelle mit den Zählern in Zeilen lesen; die gedrehte Form kommt schon gedreht hier an. Gelesen wird die
+    erste Tabelle: bis zu einer Leerzeile nach der ersten Zeile mit Ständen oder einer neuen Kopfzeile, und in der
+    Kopfzeile bis zu einer leeren Zelle nach den Stichtagen. numbers: siehe import_read."""
     header = _header(lines[:1] if turned else lines)
     if header is None:
         raise _NoTable("keine Kopfzeile mit Stichtagen")
     heads = lines[header][1]
     dated: dict[date, int] = {}
+    rest = rest_across = None
     for index, cell in enumerate(heads):
+        if dated and cell == "":
+            later = next((other for other in range(index + 1, len(heads)) if heads[other] != ""), None)
+            rest_across = numbers[later] if later is not None else None
+            break
         day = _as_day(cell)
         if day is None:
             continue
@@ -849,8 +1249,15 @@ def _grid(lines: list[tuple[int, list]], turned: bool) -> Sheet:
     for index in range(first):
         roles.setdefault(_role(heads[index]), index)
     named = [role for role in roles if role]
-    rows, filled = [], 0
+    rows, filled, gap = [], 0, False
     for line, cells in lines[header + 1:]:
+        if not any(cell != "" for cell in cells):
+            gap = bool(rows)
+            continue
+        if rows and (gap or _again(cells, dated)):
+            rest = line
+            break
+
         def at(index: int | None, cells=cells):
             return cells[index] if index is not None and index < len(cells) else ""
 
@@ -882,7 +1289,45 @@ def _grid(lines: list[tuple[int, list]], turned: bool) -> Sheet:
             cell.value = None
         if cell.value is None:
             cell.reject("nicht lesbar")
-    return Sheet(sorted(dated), rows, turned)
+    return Sheet(sorted(dated), rows, turned, rest, rest_across)
+
+
+def import_load(raw: str) -> Sheet:
+    """Die Tabelle einer Vorschau (Sheet.dump) wieder lesen. Der Text kam über den Browser zurück und ist so fremd
+    wie eine Datei: Alles wird geprüft und gekürzt, die Grenzen sind dieselben."""
+    stale = Unreadable("Die Vorschau lässt sich nicht mehr lesen. Bitte die Datei noch einmal wählen.")
+    if len(raw) > importer.MAX_BYTES:
+        raise stale
+    try:
+        data = json.loads(raw)
+        days = [date.fromisoformat(day) for day in data["d"]]
+        rest, rest_across = (number if isinstance(number, int) and not isinstance(number, bool) else None
+                             for number in data["x"])
+        if not days or len(days) > IMPORT_MAX_LINES or len(set(days)) != len(days) or len(data["r"]) > IMPORT_MAX_LINES:
+            raise stale
+        rows, filled = [], 0
+        for line, number, unit, label, other, values in data["r"]:
+            if len(values) > len(days) or len(other) > 20 or not isinstance(line, int):
+                raise stale
+            row = ImportRow(line, importer.clean(number, 100), importer.clean(unit, 100),
+                            importer.clean(label, 100), [importer.clean(part, 100) for part in other])
+            for place, value in values:
+                day = days[place] if isinstance(place, int) and place >= 0 else None
+                if day is None or day in row.cells:
+                    raise stale
+                if isinstance(value, str) and re.fullmatch(r"-?\d{1,20}(\.\d{1,20})?", value):
+                    row.cells[day] = Cell(day, Decimal(value), Decimal(value))
+                else:
+                    row.cells[day] = Cell(day, importer.clean(value[0], 100))
+                    row.cells[day].reject("nicht lesbar")
+            if row.cells:
+                rows.append(row)
+                filled += len(row.cells)
+        if not rows or filled > IMPORT_MAX_CELLS:
+            raise stale
+        return Sheet(sorted(days), rows, data["t"] is True, rest, rest_across)
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError, InvalidOperation):
+        raise stale from None
 
 
 def _by_number(number: str, known: list) -> list:
@@ -909,10 +1354,69 @@ def _by_name(unit: str, label: str, known: list) -> list:
     return exact or [meter for meter in pool if key in (match.fold(KINDS[meter.kind][0]), match.fold(meter.kind))]
 
 
+# Wörter, an denen eine Zeile ohne Zählernummer die Art nennt („Kaltwasser OG“, „WW Küche“); kurze gelten nur als
+# ganzes Wort, die anderen auch am Anfang oder Ende eines Worts („Kaltwasserzähler“, „Allgemeinstrom“)
+_KIND_WORDS = {
+    "wasser_kalt": ("kaltwasser", "kw"), "wasser_warm": ("warmwasser", "ww"),
+    "waerme": ("waermemenge", "waerme", "wmz"), "heizkosten": ("heizkostenverteiler", "hkv"), "gas": ("gas",),
+    "strom": ("strom",), "einspeisung": ("einspeisung", "erzeugung", "pv"), "heizoel": ("heizoel", "oel"),
+}
+_FILL = frozenset({"zaehler", "zaehlerstand", "wohnung", "whg", "lage", "nr"})  # sagen nichts über die Lage
+
+
+def _words(value: str) -> tuple[set[str], list[str]]:
+    """Die Arten, die ein Text nennt, und seine übrigen Wörter: klein, ohne Umlaute, Buchstaben und Ziffern
+    getrennt, Zahlen ohne führende Nullen („Kaltwasser WE03 links“ -> wasser_kalt und we, 3, links)."""
+    tokens = [token.lstrip("0") or "0" if token.isdigit() else token
+              for token in re.findall(r"[a-z]+|\d+", match.words(value))]
+    kinds, rest = set(), []
+    for token in tokens:
+        named = False
+        for kind, words in _KIND_WORDS.items():
+            for word in words:
+                if token == word or (len(word) >= 5 and token in (f"{word}zaehler", f"{word}uhr")):
+                    kinds.add(kind)
+                    named = True
+                elif len(word) >= 5 and (token.startswith(word) or token.endswith(word)):
+                    kinds.add(kind)  # „Allgemeinstrom“: nennt die Art und bleibt als Name stehen
+        if not named and token not in _FILL:
+            rest.append(token)
+    if "wasser" in rest and ("kalt" in rest or "warm" in rest):  # „Wasser kalt“
+        kinds |= {kind for kind, word in (("wasser_kalt", "kalt"), ("wasser_warm", "warm")) if word in rest}
+        rest = [token for token in rest if token not in ("wasser", "kalt", "warm")]
+    return kinds, rest
+
+
+def _by_place(value: str, known: list) -> list:
+    """Zähler nach Art und Lage, für Bezeichnungen wie „Kaltwasser OG“ oder „Strom EG links“: Die Art steht im Text
+    (Bezeichnung der Art, übliche Abkürzung oder im Namen des Zählers), die Lage ist die Wohnung, deren Lage
+    („OG“, „EG links“) oder der Name des Zählers; bei Zählern des Hauses „Haus“ oder dessen Name. Passt die Lage
+    bei einem Zähler genau, zählen nur solche; sonst alle, zu denen jedes Wort passt."""
+    kinds, rest = _words(value)
+    pool = [meter for meter in known if not kinds or meter.kind in kinds]
+    if not rest:
+        return pool if kinds else []
+    exact, loose = [], []
+    for meter in pool:
+        label = _words(meter.label)[1]
+        if meter.unit_id is None:
+            places = [["haus"], _words(meter.house_name)[1], ["allgemein"]]
+        else:
+            places = [_words(meter.unit_label or "")[1], _words(meter.unit_position or "")[1]]
+        names = [place + label for place in places] + [label + place for place in places] + [*places, label]
+        if meter.unit_id is not None:
+            names.append(places[0] + places[1])
+        if any(name == rest for name in names if name):
+            exact.append(meter)
+        elif set(rest) <= {token for place in (*places, label) for token in place}:
+            loose.append(meter)
+    return exact or loose
+
+
 def _match(row: ImportRow, known: list, chain_of: dict[int, int]) -> tuple[list, str]:
     """Die Zähler, die eine Zeile meint, und sonst der Grund. Die Zählernummer entscheidet; ohne Nummer Wohnung und
-    Zähler, wenn das eindeutig ist. Mehrere Zähler sind es nur als Reihe über einen Zählerwechsel (der aktuelle
-    zuerst)."""
+    Zähler, sonst Art und Lage (_by_place), wenn das eindeutig ist. Mehrere Zähler sind es nur als Reihe über einen
+    Zählerwechsel (der aktuelle zuerst)."""
     if row.number:
         found = _by_number(row.number, known)
         if len(found) > 1 and (row.unit or row.label):
@@ -928,17 +1432,41 @@ def _match(row: ImportRow, known: list, chain_of: dict[int, int]) -> tuple[list,
         if found:
             break
     if not found:
+        found = _by_place(" ".join(part for part in (row.unit, row.label, *row.other) if part), known)
+    if not found:
         return [], "kein Zähler mit diesen Angaben" if row.text else "ohne Angabe zum Zähler"
     if len({chain_of[meter.id] for meter in found}) > 1:
         return [], f"nicht eindeutig: {len(found)} Zähler passen"
     return sorted(found, key=lambda meter: (meter.installed_on or date.min, meter.id), reverse=True), ""
 
 
-def _spread(found: list, cells: list[Cell]) -> None:
+def _spans(chains: list[list], by_meter: dict[int, list]) -> tuple[dict[int, tuple], set[int]]:
+    """Je Zähler, von wann bis wann er lief (None: offen). Nach einem Wechsel ohne eigenes Datum gilt das des
+    anderen Zählers der Reihe; ohne jedes Datum läuft der alte bis zu seiner letzten Ablesung und der neue ab seiner
+    ersten (ohne eine: ab der letzten des alten). Zweiter Wert: die Zähler mit einem Wechsel ohne Datum."""
+    spans, undated = {}, set()
+    for chain in chains:
+        swaps = _swaps(chain, by_meter)
+        for meter in chain:
+            came, went = swaps[meter.id]
+            since, until = meter.installed_on, meter.removed_on
+            if came is not None and since is None:
+                since = came.since or next((rows[edge].read_on for rows, edge in ((came.new_rows, 0), (came.old_rows, -1))
+                                            if rows), None)
+            if went is not None and until is None:
+                until = went.out or (went.old_rows[-1].read_on if went.old_rows else None)
+            spans[meter.id] = (since, until)
+            undated.update(meter.id for swap in (came, went) if swap is not None and swap.out is None)
+    return spans, undated
+
+
+def _spread(found: list, cells: list[Cell], spans: dict[int, tuple], undated: set[int]) -> None:
     """Zeile ohne Zählernummer, die zu einer Reihe über einen Zählerwechsel gehört: Jeder Stand geht an den Zähler,
-    der am Stichtag eingebaut war. Am Tag des Wechsels sind es zwei; dann entscheiden die übrigen Stände der Zeile."""
-    fits = {cell.day: [meter for meter in found if (meter.installed_on is None or meter.installed_on <= cell.day)
-                       and (meter.removed_on is None or cell.day <= meter.removed_on)] for cell in cells}
+    der am Stichtag eingebaut war (spans, siehe _spans). Am Tag des Wechsels sind es zwei; dann entscheiden die
+    übrigen Stände der Zeile. Bei einem Wechsel ohne Datum bleibt offen, wem ein Stand zwischen der letzten Ablesung
+    des alten und der ersten des neuen Zählers gehört."""
+    fits = {cell.day: [meter for meter in found if (spans[meter.id][0] is None or spans[meter.id][0] <= cell.day)
+                       and (spans[meter.id][1] is None or cell.day <= spans[meter.id][1])] for cell in cells}
     sure = {fit[0].id for fit in fits.values() if len(fit) == 1}
     for cell in cells:
         fit = fits[cell.day]
@@ -950,8 +1478,10 @@ def _spread(found: list, cells: list[Cell]) -> None:
             cell.meter = found[0]
             cell.reject("Tag des Zählerwechsels: bitte mit Zählernummer")
         else:  # außerhalb aller Zeiten: Der nächstliegende Zähler nennt den Grund
-            cell.meter = next((meter for meter in found if meter.installed_on is None
-                               or meter.installed_on <= cell.day), found[-1])
+            cell.meter = next((meter for meter in found if spans[meter.id][0] is None
+                               or spans[meter.id][0] <= cell.day), found[-1])
+            if cell.meter.id in undated:
+                cell.reject("Zählerwechsel ohne Datum: bitte mit Zählernummer")
 
 
 @dataclass
@@ -1057,21 +1587,40 @@ def _keep(section: list[_Entry]) -> set[int]:
     return kept
 
 
-async def import_check(conn: AsyncConnection, house_id: int, grid: Sheet) -> None:
-    """Vorschau: ordnet die Zeilen den Zählern des Hauses zu und bewertet jeden Stand. Geschrieben wird nichts."""
+async def import_choices(conn: AsyncConnection, house_id: int) -> list[tuple[int, str]]:
+    """Auswahl für die Zuordnung von Hand: je Zähler des Hauses (nach einem Wechsel je Reihe) die Nummer des
+    aktuellen Zählers und ein Text wie „WE 1 · Kaltwasser Küche · Nr. 2001, vorher Nr. 1002“."""
+    choices = []
+    for chain in _chains(await listing(conn, house_id)):
+        numbers = [f"Nr. {meter.number}" for meter in chain if meter.number]
+        choices.append((chain[0].id, " · ".join(part for part in (name(chain[0]), ", vorher ".join(numbers)) if part)))
+    return choices
+
+
+async def import_check(conn: AsyncConnection, house_id: int, grid: Sheet, chosen: dict[int, int] | None = None) -> None:
+    """Vorschau: ordnet die Zeilen den Zählern des Hauses zu und bewertet jeden Stand. Geschrieben wird nichts.
+    chosen: Zeile der Datei -> Zähler, von Hand zugeordnet (siehe import_choices); das geht vor. Gemeint ist die
+    Reihe des Zählers: Über einen Zählerwechsel hinweg geht jeder Stand an den Zähler, der am Stichtag lief."""
     known = await listing(conn, house_id)
-    chain_of = {meter.id: index for index, chain in enumerate(_chains(known)) for meter in chain}
+    chains = _chains(known)
+    chain_of = {meter.id: index for index, chain in enumerate(chains) for meter in chain}
+    existing = await _by_meter(conn, [meter.id for meter in known])
+    spans, undated = _spans(chains, existing)
     where = "Spalte" if grid.turned else "Zeile"
     taken: dict[tuple[int, date], int] = {}
     by_meter: dict[int, list[Cell]] = {}
     for row in grid.rows:
-        found, row.error = _match(row, known, chain_of)
+        picked = chain_of.get((chosen or {}).get(row.line))
+        if picked is not None:
+            found, row.error, row.manual = chains[picked], "", True
+        else:
+            found, row.error = _match(row, known, chain_of)
         if not found:
             continue
         row.meter = found[0]
         cells = list(row.cells.values())
         if len(found) > 1:
-            _spread(found, [cell for cell in cells if not cell.state])
+            _spread(found, [cell for cell in cells if not cell.state], spans, undated)
         for cell in cells:
             cell.meter = cell.meter or found[0]
             if cell.state:
@@ -1081,7 +1630,7 @@ async def import_check(conn: AsyncConnection, house_id: int, grid: Sheet) -> Non
                 continue
             taken[cell.meter.id, cell.day] = row.line
             by_meter.setdefault(cell.meter.id, []).append(cell)
-    _assess(by_meter, await _by_meter(conn, list(by_meter)))
+    _assess(by_meter, existing)
 
 
 async def import_save(conn: AsyncConnection, house_id: int, values: dict[tuple[int, date], Decimal],

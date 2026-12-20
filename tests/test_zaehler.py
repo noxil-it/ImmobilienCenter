@@ -340,6 +340,9 @@ async def test_leser_sieht_und_schreibt_nicht(engine, tmp_path):
                            ("/zaehler/neu", {"target": f"h:{house_id}", "kind": "gas"}),
                            (f"/zaehler/{kitchen}/bearbeiten", {"target": f"h:{house_id}", "kind": "gas"}),
                            (f"/zaehler/{kitchen}/wechsel", {"on": date.today().isoformat(), "number": "2"}),
+                           (f"/zaehler/{kitchen}/wechsel", {"number": "2"}),
+                           (f"/zaehler/{kitchen}/vorgaenger", {"previous": "1"}),
+                           (f"/zaehler/{kitchen}/vorgaenger/loesen", {}),
                            ("/zaehler/import", {"house": str(house_id), f"s_{kitchen}_2020-01-01": "1"}),
                            (f"/zaehler/{kitchen}/loeschen", {})):
             assert (await client.form(path, data)).status_code == 403, path
@@ -530,7 +533,7 @@ async def test_zaehlerwechsel_wird_abgelehnt(engine):
         gone = await meter(conn, house_id, we1, "Flur", removed_on=date(2024, 1, 1))
         ok = {"on": date(2025, 5, 14), "final": D(930), "number": "2001"}
         for meter_id, change, message in (
-                (first, {"on": None}, "Datum des Wechsels"),
+                (first, {"installed_on": date(2025, 5, 13)}, "Der Einbau liegt vor dem Ausbau"),
                 (first, {"on": date(2024, 6, 30)}, r"vor der letzten Ablesung \(am 31.12.2024\)"),
                 (fresh, {"on": date(2019, 12, 31), "final": None}, r"vor dem Einbau \(am 01.01.2020\)"),
                 (first, {"final": D(899)}, r"Ausbaustand 899 ist kleiner als der letzte Stand \(900 am 31.12.2024\)"),
@@ -582,7 +585,9 @@ async def test_zaehler_wechseln_ueber_die_seite(engine, tmp_path):
         assert 'name="final" value="5"' in bad.text
         unreadable = await client.form(f"/zaehler/{old}/wechsel", {**form, "final": "viel"})
         assert unreadable.status_code == 422 and "ist keine Zahl" in unreadable.text
-        assert (await client.form(f"/zaehler/{old}/wechsel", {**form, "on": ""})).status_code == 422
+        early = await client.form(f"/zaehler/{old}/wechsel", {**form, "final": "", "installed_on": f"{last}-05-13"})
+        assert early.status_code == 422 and "Der Einbau liegt vor dem Ausbau." in early.text
+        assert f'name="installed_on" type="date" value="{last}-05-13"' in early.text
         assert (await client.form("/zaehler/999/wechsel", form)).status_code == 404
         assert (await stored(engine)) == {old: 1}
         # der Ausbaustand ist noch nicht bekannt: Es wird trotzdem gewechselt
@@ -625,8 +630,303 @@ async def test_zaehler_wechseln_ueber_die_seite(engine, tmp_path):
         third = await client.form(f"/zaehler/{new}/wechsel", {"on": today.isoformat(), "number": "3001"})
         assert third.status_code == 303
         overview = (await client.get(f"/zaehler?haus={house_id}")).text
-        assert overview.count("Ausbaustand fehlt") == 2
+        # in den ersten Tagen des Jahres gilt der Stand vom 31.12. noch als Ausbaustand
+        near = (today - date(last, 12, 31)).days <= meters.SWAP_DAYS
+        assert overview.count("Ausbaustand fehlt") == (0 if near else 2)
         assert f"seit {today:%d.%m.%Y}, vorher Nr. 2001, Nr. 1002" in overview
+
+
+async def test_vorgaenger_nachtraeglich_zuweisen(engine):
+    async with engine.begin() as conn:
+        house_id, we1, we2 = await house(conn)
+        old = await meter(conn, house_id, we1, "Küche", number="1002", removed_on=date(2025, 5, 12))
+        new = await meter(conn, house_id, we1, "Küche", number="2001", installed_on=date(2025, 5, 14))
+        await read(conn, old, ("2024-12-31", "900"), ("2025-05-12", "930"))
+        await read(conn, new, ("2025-05-14", "1.5"), ("2025-12-31", "41.5"))
+        assert len(await meters.overview(conn, house_id, [2025])) == 2  # von Hand angelegt: zwei Zeilen
+        other = await meter(conn, house_id, we2, "Küche")
+        warm = await meter(conn, house_id, we1, "Küche", "wasser_warm")
+        # zur Wahl stehen Zähler derselben Wohnung und Art ohne Nachfolger
+        assert [row.id for row in await meters.predecessors(conn, await meters.get(conn, new))] == [old]
+        for meter_id, previous, message in (
+                (new, None, "Bitte den Vorgänger wählen"), (new, 999, "Bitte den Vorgänger wählen"),
+                (new, new, "eigener Vorgänger"), (new, other, "zur selben Wohnung"), (new, warm, "zur selben Art"),
+                (old, new, r"noch eine Ablesung vom 31.12.2025, nach der ersten Ablesung dieses Zählers \(am 31.12.2024\)"),
+                (999, old, "gibt es nicht")):
+            with pytest.raises(estate.Invalid, match=message):
+                await meters.link(conn, meter_id, previous)
+        await meters.link(conn, new, old)
+        before, after = await meters.get(conn, old), await meters.get(conn, new)
+        assert (before.replaced_by, after.replaces_id, before.removed_on, after.installed_on) == (
+            new, old, date(2025, 5, 12), date(2025, 5, 14))  # die Daten beider Zähler bleiben
+        third = await meter(conn, house_id, we1, "Küche", installed_on=date(2026, 3, 1))
+        for meter_id, previous, message in ((new, old, "schon einen Vorgänger"), (third, old, "schon einen Nachfolger"),
+                                            (old, new, "Kreis")):
+            with pytest.raises(estate.Invalid, match=message):
+                await meters.link(conn, meter_id, previous)
+        assert [row.id for row in await meters.predecessors(conn, await meters.get(conn, old))] == [third]
+        await meters.delete(conn, third)
+        # eine Reihe: eine Zeile, der Verbrauch über den Wechsel hinweg
+        lines = [line for line in await meters.overview(conn, house_id, [2024, 2025]) if line.meter.kind == "wasser_kalt"]
+        assert [line.meter.id for line in lines] == [new, other] and [row.id for row in lines[0].before] == [old]
+        assert lines[0].note == "seit 14.05.2025, vorher Nr. 1002" and lines[0].used[2025] == D(70) and lines[0].gaps == {}
+        assert {year: state.value for year, state in lines[0].states.items()} == {2024: D(900), 2025: D("41.5")}
+        await meters.delete(conn, other)
+        assert await meters.consumption(conn, house_id, "wasser_kalt", *YEAR) == ({we1: D(70)}, [])
+        # zwischen Ausbau und Einbau läuft keiner von beiden
+        assert await meters.consumption(conn, house_id, "wasser_kalt", date(2025, 1, 1), date(2025, 5, 13)) == (
+            {we1: D(30)}, [])
+        assert [entry.meter.id for entry in await meters.sheet(conn, house_id, date(2025, 5, 13))] == [warm]
+        # ohne Stand vom Tag selbst genügt die letzte Ablesung des alten Zählers kurz davor (die erste des neuen kurz
+        # danach); eine ältere ist kein Ausbaustand
+        await conn.execute(text("DELETE FROM meter_readings WHERE read_on IN ('2025-05-12', '2025-05-14')"))
+        await read(conn, old, ("2025-05-05", "928"))
+        await read(conn, new, ("2025-05-20", "3"))
+        assert await meters.consumption(conn, house_id, "wasser_kalt", *YEAR) == ({we1: D("66.5")}, [])
+        await conn.execute(text("UPDATE meter_readings SET read_on = '2025-04-20' WHERE read_on = '2025-05-05'"))
+        await conn.execute(text("UPDATE meter_readings SET read_on = '2025-06-10' WHERE read_on = '2025-05-20'"))
+        assert await meters.consumption(conn, house_id, "wasser_kalt", *YEAR) == ({}, [
+            "WE 1 · Kaltwasser Küche: Zählerwechsel am 12.05.2025, Ausbaustand fehlt",
+            "WE 1 · Kaltwasser Küche: Zählerwechsel am 14.05.2025, Einbaustand fehlt"])
+        assert await meters.swap_open(conn, await meters.get(conn, old)) == (True, False, False)
+        assert await meters.swap_open(conn, await meters.get(conn, new)) == (False, True, True)
+        # Stammdaten: Die Reihe bleibt bei Wohnung und Art, die Daten passen zueinander
+        same = {"house_id": house_id, "unit_id": we1, "kind": "wasser_kalt", "label": "Küche"}
+        for meter_id, change, message in (
+                (new, {"kind": "wasser_warm"}, "Nach einem Zählerwechsel bleiben Haus, Wohnung und Art"),
+                (old, {"unit_id": we2}, "Nach einem Zählerwechsel"),
+                (new, {"installed_on": date(2025, 5, 1)}, r"vor dem Ausbau des Vorgängers \(am 12.05.2025\)"),
+                (old, {"removed_on": date(2025, 6, 1)}, r"nach dem Einbau des Nachfolgers \(am 14.05.2025\)")):
+            with pytest.raises(estate.Invalid, match=message):
+                await meters.save(conn, meter_id, **{**same, **change})
+        # lösen: wieder zwei Zähler, jeder mit seinen Daten und Ablesungen
+        assert await meters.unlink(conn, new) == old
+        assert (await meters.get(conn, new)).replaces_id is None and (await meters.get(conn, old)).replaced_by is None
+        assert len(await meters.overview(conn, house_id, [2025])) == 3
+        assert (await conn.execute(text("SELECT count(*) FROM meter_readings"))).scalar_one() == 4
+        with pytest.raises(estate.Invalid, match="keinen Vorgänger"):
+            await meters.unlink(conn, new)
+        # ein Wechsel, der zu den Daten nicht passt
+        late = await meter(conn, house_id, we1, "Küche", installed_on=date(2025, 5, 1))
+        with pytest.raises(estate.Invalid, match=r"erst am 12.05.2025 ausgebaut, nach dem Einbau dieses Zählers \(am 01.05.2025\)"):
+            await meters.link(conn, late, old)
+        early = await meter(conn, house_id, we1, "Küche")
+        await read(conn, early, ("2025-05-01", "1"))
+        with pytest.raises(estate.Invalid, match=r"schon eine Ablesung vom 01.05.2025, vor dem Ausbau des Vorgängers"):
+            await meters.link(conn, early, old)
+
+
+async def test_zaehlerwechsel_ohne_datum(engine):
+    def year(number: int) -> tuple[date, date]:
+        return date(number, 1, 1), date(number, 12, 31)
+
+    async with engine.begin() as conn:
+        house_id, _, _ = await house(conn)
+        old = await meter(conn, house_id, None, "PV-Anlage", "einspeisung", number="PV-1")
+        await read(conn, old, ("2022-12-31", "30000"), ("2023-12-31", "40000"), ("2024-12-31", "50000"))
+        new = await meters.replace(conn, old, number="PV-2")  # Tag und Ausbaustand sind nicht bekannt
+        before, after = await meters.get(conn, old), await meters.get(conn, new)
+        assert (before.removed_on, before.replaced_by, after.installed_on, after.replaces_id) == (None, new, None, old)
+        assert (after.swap_final, after.swap_initial) == (None, D(0)) and await meters.readings(conn, new) == []
+        await read(conn, new, ("2025-12-31", "3000"), ("2026-12-31", "9000"))
+        name = "Haus · Einspeisung/Erzeugung PV-Anlage"
+        # der Wechsel fällt zwischen die letzte Ablesung des alten und die erste des neuen Zählers: Die Jahre davor
+        # und danach rechnen wie immer, ohne Hinweis
+        assert await meters.consumption(conn, house_id, "einspeisung", *year(2023)) == ({None: D(10000)}, [])
+        assert await meters.consumption(conn, house_id, "einspeisung", *year(2024)) == ({None: D(10000)}, [])
+        assert await meters.consumption(conn, house_id, "einspeisung", *year(2026)) == ({None: D(6000)}, [])
+        assert await meters.consumption(conn, house_id, "einspeisung", *year(2022)) == (
+            {}, [f"{name}: kein Stand um den 31.12.2021"])  # wie bei jedem Zähler vor seiner ersten Ablesung
+        # nur das Jahr des Wechsels braucht den Ausbaustand
+        assert await meters.consumption(conn, house_id, "einspeisung", *year(2025)) == (
+            {}, [f"{name}: Zählerwechsel ohne Datum, Ausbaustand fehlt"])
+        line, = await meters.overview(conn, house_id, [2023, 2024, 2025, 2026])
+        assert line.meter.id == new and line.note == "vorher Nr. PV-1" and line.gaps == {2025: "Ausbaustand fehlt"}
+        assert {number: state.value for number, state in line.states.items()} == {
+            2023: D(40000), 2024: D(50000), 2025: D(3000), 2026: D(9000)}
+        assert line.used == {2023: D(10000), 2024: D(10000), 2025: None, 2026: D(6000)}
+        assert await meters.swap_open(conn, before) == (True, False, False)
+        assert await meters.swap_open(conn, after) == (False, False, True)
+        # Ausbaustand ohne Datum: Der Verbrauch des Jahres ergibt sich aus beiden Zählern
+        with pytest.raises(estate.Invalid, match=r"kleiner als der letzte Stand des Vorgängers \(50.000 am 31.12.2024\)"):
+            await meters.swap_save(conn, new, final=D(49000), initial=D(0), document_id=None)
+        with pytest.raises(estate.Invalid, match=r"Einbaustand 4.000 ist größer als der erste Stand \(3.000 am 31.12.2025\)"):
+            await meters.swap_save(conn, new, final=D(52000), initial=D(4000), document_id=None)
+        with pytest.raises(estate.Invalid, match="keinen Vorgänger"):
+            await meters.swap_save(conn, old, final=D(52000), initial=None, document_id=None)
+        await meters.swap_save(conn, new, final=D(52000), initial=D(0), document_id=None)
+        assert await meters.consumption(conn, house_id, "einspeisung", *year(2025)) == ({None: D(5000)}, [])
+        assert (await meters.overview(conn, house_id, [2025]))[0].gaps == {}
+        assert await meters.swap_open(conn, await meters.get(conn, new)) == (False, False, False)
+        # ein Teil des Jahres braucht einen Stand um seinen Anfang oder sein Ende: Wann gewechselt wurde, weiß keiner
+        hint = [f"{name}: Zählerwechsel ohne Datum, kein Stand um den 30.06.2025"]
+        assert await meters.consumption(conn, house_id, "einspeisung", date(2025, 1, 1), date(2025, 6, 30)) == ({}, hint)
+        assert await meters.consumption(conn, house_id, "einspeisung", date(2025, 7, 1), date(2025, 12, 31)) == ({}, hint)
+        # Sammelerfassung und Zahl der Zähler: der alte bis zu seiner letzten Ablesung, danach der neue
+        assert [[entry.meter.id for entry in await meters.sheet(conn, house_id, date.fromisoformat(day))]
+                for day in ("2024-12-31", "2025-06-30", "2025-12-31")] == [[old], [new], [new]]
+        assert (await meters.summary(conn))[0].meters == 1
+        # Ablesungen bleiben in der Reihenfolge der Reihe
+        with pytest.raises(estate.Invalid, match="Der Nachfolger hat schon eine Ablesung vom 31.12.2025"):
+            await read(conn, old, ("2026-01-15", "53000"))
+        with pytest.raises(estate.Invalid, match="Der Vorgänger hat noch eine Ablesung vom 31.12.2024"):
+            await read(conn, new, ("2024-06-30", "0"))
+        # wird der Tag bekannt, kommen Datum und Stände dazu wie bei jedem Wechsel
+        await read(conn, old, ("2025-06-30", "52000"))
+        await read(conn, new, ("2025-06-30", "0"))
+        await meters.save(conn, old, house_id=house_id, kind="einspeisung", label="PV-Anlage", number="PV-1",
+                          removed_on=date(2025, 6, 30))
+        await meters.save(conn, new, house_id=house_id, kind="einspeisung", label="PV-Anlage", number="PV-2",
+                          installed_on=date(2025, 6, 30))
+        assert await meters.consumption(conn, house_id, "einspeisung", date(2025, 1, 1), date(2025, 6, 30)) == (
+            {None: D(2000)}, [])
+        assert await meters.consumption(conn, house_id, "einspeisung", date(2025, 7, 1), date(2025, 12, 31)) == (
+            {None: D(3000)}, [])
+        assert (await meters.overview(conn, house_id, [2025]))[0].note == "seit 30.06.2025, vorher Nr. PV-1"
+
+
+async def test_zaehlerwechsel_ohne_datum_mit_naher_ablesung(engine):
+    async with engine.begin() as conn:
+        house_id, we1, _ = await house(conn)
+        # von Hand angelegt, ohne Ausbau und Einbau: Die letzte Ablesung des alten und die erste des neuen Zählers
+        # liegen zwei Tage auseinander und sind damit Ausbau- und Einbaustand
+        old, new = await meter(conn, house_id, we1, "Küche", number="1002"), await meter(conn, house_id, we1, "Küche")
+        await read(conn, old, ("2024-12-31", "900"), ("2025-05-12", "930"))
+        await read(conn, new, ("2025-05-14", "1.5"), ("2025-12-31", "41.5"))
+        await meters.link(conn, new, old)
+        assert await meters.consumption(conn, house_id, "wasser_kalt", *YEAR) == ({we1: D(70)}, [])
+        assert await meters.consumption(conn, house_id, "wasser_kalt", date(2025, 1, 1), date(2025, 5, 12)) == (
+            {we1: D(30)}, [])
+        assert await meters.swap_open(conn, await meters.get(conn, new)) == (False, False, False)
+        line, = await meters.overview(conn, house_id, [2024, 2025])
+        assert (line.note, line.used, line.gaps) == ("vorher Nr. 1002", {2024: None, 2025: D(70)}, {})
+        # ein Wechsel um den Jahreswechsel: Der Stand vom 31.12. ist Ausbaustand und Stand zum Jahresende zugleich
+        first, second = await meter(conn, house_id, None, "Hauptzähler"), await meter(conn, house_id, None, "Hauptzähler")
+        await read(conn, first, ("2023-12-31", "100"), ("2024-12-31", "250"))
+        await read(conn, second, ("2025-01-03", "0"), ("2025-12-31", "120"))
+        await meters.link(conn, second, first)
+        assert await meters.consumption(conn, house_id, "wasser_kalt", date(2024, 1, 1), date(2024, 12, 31)) == (
+            {None: D(150)}, ["WE 1 · Kaltwasser Küche: kein Stand um den 31.12.2023"])
+        assert await meters.consumption(conn, house_id, "wasser_kalt", *YEAR) == ({None: D(120), we1: D(70)}, [])
+
+
+async def test_zaehlerwechsel_mit_getrennten_daten_und_beleg(engine, tmp_path):
+    await add_user(engine, "verwaltung", "verwalter")
+    async with engine.begin() as conn:
+        house_id, we1, we2 = await house(conn)
+        other_house, _, _ = await house(conn, "Nebenhaus")
+        old = await meter(conn, house_id, we1, "Küche", number="1002")
+        await read(conn, old, ("2024-12-31", "900"))
+        document, foreign = [(await conn.execute(text(
+            "INSERT INTO documents (path, name, house_id) VALUES (:n, :n, :h) RETURNING id"),
+            {"n": name, "h": owner})).scalar_one() for name, owner in (("Wechselprotokoll.pdf", house_id),
+                                                                      ("fremd.pdf", other_house))]
+        with pytest.raises(estate.Invalid, match="gehört nicht zum Haus"):
+            await meters.replace(conn, old, on=date(2025, 5, 12), document_id=foreign)
+    async with make_client(engine, tmp_path) as client:
+        await client.login("verwaltung")
+        page = (await client.get(f"/zaehler/{old}")).text
+        assert 'name="on" type="date"' in page and 'name="installed_on" type="date" value=""' in page
+        assert f'<option value="{document}" >Wechselprotokoll.pdf</option>' in page and "fremd.pdf" not in page
+        form = {"on": "2025-05-12", "installed_on": "2025-05-14", "final": "930", "number": "2001", "initial": "1,5",
+                "calibrated_until": "", "document_id": str(document)}
+        bad = await client.form(f"/zaehler/{old}/wechsel", {**form, "document_id": str(foreign)})
+        assert bad.status_code == 422 and "Dieses Dokument gehört nicht zum Haus." in bad.text
+        done = await client.form(f"/zaehler/{old}/wechsel", form)
+        async with engine.connect() as conn:
+            new = (await conn.execute(text("SELECT id FROM meters WHERE replaces_id = :m"), {"m": old})).scalar_one()
+            before, after = await meters.get(conn, old), await meters.get(conn, new)
+            rows = (await conn.execute(text(
+                "SELECT meter_id, read_on, value, note, document_id FROM meter_readings WHERE read_on > '2025-01-01' "
+                "ORDER BY read_on"))).all()
+        assert done.status_code == 303 and done.headers["location"] == f"/zaehler/{new}"
+        assert (before.removed_on, after.installed_on, after.swap_document_id) == (date(2025, 5, 12), date(2025, 5, 14), document)
+        assert [tuple(row) for row in rows] == [(old, date(2025, 5, 12), D(930), "Ausbaustand", document),
+                                                (new, date(2025, 5, 14), D("1.5"), "Einbaustand", document)]
+        page = (await client.get(f"/zaehler/{new}")).text
+        assert f'Vorgänger <a class="link" href="/zaehler/{old}">Nr. 1002</a> bis 12.05.2025' in page
+        assert 'title="Beleg des Wechsels: Wechselprotokoll.pdf"' in page and "eingebaut 14.05.2025" in page
+        assert page.count(f'href="/dokumente?d={document}"') == 2  # am Wechsel und am Einbaustand
+        before = (await client.get(f"/zaehler/{old}")).text
+        assert f'Nachfolger <a class="link" href="/zaehler/{new}">Nr. 2001</a> seit 14.05.2025' in before
+        assert 'title="Beleg des Wechsels: Wechselprotokoll.pdf"' in before and "Ausbaustand fehlt" not in before
+        async with engine.begin() as conn:
+            await read(conn, new, ("2025-12-31", "41.5"))
+            assert await meters.consumption(conn, house_id, "wasser_kalt", *YEAR) == ({we1: D(70)}, [])
+        # der Beleg lässt sich am Wechsel ändern und lösen
+        changed = await client.form(f"/zaehler/{new}/vorgaenger", {"document_id": ""})
+        assert changed.status_code == 303 and "Der Zählerwechsel ist gespeichert." in (await client.get(f"/zaehler/{new}")).text
+        async with engine.connect() as conn:
+            assert (await meters.get(conn, new)).swap_document_id is None
+        # ohne Datum: beide Felder leer
+        async with engine.begin() as conn:
+            pv = await meter(conn, house_id, we2, "Bad", number="B-1")
+            await read(conn, pv, ("2024-12-31", "50"))
+        done = await client.form(f"/zaehler/{pv}/wechsel", {"on": "", "installed_on": "", "final": "", "number": "B-2",
+                                                           "initial": "0", "document_id": str(document)})
+        async with engine.connect() as conn:
+            follow = (await conn.execute(text("SELECT id FROM meters WHERE replaces_id = :m"), {"m": pv})).scalar_one()
+            assert (await meters.get(conn, follow)).swap_document_id == document
+        assert done.status_code == 303 and done.headers["location"] == f"/zaehler/{follow}"
+        before = (await client.get(f"/zaehler/{pv}")).text
+        assert f'<a class="badge badge-warn" href="/zaehler/{follow}#vorgaenger">Ausbaustand fehlt</a>' in before
+        assert "gewechselt" in before and "Zähler wechseln" not in before
+        page = (await client.get(f"/zaehler/{follow}")).text
+        assert 'id="vorgaenger" open>' in page and 'name="final" value=""' in page and 'name="initial" value="0"' in page
+        assert f'<option value="{document}" selected>Wechselprotokoll.pdf</option>' in page
+        swap = {"final": "40", "initial": "0", "document_id": str(document)}
+        bad = await client.form(f"/zaehler/{follow}/vorgaenger", swap)
+        assert bad.status_code == 422 and "kleiner als der letzte Stand des Vorgängers (50 am 31.12.2024)" in bad.text
+        assert 'id="vorgaenger" open>' in bad.text and 'name="final" value="40"' in bad.text
+        assert (await client.form(f"/zaehler/{follow}/vorgaenger", {**swap, "final": "viel"})).status_code == 422
+        saved = await client.form(f"/zaehler/{follow}/vorgaenger", {**swap, "final": "61,5"})
+        assert saved.status_code == 303 and saved.headers["location"] == f"/zaehler/{follow}"
+        assert "Ausbaustand fehlt" not in (await client.get(f"/zaehler/{pv}")).text
+        async with engine.begin() as conn:
+            await read(conn, follow, (f"{2025}-12-31", "20"))
+            assert await meters.consumption(conn, house_id, "wasser_kalt", *YEAR) == ({we1: D(70), we2: D("31.5")}, [])
+        overview = (await client.get(f"/zaehler?haus={house_id}")).text
+        assert "vorher Nr. B-1" in overview and f'href="/zaehler/{pv}"' not in overview
+        assert (await client.form("/zaehler/999/vorgaenger", swap)).status_code == 404
+
+
+async def test_vorgaenger_zuweisen_ueber_die_seite(engine, tmp_path):
+    await add_user(engine, "verwaltung", "verwalter")
+    async with engine.begin() as conn:
+        house_id, we1, we2 = await house(conn)
+        old = await meter(conn, house_id, we1, "Küche", number="1002", removed_on=date(2025, 5, 12))
+        new = await meter(conn, house_id, we1, "Küche", number="2001", installed_on=date(2025, 5, 14))
+        await meter(conn, house_id, we2, "Küche", number="7777")
+        await read(conn, old, ("2024-12-31", "900"), ("2025-05-12", "930"))
+        await read(conn, new, ("2025-05-14", "0"), ("2025-12-31", "40"))
+    async with make_client(engine, tmp_path) as client:
+        await client.login("verwaltung")
+        page = (await client.get(f"/zaehler/{new}")).text
+        assert "Vorgänger zuweisen" in page and f'action="/zaehler/{new}/vorgaenger"' in page and "7777" not in page
+        assert f'<option value="{old}" >Kaltwasser Küche · Nr. 1002 · ausgebaut 12.05.2025</option>' in page
+        missing = await client.form(f"/zaehler/{new}/vorgaenger", {"previous": ""})
+        assert missing.status_code == 422 and "Bitte den Vorgänger wählen." in missing.text
+        assert 'id="vorgaenger" open>' in missing.text
+        own = await client.form(f"/zaehler/{new}/vorgaenger", {"previous": str(new)})
+        assert own.status_code == 422 and "Ein Zähler kann nicht sein eigener Vorgänger sein." in own.text
+        assert (await client.form(f"/zaehler/{new}/vorgaenger", {"previous": "viele"})).status_code == 422
+        done = await client.form(f"/zaehler/{new}/vorgaenger", {"previous": str(old)})
+        assert done.status_code == 303 and done.headers["location"] == f"/zaehler/{new}"
+        page = (await client.get(f"/zaehler/{new}")).text
+        assert "Der Vorgänger ist zugewiesen." in page and "Vorgänger zuweisen" not in page
+        assert f'Vorgänger <a class="link" href="/zaehler/{old}">Nr. 1002</a> bis 12.05.2025' in page
+        assert f'formaction="/zaehler/{new}/vorgaenger/loesen"' in page and "Ausbaustand ohne Datum" not in page
+        overview = (await client.get(f"/zaehler?haus={house_id}")).text
+        assert "seit 14.05.2025, vorher Nr. 1002" in overview and ">70<" in overview
+        assert f'href="/zaehler/{old}"' not in overview
+        loose = await client.form(f"/zaehler/{new}/vorgaenger/loesen")
+        assert loose.status_code == 303 and loose.headers["location"] == f"/zaehler/{new}"
+        page = (await client.get(f"/zaehler/{new}")).text
+        assert "Die Verbindung zum Vorgänger ist gelöst." in page and "Vorgänger zuweisen" in page
+        again = await client.form(f"/zaehler/{new}/vorgaenger/loesen")
+        assert again.status_code == 303 and "Der Zähler hat keinen Vorgänger." in (await client.get(f"/zaehler/{new}")).text
+        assert (await client.form("/zaehler/999/vorgaenger/loesen")).status_code == 404
+        assert f'href="/zaehler/{old}"' in (await client.get(f"/zaehler?haus={house_id}")).text
 
 
 # --- Import einer Tabelle „Zähler × Datum“ --------------------------------------------------------------------------
@@ -903,3 +1203,190 @@ async def test_import_ueber_die_seiten(engine, tmp_path):
         done = await client.form("/zaehler/import", {"house": str(house_id), **fields})
         assert done.status_code == 303 and "1.100 Stände übernommen." in (await client.get(done.headers["location"])).text
         assert (await stored(engine))[main] == 1104 and await stored(engine, f"{last - 9}-01-12") == {main: D("1.1")}
+
+
+def test_import_liest_nur_die_erste_tabelle():
+    # darunter, nach einer Leerzeile
+    grid = meters.import_read(("Zählernummer;31.12.2023;31.12.2024\n4711;100;130\nH-1;1000;1100\n\n"
+                               "Verbrauch;2023;2024\n4711;25;30\n").encode())
+    assert [row.number for row in grid.rows] == ["4711", "H-1"] and (grid.rest, grid.rest_across) == (5, None)
+    assert grid.notes == ["Ab Zeile 5 nicht gelesen (nur die erste Tabelle)."]
+    # ohne Leerzeile: eine neue Kopfzeile; eine Leerzeile vor den Ständen oder am Ende zählt nicht
+    grid = meters.import_read(b"Nr;31.12.2023;31.12.2024\n\n4711;100;130\nNr;31.12.2023;31.12.2024\n4711;25;30\n\n\n")
+    assert len(grid.rows) == 1 and grid.rest == 4 and grid.rows[0].cells[DAYS[1]].value == D(130)
+    grid = meters.import_read(b"Titel\n\n\nNr;2023;2024\n\n4711;100;130\n4712;1;2\n\n")
+    assert len(grid.rows) == 2 and grid.notes == []
+    # daneben: nach einer leeren Spalte in der Kopfzeile
+    grid = meters.import_read(b"Nr;2023;2024;;Nr;2023;2024\n4711;100;130;;4711;25;30\n")
+    assert grid.days == DAYS[:2] and [cell.value for cell in grid.rows[0].cells.values()] == [D(100), D(130)]
+    assert grid.notes == ["Ab Spalte 5 nicht gelesen (nur die erste Tabelle)."]
+    # gedreht: darunter ist dann daneben und umgekehrt
+    grid = meters.import_read(b"Datum;4711;H-1\n31.12.2023;100;1000\n31.12.2024;130;1100\n\nDatum;4711\n31.12.2023;25\n")
+    assert grid.turned and grid.days == DAYS[:2] and [row.other for row in grid.rows] == [["4711"], ["H-1"]]
+    assert grid.notes == ["Ab Zeile 5 nicht gelesen (nur die erste Tabelle)."]
+    grid = meters.import_read(b"Datum;4711;;Datum;4711\n31.12.2023;100;;31.12.2023;25\n31.12.2024;130;;31.12.2024;30\n")
+    assert grid.turned and len(grid.rows) == 1 and grid.notes == ["Ab Spalte 4 nicht gelesen (nur die erste Tabelle)."]
+    # Excel: Leerzeile, dann eine Summe
+    from openpyxl import Workbook
+
+    book = Workbook()
+    page = book.active
+    for cell, value in (("A1", "Nr"), ("B1", 2023), ("C1", 2024), ("A2", 4711), ("B2", 100), ("C2", 130),
+                        ("A5", "Summe"), ("B5", 100), ("C5", 130)):
+        page[cell] = value
+    buffer = io.BytesIO()
+    book.save(buffer)
+    grid = meters.import_read(buffer.getvalue())
+    assert len(grid.rows) == 1 and grid.rest == 5
+
+
+def test_import_tabelle_der_vorschau():
+    grid = meters.import_read(b"Nr;Wohnung;Z\xc3\xa4hler;2023;2024;2025\n4711;WE 1;K\xc3\xbcche;viel;1.2.3;-5\n"
+                              b"H-1;;;1,5;;2\n\nSumme;1;2;3;4;5\n")
+    again = meters.import_load(grid.dump())
+    assert (again.days, again.turned, again.rest, again.rest_across) == (DAYS, False, 5, None)
+    assert [(row.line, row.number, row.unit, row.label, row.other) for row in again.rows] == [
+        (2, "4711", "WE 1", "Küche", []), (3, "H-1", "", "", [])]
+    assert [(cell.day.year, cell.value, cell.shown, cell.state, cell.error) for cell in again.rows[0].cells.values()] == [
+        (2023, None, "viel", "abgelehnt", "nicht lesbar"), (2024, None, "1.2.3", "abgelehnt", "nicht lesbar"),
+        (2025, D(-5), "−5", "", "")]
+    assert {day.year: cell.value for day, cell in again.rows[1].cells.items()} == {2023: D("1.5"), 2025: D(2)}
+    assert meters.import_load(again.dump()).dump() == grid.dump()
+    turned = meters.import_read(b"Datum;4711\n31.12.2023;1\n31.12.2024;2\n")
+    assert meters.import_load(turned.dump()).turned and meters.import_load(turned.dump()).rows[0].other == ["4711"]
+    # was über den Browser zurückkommt, ist so fremd wie eine Datei
+    for raw in ("", "{kaputt", "[]", '{"d":[],"t":false,"x":[null,null],"r":[]}',
+                '{"d":["2023-12-31"],"t":false,"x":[null,null],"r":[[2,"1","","",[],[[5,"1"]]]]}',
+                '{"d":["2023-12-31"],"t":false,"x":[null,null],"r":[[2,"1","","",[],[[0,"1"],[0,"2"]]]]}',
+                '{"d":["2023-12-31","2023-12-31"],"t":false,"x":[null,null],"r":[[2,"1","","",[],[[0,"1"]]]]}',
+                '{"d":["2023-12-31"],"t":false,"x":[null,null],"r":[[2,"1","","",[],[[0,5]]]]}',
+                '{"d":["2023-12-31"],"t":false,"x":[null,null],"r":[["2","1","","",[],[[0,"1"]]]]}',
+                '{"d":["2023-12-31"],"t":false,"r":[[2,"1","","",[],[[0,"1"]]]]}',
+                "[" * 100000, "x" * (3 << 20)):
+        with pytest.raises(meters.Unreadable, match="Die Vorschau lässt sich nicht mehr lesen"):
+            meters.import_load(raw)
+    odd = meters.import_load('{"d":["2023-12-31"],"t":0,"x":[true,"x"],"r":[[2,"1\\n2","","",[],[[0,"1e5"]]]]}')
+    assert (odd.turned, odd.rest, odd.rows[0].number, odd.rows[0].cells[DAYS[0]].state) == (False, None, "1 2", "abgelehnt")
+
+
+async def test_import_erkennt_art_und_lage(engine):
+    async with engine.begin() as conn:
+        house_id, eg, og = await house(conn)
+        await conn.execute(text("UPDATE units SET position = CASE id WHEN :eg THEN 'EG links' ELSE '1. OG' END"), {"eg": eg})
+        kitchen, bath = await meter(conn, house_id, eg, "Küche"), await meter(conn, house_id, eg, "Bad")
+        cold = await meter(conn, house_id, og, "")
+        warm = await meter(conn, house_id, og, "", "wasser_warm")
+        main = await meter(conn, house_id, None, "Hauptzähler")
+        power = await meter(conn, house_id, None, "Allgemeinstrom", "strom")
+        solar = await meter(conn, house_id, None, "Anlage Dach", "einspeisung")
+        grid = meters.import_read((
+            "Zähler;31.12.2024\n"
+            "Kaltwasser OG;1\n"  # Art und Lage der Wohnung
+            "Warmwasserzähler 1. OG;2\n"
+            "KW EG links Küche;3\n"  # dazu der Name des Zählers
+            "Kaltwasser Bad;4\n"
+            "WW Wohnung 2;5\n"  # dieselbe Wohnung wie Zeile 3: Der Stand steht schon da
+            "Strom Haus;6\n"
+            "PV;7\n"
+            "Hauptzähler;8\n"
+            "Kaltwasser EG;9\n"  # zwei Zähler in der Wohnung
+            "OG;10\n"  # ohne Art: kalt oder warm
+            "Gas OG;11\n"
+            "Kaltwasser DG;12\n"
+            "Wasser kalt 1. OG;13\n").encode())
+        await meters.import_check(conn, house_id, grid)
+        assert [row.meter.id if row.meter else row.error for row in grid.rows] == [
+            cold, warm, kitchen, bath, warm, power, solar, main, "nicht eindeutig: 2 Zähler passen",
+            "nicht eindeutig: 2 Zähler passen", "kein Zähler mit diesen Angaben", "kein Zähler mit diesen Angaben", cold]
+        assert states(grid.rows[4]) == {2024: "abgelehnt: steht schon in Zeile 3"}
+        # Lage und Art in eigenen Spalten
+        split = meters.import_read(b"Lage;Art;31.12.2023\nOG;Kaltwasser;5\nEG links;Warmwasser;1\n")
+        await meters.import_check(conn, house_id, split)
+        assert [row.meter.id if row.meter else row.error for row in split.rows] == [cold, "kein Zähler mit diesen Angaben"]
+        # von Hand: Was nicht erkannt ist, geht an den gewählten Zähler; fremde und unbekannte Zähler zählen nicht
+        other_house, _, _ = await house(conn, "Nebenhaus")
+        foreign = await meter(conn, other_house)
+        again = meters.import_load(grid.dump())
+        await meters.import_check(conn, house_id, again, {10: bath, 11: 999, 12: foreign, 2: main})
+        assert [(row.line, row.meter.id, row.manual) for row in again.rows if row.manual] == [(2, main, True), (10, bath, True)]
+        assert [row.error for row in again.rows[9:11]] == ["nicht eindeutig: 2 Zähler passen", "kein Zähler mit diesen Angaben"]
+        assert states(again.rows[0]) == {2024: "neu"} and states(again.rows[7]) == {2024: "abgelehnt: steht schon in Zeile 2"}
+        assert states(again.rows[8]) == {2024: "abgelehnt: steht schon in Zeile 5"}
+        assert [text_ for _, text_ in await meters.import_choices(conn, house_id)][:3] == [
+            "Haus · Kaltwasser Hauptzähler", "Haus · Allgemeinstrom", "Haus · Einspeisung/Erzeugung Anlage Dach"]
+
+
+async def test_import_ueber_einen_wechsel_ohne_datum(engine):
+    last = date.today().year - 1
+    async with engine.begin() as conn:
+        house_id, we1, _ = await house(conn)
+        old = await meter(conn, house_id, we1, "Küche", number="1002")
+        await read(conn, old, (f"{last - 3}-12-31", "900"))
+        new = await meters.replace(conn, old, number="2001")
+        await read(conn, new, (f"{last - 1}-12-31", "40"))
+        grid = meters.import_read(f"Wohnung;Zähler;{last - 4};{last - 2};{last}\nWE 1;Kaltwasser Küche;880;950;70\n".encode())
+        await meters.import_check(conn, house_id, grid)
+        row = grid.rows[0]
+        assert row.meter.id == new and [cell.meter.id for cell in row.cells.values()] == [old, old, new]
+        assert states(row) == {last - 4: "neu", last - 2: "abgelehnt: Zählerwechsel ohne Datum: bitte mit Zählernummer",
+                               last: "neu"}
+        assert [text_ for _, text_ in await meters.import_choices(conn, house_id)] == [
+            "WE 1 · Kaltwasser Küche · Nr. 2001, vorher Nr. 1002"]
+
+
+async def test_import_zeile_von_hand_zuordnen(engine, tmp_path):
+    import html
+
+    await add_user(engine, "verwaltung", "verwalter")
+    last = date.today().year - 1
+    day = f"{last + 1}-01-31"
+    async with engine.begin() as conn:
+        house_id, kitchen = await filled(conn, last)
+        main = (await conn.execute(text("SELECT id FROM meters WHERE number = 'H-1'"))).scalar_one()
+        other_house, _, _ = await house(conn, "Nebenhaus")
+        foreign = await meter(conn, other_house)
+    async with make_client(engine, tmp_path) as client:
+        await client.login("verwaltung")
+        preview = await upload(client, house_id, f"Zähler;31.12.{last};31.01.{last + 1}\nWasseruhr vorn;1234,5;1300\n"
+                                                 f"Küche;171,75;180\n\nSumme;1406,25;1480\n")
+        assert preview.status_code == 200
+        assert all(part in preview.text for part in (
+            "1 Zeile nicht erkannt", "Zeile 2: kein Zähler mit diesen Angaben", 'name="z_2" form="neu"', "Neu bewerten",
+            "Ab Zeile 5 nicht gelesen (nur die erste Tabelle).", "1 Stand übernehmen", 'action="/zaehler/import/vorschau" id="neu"',
+            f'<option value="{main}" >Haus · Kaltwasser Hauptzähler · Nr. H-1</option>'))
+        assert "von Hand" not in preview.text and "Summe" not in preview.text and "z_3" not in preview.text
+        table = html.unescape(re.search(r'name="table" value="([^"]*)"', preview.text).group(1))
+        again = await client.form("/zaehler/import/vorschau", {"house": str(house_id), "name": "staende.csv",
+                                                              "table": table, "z_2": str(main)})
+        assert again.status_code == 200 and "nicht erkannt" not in again.text
+        assert all(part in again.text for part in (
+            "1 von Hand zugeordnet", f'<option value="{main}" selected>', "Zeile 2: Wasseruhr vorn", "staende.csv",
+            "2 Stände übernehmen", "2 unverändert", "Ab Zeile 5 nicht gelesen (nur die erste Tabelle).", "Neu bewerten"))
+        fields = dict(re.findall(r'name="(s_[^"]+)" value="([^"]*)"', again.text))
+        assert fields == {f"s_{main}_{day}": "1300", f"s_{kitchen}_{day}": "180"}
+        # die Wahl lässt sich ändern und zurücknehmen; ein Zähler eines anderen Hauses zählt nicht
+        table = html.unescape(re.search(r'name="table" value="([^"]*)"', again.text).group(1))
+        for choice in ("", str(foreign), "viele"):
+            back = await client.form("/zaehler/import/vorschau", {"house": str(house_id), "table": table, "z_2": choice})
+            assert back.status_code == 200 and "1 Zeile nicht erkannt" in back.text and "von Hand" not in back.text
+        assert await stored(engine, day) == {}
+        done = await client.form("/zaehler/import", {"house": str(house_id), **fields})
+        assert done.status_code == 303 and await stored(engine, day) == {main: D(1300), kitchen: D(180)}
+        # verfälscht oder leer
+        broken = await client.form("/zaehler/import/vorschau", {"house": str(house_id), "table": table[:-20], "z_2": str(main)})
+        assert broken.status_code == 422 and "Die Vorschau lässt sich nicht mehr lesen." in broken.text
+        empty = await client.form("/zaehler/import/vorschau", {"house": str(house_id), "table": ""})
+        assert empty.status_code == 422 and "Bitte eine Datei wählen." in empty.text
+        assert (await client.form("/zaehler/import/vorschau", {"house": "999", "table": table})).status_code == 404
+        # viele nicht erkannte Zeilen: mehr Felder, als ein Formular sonst liest
+        many = await upload(client, house_id, "Zähler;2020\n" + "".join(f"unbekannt {n};{n}\n" for n in range(1200)))
+        assert many.status_code == 200 and "1.200 Zeilen nicht erkannt" in many.text
+        table = html.unescape(re.search(r'name="table" value="([^"]*)"', many.text).group(1))
+        choices = {f"z_{n + 2}": "" for n in range(1200)}
+        sent = await client.form("/zaehler/import/vorschau", {"house": str(house_id), "table": table, **choices,
+                                                             "z_2": str(main), "z_3": str(kitchen)})
+        assert sent.status_code == 200 and "1.198 Zeilen nicht erkannt" in sent.text and "2 von Hand zugeordnet" in sent.text
+    await add_user(engine, "lesen", "leser")
+    async with make_client(engine, tmp_path) as client:
+        await client.login("lesen")
+        assert (await client.form("/zaehler/import/vorschau", {"house": str(house_id), "table": table})).status_code == 403

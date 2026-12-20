@@ -96,7 +96,7 @@ async def booking_new(request: Request, session: Manager, haus: OptInt = None, w
 
 
 @router.get("/buchungen/mieten")
-async def rents_page(request: Request, session: Reader, monat: str = ""):
+async def rents_page(request: Request, session: Reader, monat: str = "", vertrag: OptInt = None):
     today = date.today()
     try:
         month = date(int(monat[:4]), int(monat[5:7]), 1)
@@ -105,22 +105,33 @@ async def rents_page(request: Request, session: Reader, monat: str = ""):
     async with request.app.state.engine.connect() as conn:
         rows = await rents.month(conn, month, today)
         others = [row for row in await rents.unpaid(conn, today) if row.month != month]
-    booked = [row for row in rows if row.booking_id]
+        leases = (await conn.execute(text(
+            "SELECT l.id, l.tenant, l.start_on, l.end_on, u.label, h.name AS house_name FROM leases l "
+            "JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id WHERE NOT l.start_unknown "
+            "ORDER BY h.name, u.sort, u.label, l.start_on DESC"))).all() if session.user.has("verwalter") else []
+    count = {state: sum(1 for row in rows if row.state == state) for state in ("booked", "partial", "unpaid", "due")}
     return await render(request, "rents.html", {
         "month": month, "rows": rows, "others": others, "previous": fmt.add_months(month, -1),
-        "following": fmt.add_months(month, 1), "future": month > today, "booked": len(booked),
-        "unpaid": sum(1 for row in rows if row.unpaid and not row.booking_id),
-        "total": sum((row.amount for row in booked), ledger.ZERO)},
+        "following": fmt.add_months(month, 1), "count": count, "leases": leases, "lease_id": vertrag,
+        "total": sum((row.amount for row in rows if row.booking_id), ledger.ZERO)},
         session=session, active="bookings")
+
+
+def _rent_target(form) -> tuple[int, date, str]:
+    """Vertrag, Monat und Rücksprung eines Formulars der Mieten."""
+    month = fmt.parse_date(form.get("month"))
+    lease_id = fmt.parse_int(form.get("lease"))
+    if month is None or lease_id is None:
+        raise ValueError("lease, month")
+    return lease_id, month, local_target(str(form.get("back") or ""), f"/buchungen/mieten?monat={month:%Y-%m}")
 
 
 async def _rent_mark(request: Request, session, paid: bool):
     form = await request.form()
-    month = fmt.parse_date(form.get("month"))
-    lease_id = fmt.parse_int(form.get("lease"))
-    if month is None or lease_id is None:
+    try:
+        lease_id, month, back = _rent_target(form)
+    except ValueError:
         return redirect("/buchungen/mieten", error="Die Angabe ist nicht lesbar.")
-    back = local_target(str(form.get("back") or ""), f"/buchungen/mieten?monat={month:%Y-%m}")
     async with request.app.state.engine.begin() as conn:
         if paid:
             await rents.mark_paid(conn, lease_id, month)
@@ -139,6 +150,64 @@ async def rent_unpaid(request: Request, session: Manager):
 @router.post("/buchungen/mieten/gezahlt", dependencies=[Depends(csrf_protect)])
 async def rent_paid(request: Request, session: Manager):
     return await _rent_mark(request, session, paid=True)
+
+
+@router.post("/buchungen/mieten/zahlung", dependencies=[Depends(csrf_protect)])
+async def rent_pay(request: Request, session: Manager):
+    """Teilzahlung, weitere Zahlung oder Verrechnung mit Guthaben oder Kaution (Feld how)."""
+    form = await request.form()
+    try:
+        lease_id, month, back = _rent_target(form)
+    except ValueError:
+        return redirect("/buchungen/mieten", error="Die Angabe ist nicht lesbar.")
+    how = str(form.get("how") or "zahlung")
+    try:
+        async with request.app.state.engine.begin() as conn:
+            amount, rest = await rents.pay(conn, lease_id, month, fmt.parse_decimal(form.get("amount")), how,
+                                           user_id=session.user.id)
+    except (Invalid, ValueError) as exc:
+        return redirect(back, error=str(exc) if isinstance(exc, Invalid) else "Der Betrag ist nicht lesbar.")
+    done = (f"{fmt.eur2(amount)} gezahlt" if how == "zahlung" else
+            f"{fmt.eur2(amount)} mit {'Guthaben' if how == 'guthaben' else 'Kaution'} verrechnet")
+    return redirect(back, ok=f"{fmt.month_name(month)}: {done}, offen bleiben {fmt.eur2(rest)}." if rest else
+                    f"{fmt.month_name(month)}: {done}, die Miete ist beglichen.")
+
+
+def _month(raw) -> date | None:
+    """Monat eines Zeitraums: „03.2026“, „2026-03“ oder ein Datum."""
+    try:
+        return fmt.parse_date(raw)
+    except ValueError:
+        return _rent_month(raw)
+
+
+@router.post("/buchungen/mieten/zeitraum", dependencies=[Depends(csrf_protect)])
+async def rent_range(request: Request, session: Manager):
+    """Die Mieten eines Vertrags von Monat bis Monat als nicht gezahlt kennzeichnen; mit „paid“ wieder zurücknehmen."""
+    form = await request.form()
+    lease_id = fmt.parse_int(form.get("lease")) if str(form.get("lease") or "").isdigit() else None
+    back = f"/buchungen/mieten{f'?vertrag={lease_id}' if lease_id else ''}#zeitraum"
+    try:
+        if lease_id is None:
+            raise Invalid("Bitte den Vertrag wählen.")
+        first, last = _month(form.get("from")), _month(form.get("to"))
+        async with request.app.state.engine.begin() as conn:
+            if form.get("paid"):
+                count = await rents.mark_paid_range(conn, lease_id, first, last)
+                if not count:
+                    raise Invalid("In diesem Zeitraum ist bei dem Vertrag keine Miete offen.")
+                return redirect(back, ok="1 Monat ist wieder gebucht." if count == 1 else
+                                f"{count} Monate sind wieder gebucht.")
+            count, kept = await rents.mark_unpaid_range(conn, lease_id, first, last, session.user.id)
+    except (Invalid, ValueError) as exc:
+        return redirect(back, error=str(exc) if isinstance(exc, Invalid) else
+                        "Bitte die Monate als MM.JJJJ angeben.")
+    rest = "" if not kept else (" 1 von Hand gebuchter Monat bleibt." if kept == 1 else
+                                f" {kept} von Hand gebuchte Monate bleiben.")
+    if not count:
+        return redirect(back, error="In diesem Zeitraum ist bei dem Vertrag keine Miete zu kennzeichnen." + rest)
+    return redirect(back, ok=("1 Monat gilt als nicht gezahlt." if count == 1 else
+                              f"{count} Monate gelten als nicht gezahlt.") + rest)
 
 
 def _booking_form(row) -> dict:

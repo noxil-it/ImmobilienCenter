@@ -23,7 +23,7 @@ async def _context(conn, today: date, edit: int | None) -> dict:
         "ORDER BY h.name, u.sort, u.label, l.start_on DESC"))).all()
     arrears = await claims.rent_arrears(conn, today)
     return {"houses": houses, "leases": leases, "arrears": arrears,
-            "arrears_total": sum((item["row"].total for item in arrears), claims.ZERO),
+            "arrears_total": sum((item["row"].rest for item in arrears), claims.ZERO),
             "units_by_house": {house.id: [unit for unit in units if unit.house_id == house.id] for house in houses},
             "open": await claims.listing(conn), "closed": await claims.listing(conn, closed=True, limit=50),
             "summary": await claims.summary(conn, today), "kinds": claims.KINDS, "levels": claims.LEVELS,
@@ -45,8 +45,8 @@ async def claims_export(request: Request, session: Reader):
         rows = await claims.listing(conn, limit=5000)
         arrears = await claims.rent_arrears(conn, today)
     lines = [[item["row"].house_name, item["row"].unit_label, item["row"].tenant, "Miete",
-              fmt.month_name(item["row"].month), fmt.number(item["row"].total, 2), "0,00",
-              fmt.number(item["row"].total, 2), "", claims.LEVELS[item["level"]], "", item["note"]] for item in arrears]
+              fmt.month_name(item["row"].month), fmt.number(item["row"].total, 2), fmt.number(item["row"].paid, 2),
+              fmt.number(item["row"].rest, 2), "", claims.LEVELS[item["level"]], "", item["note"]] for item in arrears]
     lines += [[row.house_name, row.unit_label or "", row.debtor, claims.KINDS[row.kind], row.label,
                fmt.number(row.amount, 2), fmt.number(row.paid, 2), fmt.number(row.rest, 2),
                fmt.day(row.due_on) if row.due_on else "", claims.LEVELS[row.level], row.reference, row.note]

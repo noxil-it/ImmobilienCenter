@@ -265,8 +265,10 @@ async def save_lease(conn: AsyncConnection, lease_id: int | None, *, unit_id: in
                      persons: int, start_on: date | None, end_on: date | None, deposit: Decimal | None,
                      deposit_note: str, rent_type: str, notice_months: int, notes: str,
                      cold: Decimal | None = None, nk: Decimal | None = None, heat: Decimal | None = None,
-                     start_unknown: bool = False, extra: dict | None = None) -> int:
+                     start_unknown: bool = False, extra: dict | None = None, pay_day: int | None = None) -> int:
     """Vertrag anlegen oder ändern. Beim Anlegen gehört die Miete ab Mietbeginn dazu (cold, nk, heat).
+
+    pay_day: Zahltag, der Tag im Monat, an dem die Miete gebucht wird (1–28); ohne Angabe bleibt er (neu: der Erste).
 
     start_unknown: Vorgänger, von dem nur das Ende bekannt ist. Er steht in der Liste der Mietverhältnisse und löst
     keine Mietbuchungen aus. Mit einem Beginn „spätestens ab“ (start_on vor dem Ende) nimmt er an den Abrechnungen
@@ -291,11 +293,14 @@ async def save_lease(conn: AsyncConnection, lease_id: int | None, *, unit_id: in
         raise Invalid("Unbekannte Mietart.")
     if persons < 0 or persons > 99:
         raise Invalid("Die Zahl der Personen ist nicht plausibel.")
+    if pay_day is not None and not 1 <= pay_day <= 28:
+        raise Invalid("Der Zahltag ist ein Tag von 1 bis 28.")
     if (not start_unknown or start_on < end_on) and await _overlap(conn, unit_id, start_on, end_on, lease_id):
         raise Invalid("In diesem Zeitraum ist die Wohnung schon vermietet. Bitte zuerst den anderen Vertrag beenden.")
     values = {"unknown": start_unknown, "tenant": tenant, "email": email.strip(), "phone": phone.strip(), "persons": persons,
               "start": start_on, "end": end_on, "deposit": deposit, "deposit_note": deposit_note.strip()[:500],
-              "rent_type": rent_type, "notice": max(0, notice_months), "notes": notes.strip()[:NOTES_MAX]}
+              "rent_type": rent_type, "notice": max(0, notice_months), "notes": notes.strip()[:NOTES_MAX],
+              "pay_day": pay_day}
     if lease_id is None:
         if cold is None and not start_unknown:
             raise Invalid("Bitte die Kaltmiete angeben (0, wenn es keine gibt).")
@@ -304,8 +309,9 @@ async def save_lease(conn: AsyncConnection, lease_id: int | None, *, unit_id: in
                 raise Invalid(f"{label} darf nicht negativ sein.")
         lease_id = (await conn.execute(text(
             "INSERT INTO leases (unit_id, tenant, email, phone, persons, start_on, end_on, deposit, deposit_note, "
-            "rent_type, notice_months, notes, start_unknown) VALUES (:unit, :tenant, :email, :phone, :persons, :start, "
-            ":end, :deposit, :deposit_note, :rent_type, :notice, :notes, :unknown) RETURNING id"),
+            "rent_type, notice_months, notes, start_unknown, pay_day) VALUES (:unit, :tenant, :email, :phone, :persons, "
+            ":start, :end, :deposit, :deposit_note, :rent_type, :notice, :notes, :unknown, "
+            "coalesce(CAST(:pay_day AS integer), 1)) RETURNING id"),
             {**values, "unit": unit_id})).scalar_one()
         if extra is not None:
             await _set_extra(conn, "leases", LEASE_EXTRA, lease_id, extra)
@@ -319,7 +325,8 @@ async def save_lease(conn: AsyncConnection, lease_id: int | None, *, unit_id: in
     await conn.execute(text(
         "UPDATE leases SET tenant = :tenant, email = :email, phone = :phone, persons = :persons, start_on = :start, "
         "end_on = :end, deposit = :deposit, deposit_note = :deposit_note, rent_type = :rent_type, "
-        "notice_months = :notice, notes = :notes, start_unknown = :unknown WHERE id = :id"), {**values, "id": lease_id})
+        "notice_months = :notice, notes = :notes, start_unknown = :unknown, "
+        "pay_day = coalesce(CAST(:pay_day AS integer), pay_day) WHERE id = :id"), {**values, "id": lease_id})
     if extra is not None:
         await _set_extra(conn, "leases", LEASE_EXTRA, lease_id, extra)
     # der erste Mietstand gilt ab Mietbeginn, auch wenn der sich ändert

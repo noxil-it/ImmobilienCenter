@@ -306,8 +306,9 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, booked_on: date
               "heat": rent_heat, "month": rent_month, "label": label.strip(), "party": party.strip(),
               "cost_type": cost_type_id, "document": document_id, "cost_year": cost_year,
               "page": document_page if document_id and document_page and document_page > 0 else None}
-    if category == "miete" and lease_id is not None:
-        # eine Miete von Hand: Der Monat ist damit bezahlt
+    if category == "miete" and lease_id is not None and booking_id is None:
+        # eine Miete von Hand: Der Monat ist damit bezahlt. Eine vorhandene Buchung zu ändern (Beleg anhängen)
+        # lässt das Kennzeichen stehen: Bei einer Teilzahlung bleibt der Rest offen
         await conn.execute(text("DELETE FROM rent_unpaid WHERE lease_id = :l AND month = :m"),
                            {"l": lease_id, "m": rent_month})
     if booking_id is None:
@@ -373,15 +374,19 @@ async def delete(conn: AsyncConnection, booking_id: int, user_id: int | None = N
 # --- Mieten eines Monats ---------------------------------------------------------------------------------------------
 
 async def rent_months(conn: AsyncConnection, lease_id: int, start: date, end: date) -> tuple[int, int]:
-    """(gebuchte, fällige) Monatsmieten des Vertrags im Zeitraum."""
+    """(gebuchte, fällige) Monatsmieten des Vertrags im Zeitraum. Fällig ist ein Monat ab seinem Buchungstag (Zahltag
+    des Vertrags, im ersten Monat frühestens der Mietbeginn)."""
     row = (await conn.execute(text(
-        "SELECT l.start_on, l.end_on, (SELECT count(*) FROM bookings b WHERE b.category = 'miete' "
+        "SELECT l.start_on, l.end_on, l.pay_day, (SELECT count(*) FROM bookings b WHERE b.category = 'miete' "
         "AND b.lease_id = l.id AND b.rent_month BETWEEN :start AND :end) AS paid FROM leases l WHERE l.id = :id"),
         {"id": lease_id, "start": start, "end": end})).one_or_none()
     if row is None:
         return 0, 0
     first, last = max(row.start_on, start), min(row.end_on or end, end)
-    return row.paid, len(fmt.months_in(first, last)) if first <= last else 0
+    today = date.today()
+    due = [month for month in (fmt.months_in(first, last) if first <= last else [])
+           if min(max(month + timedelta(days=row.pay_day - 1), row.start_on), row.end_on or date.max) <= today]
+    return row.paid, len(due)
 
 
 # --- Zeiträume der Übersicht -----------------------------------------------------------------------------------------

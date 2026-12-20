@@ -137,10 +137,11 @@ async def sync_statement(conn: AsyncConnection, statement_id: int) -> int:
     row = (await conn.execute(text(
         "SELECT s.house_id, s.period_end, s.issued_on, s.status, s.manual FROM nk_statements s WHERE s.id = :s"),
         {"s": statement_id})).one()
-    due = (row.issued_on or date.today()) + timedelta(days=30)
-    wanted = {} if row.status != "abgeschlossen" or row.manual else {r.lease_id: r for r in await conn.execute(text(
-        "SELECT lease_id, unit_id, tenant, -balance AS amount, document_id FROM nk_results "
-        "WHERE statement_id = :s AND balance < 0 AND lease_id IS NOT NULL"), {"s": statement_id})}
+    # nacherfasst: nur, was dort als noch offen gekennzeichnet ist (alte Nachzahlungen sind in aller Regel beglichen)
+    wanted = {} if row.status != "abgeschlossen" else {r.lease_id: r for r in await conn.execute(text(
+        "SELECT lease_id, unit_id, tenant, -balance AS amount, document_id, issued_on FROM nk_results "
+        "WHERE statement_id = :s AND balance < 0 AND lease_id IS NOT NULL AND (open OR NOT :manual)"),
+        {"s": statement_id, "manual": row.manual})}
     existing = {r.lease_id: r for r in await conn.execute(text(
         "SELECT id, lease_id, paid FROM claims WHERE statement_id = :s"), {"s": statement_id})}
     for lease_id, claim in existing.items():
@@ -158,12 +159,14 @@ async def sync_statement(conn: AsyncConnection, statement_id: int) -> int:
                 "INSERT INTO claims (house_id, unit_id, lease_id, debtor, kind, label, amount, due_on, statement_id, "
                 "document_id) VALUES (:h, :u, :l, :debtor, 'nebenkosten', :label, :a, :due, :s, :d)"),
                 {"h": row.house_id, "u": result.unit_id, "l": lease_id, "debtor": result.tenant, "label": label,
-                 "a": result.amount, "due": due, "s": statement_id, "d": result.document_id})
+                 "a": result.amount, "due": (result.issued_on or row.issued_on or date.today()) + timedelta(days=30),
+                 "s": statement_id, "d": result.document_id})
     return len(wanted)
 
 
 async def rent_arrears(conn: AsyncConnection, today: date) -> list:
-    """Nicht gezahlte Mieten mit Mahnstufe und Notiz, je Mieter zusammen, die älteste zuerst."""
+    """Offene Mieten (nicht gezahlt oder nur teilweise: row.rest ist offen von row.total) mit Mahnstufe und Notiz,
+    je Mieter zusammen, die älteste zuerst."""
     from app import rents
 
     marks = {(row.lease_id, row.month): row for row in await conn.execute(text(
