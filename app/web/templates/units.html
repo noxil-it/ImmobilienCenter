@@ -20,7 +20,7 @@
   {% if units %}
   <div class="table-wrap">
     <table class="data-table">
-      <thead><tr><th>Wohnung</th><th>Haus</th><th>Mieter</th><th class="num">Fläche</th><th class="num">Kaltmiete</th><th class="num">Nebenkosten</th><th class="num">€ / m²</th><th>Mietbeginn</th><th>Mietdauer</th></tr></thead>
+      <thead><tr><th>Wohnung</th><th>Haus</th><th>Mieter</th><th class="num">Fläche</th><th class="num">Kaltmiete</th><th class="num">Nebenkosten</th><th class="num">€ / m²</th><th>Mietbeginn</th><th>Mietdauer</th><th>Letzte Erhöhung</th></tr></thead>
       <tbody>
         {% for unit in units %}
         <tr>
@@ -33,6 +33,7 @@
           <td class="num">{{ (unit.cold / unit.area) | num(2) if unit.lease_id and unit.area else "–" }}</td>
           <td class="whitespace-nowrap">{{ unit.start_on | day if unit.lease_id else "–" }}</td>
           <td class="whitespace-nowrap">{{ duration(unit.start_on, none, true) if unit.occupied else "–" }}</td>
+          <td class="whitespace-nowrap">{% set up = raises.get(unit.lease_id) if unit.occupied %}{% if up %}<span title="{{ up.previous | eur2 }} → {{ up.cold | eur2 }}">{{ up.valid_from | day }}</span>{% else %}–{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>

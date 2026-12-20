@@ -140,7 +140,7 @@
       <div><dt>Kaution</dt><dd>{{ lease.deposit | eur2 if lease.deposit is not none else "–" }}{% if lease.deposit_kind %} · {{ deposit_kinds[lease.deposit_kind] }}{% endif %}{% if lease.deposit_account %} · {{ lease.deposit_account }}{% endif %}{% if lease.deposit_note and lease.deposit_note != deposit_kinds.get(lease.deposit_kind) %} · {{ lease.deposit_note }}{% endif %}
         {% if lease.deposit_received_on or lease.deposit_interest is not none or lease.deposit_returned_on %}<span class="block text-xs text-muted">{% if lease.deposit_received_on %}Eingang {{ lease.deposit_received_on | day }}{% endif %}{% if lease.deposit_interest is not none %} · Zinsen {{ lease.deposit_interest | eur2 }}{% endif %}{% if lease.deposit_returned_on %} · zurück {{ lease.deposit_returned_on | day }}{% if lease.deposit_returned is not none %} {{ lease.deposit_returned | eur2 }}{% endif %}{% endif %}</span>{% endif %}</dd></div>
       <div><dt>Kündigungsfrist</dt><dd>{{ lease.notice_months }} {{ "Monat" if lease.notice_months == 1 else "Monate" }}{% if lease.min_term_until %} · Kündigungsausschluss bis {{ lease.min_term_until | day }}{% endif %}</dd></div>
-      {% if lease.pay_day != 1 %}<div><dt>Zahltag</dt><dd>am {{ lease.pay_day }}. des Monats</dd></div>{% endif %}
+      {% if lease.pay_day != 1 or lease.pay_day_from %}<div><dt>Zahltag</dt><dd>am {{ lease.pay_day }}. des Monats{% if lease.pay_day_from %}, ab {{ lease.pay_day_from | month_year }}{% endif %}</dd></div>{% endif %}
       {% if lease.terminated_on or lease.end_reason %}<div><dt>Kündigung</dt><dd>{% if lease.terminated_on %}vom {{ lease.terminated_on | day }}{% endif %}{% if lease.terminated_by %} · durch {{ terminated_by[lease.terminated_by] }}{% endif %}{% if lease.end_reason %} · {{ lease.end_reason }}{% endif %}</dd></div>{% endif %}
       {% if lease.legal_ref %}<div><dt>Rechtsstreit</dt><dd>{{ lease.legal_ref }}</dd></div>{% endif %}
       {% if increase.get(lease.id) %}<div><dt>Mieterhöhung frühestens</dt><dd>{{ "jetzt möglich" if increase[lease.id] <= today else "ab " ~ (increase[lease.id] | day) }}</dd></div>{% endif %}
@@ -280,8 +280,8 @@
       <thead><tr><th>Zeitraum</th><th>Mieter</th><th class="num">Tage</th><th class="num">Kosten</th><th class="num">Vorauszahlungen</th><th class="num">Ergebnis</th><th></th></tr></thead>
       <tbody>
         {% for r in results %}
-        <tr><td class="whitespace-nowrap"><a class="row-link" href="/nebenkosten/{{ r.statement_id }}">{{ r.period_start | day }} – {{ r.period_end | day }}</a></td><td>{{ r.tenant }}</td><td class="num">{{ r.days }}</td><td class="num">{{ r.costs | eur2 }}</td><td class="num">{{ r.advances | eur2 }}</td>
-          <td class="num font-semibold"><span class="{{ 'gain' if r.balance >= 0 else 'loss' }}">{{ "Guthaben" if r.balance >= 0 else "Nachzahlung" }} {{ (r.balance | abs) | eur2 }}</span></td>
+        <tr><td class="whitespace-nowrap"><a class="row-link" href="/nebenkosten/{{ r.statement_id }}">{{ r.period_start | day }} – {{ r.period_end | day }}</a></td><td>{{ r.tenant }}</td><td class="num">{{ r.days }}</td><td class="num">{{ r.costs | eur2 }}</td><td class="num">{{ r.advances | eur2 if r.lease_id is not none else "–" }}</td>
+          <td class="num font-semibold">{% if r.lease_id is none %}<span class="font-normal text-muted">Eigentümer</span>{% else %}<span class="{{ 'gain' if r.balance >= 0 else 'loss' }}">{{ "Guthaben" if r.balance >= 0 else "Nachzahlung" }} {{ (r.balance | abs) | eur2 }}</span>{% endif %}</td>
           <td class="text-right">{% if r.document_id %}<a class="link text-sm" href="/dokumente/{{ r.document_id }}/datei" target="_blank" rel="noopener">PDF</a>{% endif %}</td></tr>
         {% endfor %}
       </tbody>

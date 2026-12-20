@@ -77,6 +77,17 @@ await audit.note(conn, "Nachpflege Zähler", "18 Zähler, 168 Ablesungen", usern
 docker compose exec app python -m app.audit "Nachpflege Zähler" "18 Zähler, 168 Ablesungen"
 ```
 
+Eine früher verschickte Abrechnung hält `nk.save_manual` fest, dieselbe Funktion wie hinter „Festhalten“ (ersetzt
+die Ergebnisse der Abrechnung, schließt sie ab, führt die offenen Posten nach):
+
+```python
+await nk.save_manual(conn, statement_id, [
+    nk.ManualIn(unit_id=3, lease_id=7, costs=Decimal("1500"), credits=Decimal("60"), surcharges=Decimal("50"),
+                advances=Decimal("1200"), issued_on=date(2026, 3, 15), open=True),
+    nk.ManualIn(unit_id=4, costs=Decimal("70")),  # Leerstand: ohne lease_id
+], issued_on=date(2026, 3, 15))
+```
+
 ## Abhängigkeiten
 
 Direkte Abhängigkeiten stehen in `requirements.in` und `requirements-dev.in`, gepinnt mit Prüfsummen wird so:

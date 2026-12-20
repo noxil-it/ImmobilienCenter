@@ -142,6 +142,7 @@ async def house_page(request: Request, session: Reader, house_id: int, zeitraum:
         totals = await ledger.totals(conn, period.start, period.end, house_id=house_id)
         before = await ledger.totals(conn, *period.before, house_id=house_id) if period.before else None
         units = await estate.units(conn, today, house_id=house_id)
+        raises = await estate.last_raises(conn, [unit.lease_id for unit in units if unit.occupied], today)
         per_unit = await ledger.by_unit(conn, house_id, period.start, period.end)
         # jedes Jahr seit dem ersten mit Daten (bzw. seit „Auswertung ab“)
         by_year = await ledger.by_year(conn, house_id=house_id, first=first.year if first else None, last=today.year)
@@ -158,6 +159,7 @@ async def house_page(request: Request, session: Reader, house_id: int, zeitraum:
         "change": {key: ledger.change(getattr(totals, key), getattr(before, key)) if before else None
                   for key in ("income", "expenses", "result")},
         "units": [(unit, per_unit.get(unit.id, ledger.Totals())) for unit in units], "shared": per_unit.get(None),
+        "raises": raises,
         "by_year": list(reversed(by_year)), "bookings": bookings, "booking_count": booking_count,
         "expenses": expenses, "documents": documents, "folders": folders, "owners": owners, "today": today,
         "edit_owner": next((owner for owner in owners if owner.id == eigentuemer), None),
@@ -197,12 +199,13 @@ async def units(request: Request, session: Reader, q: str = "", haus: OptInt = N
     async with request.app.state.engine.connect() as conn:
         houses_ = await estate.houses(conn, today)
         rows = await estate.units(conn, today, house_id=haus, query=q)
+        raises = await estate.last_raises(conn, [row.lease_id for row in rows if row.occupied], today)
     if stand == "leer":
         rows = [row for row in rows if not row.occupied]
     elif stand == "vermietet":
         rows = [row for row in rows if row.occupied]
     return await render(request, "units.html", {
-        "units": rows, "houses": houses_, "filters": {"q": q.strip(), "haus": haus, "stand": stand},
+        "units": rows, "houses": houses_, "filters": {"q": q.strip(), "haus": haus, "stand": stand}, "raises": raises,
         "cold": sum((row.cold or ZERO for row in rows if row.occupied), ZERO),
         "area": sum((row.area for row in rows), ZERO)}, session=session, active="units")
 
@@ -354,7 +357,8 @@ async def unit_page(request: Request, session: Reader, unit_id: int, tab: str = 
                     state = (("part" if month in unpaid else "paid") if month in booked else
                              ("open" if month in unpaid else "none"))
                     # noch nicht gebucht, weil der Buchungstag (Zahltag) noch kommt
-                    due = [day for day in (rents.due_on(month, item.pay_day, item.start_on, item.end_on)
+                    due = [day for day in (rents.due_on(month, item.pay_day, item.start_on, item.end_on,
+                                                        item.pay_day_from)
                                            for item in running) if day > today] if state == "none" else []
                     months.append({"month": month, "state": state if running or month in booked else "none",
                                    "offset": bool(month in booked and booked[month].offsets),
@@ -410,6 +414,25 @@ def _lease_form(row) -> dict:
             "pay_day": row.pay_day, "start_unknown": row.start_unknown, **_extra_form(row, estate.LEASE_EXTRA)}
 
 
+def _month(raw) -> date | None:
+    """Monat „gültig ab“: „06.2026“, „6/2026“, „2026-06“ oder ein Datum -> Monatserster. Leer: None."""
+    value = str(raw or "").strip()
+    if not value:
+        return None
+    try:
+        return fmt.month_start(fmt.parse_date(value))
+    except ValueError:
+        pass
+    for sep in (".", "/", "-"):
+        if sep in value:
+            first, second = value.split(sep, 1)
+            month, year = (second, first) if len(first) == 4 else (first, second)
+            if len(year) != 4:  # „06.26“ wäre das Jahr 26 und gälte damit für alle Monate
+                break
+            return date(int(year), int(month), 1)
+    raise ValueError(value)
+
+
 @router.get("/wohnungen/{unit_id}/vertrag/neu")
 async def lease_new(request: Request, session: Manager, unit_id: int):
     async with request.app.state.engine.connect() as conn:
@@ -450,7 +473,7 @@ async def _lease_save(request: Request, session, unit_id: int, lease_id: int | N
                 notice_months=fmt.parse_int(form.get("notice_months"), default=3), notes=str(form.get("notes") or ""),
                 cold=_amount(form, "cold"), nk=_amount(form, "nk"), heat=_amount(form, "heat"),
                 start_unknown=bool(form.get("start_unknown")), extra=_extra_values(form, estate.LEASE_EXTRA),
-                pay_day=fmt.parse_int(form.get("pay_day")))
+                pay_day=fmt.parse_int(form.get("pay_day")), pay_day_from=_month(form.get("pay_day_from")))
         except (Invalid, ValueError) as exc:
             message = str(exc) if isinstance(exc, Invalid) else "Bitte die Eingaben prüfen (Zahl oder Datum nicht lesbar)."
             return await render(request, "lease_form.html", {"unit": unit, "lease": lease, "f": dict(form),

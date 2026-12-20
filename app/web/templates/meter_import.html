@@ -30,7 +30,7 @@
     <div class="min-w-0 flex-1 basis-64"><label class="field-label" for="file">CSV oder Excel (.xlsx), bis {{ max_mb }} MB</label><input class="file-input" id="file" name="file" type="file" accept=".csv,.txt,.xlsx,text/csv" required></div>
     <button type="submit" class="btn btn-primary">Vorschau</button>
   </div>
-  <p class="mt-4 text-sm text-muted">Vorn die Zählernummer, sonst Wohnung und Zähler oder Art und Lage („Kaltwasser OG“); Spaltenköpfe mit Datum oder Jahr. Gelesen wird die erste Tabelle. Gespeichert wird erst nach der Vorschau.</p>
+  <p class="mt-4 text-sm text-muted">Vorn die Zählernummer, sonst Wohnung und Zähler oder Art und Lage („Kaltwasser OG“, „Kaltwasser Gesamt“); Spaltenköpfe mit Datum oder Jahr. Nach einem Zählerwechsel: beide Stände in einer Zelle („1002/neu 38“). Gelesen wird die erste Tabelle. Gespeichert wird erst nach der Vorschau.</p>
 </form>
 {% else %}
 {% set where = "Spalte" if grid.turned else "Zeile" %}
@@ -69,7 +69,9 @@
           </td>
           {% for day in grid.days %}
           {% set c = row.cells.get(day) %}
-          <td class="num whitespace-nowrap">
+          {# zwei Stände in einer Zelle: Ausbaustand des alten Zählers (Feld a_…) und Stand des neuen #}
+          {% set two = c and c.final is not none and c.value is not none %}
+          <td class="num whitespace-nowrap" {% if two and m and c.state != "abgelehnt" %}title="Ausbaustand {{ c.final | stand }}, neuer Zähler {{ c.value | stand }}"{% endif %}>
             {% if not c %}
             {% elif not m %}<span class="text-muted">{{ c.shown }}</span>
             {% elif c.state == "neu" %}<span class="font-medium">{{ c.shown }}</span><input type="hidden" name="s_{{ c.meter.id }}_{{ day | iso }}" value="{{ c.value | stand_input }}">
@@ -77,6 +79,7 @@
             {% elif c.state == "gleich" %}<span class="text-muted">{{ c.shown }}</span>
             {% else %}<span class="text-danger line-through" title="{{ c.error }}">{{ c.shown }}</span>
             {% endif %}
+            {% if two and m and c.state in ("neu", "geaendert") %}<input type="hidden" name="a_{{ c.meter.id }}_{{ day | iso }}" value="{{ c.final | stand_input }}">{% endif %}
           </td>
           {% endfor %}
         </tr>

@@ -1,5 +1,33 @@
 # ImmobilienCenter – Änderungen
 
+## 0.7.0 (20.12.2026)
+
+Rückmeldung nach der Nachpflege mit 0.6.0.
+
+- Nacherfassen: Feld „Zuschläge“ je Mieter (Anteil an einer Reparatur); die Kosten stehen damit wie im Schreiben.
+  Ein Abzug mit Minus gilt als Zuschlag
+- Nacherfassen: Eine Leerstandszeile hat kein Ergebnis mehr (bisher −Kosten); Summen über die Ergebnisse zählen sie
+  nicht als Nachzahlung. **Das Update setzt das Ergebnis vorhandener Leerstandszeilen auf 0**
+- Nacherfassen ohne Oberfläche: `nk.save_manual` mit `nk.ManualIn` (docs/ENTWICKLUNG.md); „Festhalten“ ruft
+  dieselbe Funktion auf
+- Verbrauch aus Zählerständen, Hochrechnung: Wahl „Abzug je Wohnung danach“ (erst hochrechnen, dann je Wohnung
+  abziehen; bei ganzen Einheiten rundet auch der Abzug in Prozent) und „Gesamtmenge“ von Hand, auf die statt des
+  Hauptzählers hochgerechnet wird (Menge laut Bescheid; geht auch ohne Hauptzähler). Das Folgejahr übernimmt die
+  Wahl, nicht die Menge
+- Haus und Wohnungsliste: Spalte „Letzte Erhöhung“ mit dem Tag, ab dem die Kaltmiete zuletzt gestiegen ist (beim
+  Überfahren: alte und neue Kaltmiete)
+- Zähler-Import: „Gesamt“, „Hauptzähler“, „HZ“ meinen den Zähler des Hauses ohne Wohnung („Kaltwasser Gesamt“),
+  wenn er eindeutig ist; eine Zeile „Summe“ wird nicht zugeordnet
+- Zähler-Import: Zelle mit zwei Ständen nach einem Zählerwechsel („1002/neu 38“, „alt 1002 neu 38“, „1002 → 38“):
+  Der erste Wert wird Ausbaustand des alten Zählers, der zweite Stand des neuen am Stichtag. Bei einem Wechsel
+  ohne Datum legt die Zelle fest, welche Stände der Zeile an den alten und welche an den neuen Zähler gehen. Ohne
+  angelegten Wechsel bleibt die Zelle abgelehnt („erst den Zählerwechsel anlegen“)
+- Zahltag „gültig ab“ (Vertragsformular, MM.JJJJ): Ein geänderter Zahltag gilt ohne Angabe ab dem laufenden Monat
+  und verschiebt keine vergangenen Buchungen mehr; wer ihn rückwirkend will, trägt einen früheren Monat ein. Monate
+  davor behalten ihr Buchungsdatum. Bestehende Verträge bleiben, wie sie sind
+- Hinweise: Teilzahlungen stehen als „N Mieten teilweise offen“ mit dem Rest, getrennt von „nicht gezahlt“; das
+  Abzeichen an „Mieten“ bei den Buchungen heißt „offen“
+
 ## 0.6.0 (20.12.2026)
 
 Was nach der Nachpflege mit 0.5.0 noch fehlte.

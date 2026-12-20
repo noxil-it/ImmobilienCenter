@@ -374,18 +374,19 @@ async def delete(conn: AsyncConnection, booking_id: int, user_id: int | None = N
 # --- Mieten eines Monats ---------------------------------------------------------------------------------------------
 
 async def rent_months(conn: AsyncConnection, lease_id: int, start: date, end: date) -> tuple[int, int]:
-    """(gebuchte, fällige) Monatsmieten des Vertrags im Zeitraum. Fällig ist ein Monat ab seinem Buchungstag (Zahltag
-    des Vertrags, im ersten Monat frühestens der Mietbeginn)."""
+    """(gebuchte, fällige) Monatsmieten des Vertrags im Zeitraum. Fällig ist ein Monat ab seinem Buchungstag
+    (rents.due_on: Zahltag des Vertrags, im ersten Monat frühestens der Mietbeginn)."""
     row = (await conn.execute(text(
-        "SELECT l.start_on, l.end_on, l.pay_day, (SELECT count(*) FROM bookings b WHERE b.category = 'miete' "
-        "AND b.lease_id = l.id AND b.rent_month BETWEEN :start AND :end) AS paid FROM leases l WHERE l.id = :id"),
+        "SELECT l.start_on, l.end_on, l.pay_day, l.pay_day_from, (SELECT count(*) FROM bookings b "
+        "WHERE b.category = 'miete' AND b.lease_id = l.id AND b.rent_month BETWEEN :start AND :end) AS paid "
+        "FROM leases l WHERE l.id = :id"),
         {"id": lease_id, "start": start, "end": end})).one_or_none()
     if row is None:
         return 0, 0
     first, last = max(row.start_on, start), min(row.end_on or end, end)
     today = date.today()
     due = [month for month in (fmt.months_in(first, last) if first <= last else [])
-           if min(max(month + timedelta(days=row.pay_day - 1), row.start_on), row.end_on or date.max) <= today]
+           if rents.due_on(month, row.pay_day, row.start_on, row.end_on, row.pay_day_from) <= today]
     return row.paid, len(due)
 
 

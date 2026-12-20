@@ -32,6 +32,11 @@ async def booked(conn, lease_id: int) -> dict:
     return {row.rent_month: row for row in rows}
 
 
+async def pay_day(conn, lease_id: int) -> tuple:
+    """(Zahltag, gültig ab)"""
+    return tuple((await conn.execute(text("SELECT pay_day, pay_day_from FROM leases WHERE id = :l"), {"l": lease_id})).one())
+
+
 async def marks(conn, lease_id: int) -> list[date]:
     return [row.month for row in await conn.execute(text(
         "SELECT month FROM rent_unpaid WHERE lease_id = :l ORDER BY month"), {"l": lease_id})]
@@ -145,7 +150,7 @@ async def test_seite_mieten(engine, tmp_path):
         page = await client.get(response.headers["location"])
         assert "gilt als nicht gezahlt" in page.text and "Doch gezahlt" in page.text and "0 gebucht" in page.text
         assert "Nicht gezahlt in anderen Monaten" in (await client.get("/buchungen/mieten")).text
-        assert "1 nicht gezahlt" in (await client.get("/buchungen")).text
+        assert "1 offen" in (await client.get("/buchungen")).text
         assert "1 Miete nicht gezahlt" in (await client.get("/")).text
         response = await client.form("/buchungen/mieten/gezahlt", {"lease": str(lease_id), "month": last.isoformat()})
         assert response.status_code == 303
@@ -212,8 +217,8 @@ async def test_teilzahlung_laesst_den_rest_offen(engine):
         await claims.set_rent_level(conn, lease_id, month, 2, "gemahnt")
         arrears = await claims.rent_arrears(conn, TODAY)
         assert [(item["row"].rest, item["level"], item["note"]) for item in arrears] == [(D(300), 2, "gemahnt")]
-        hint = next(hint for hint in await hints.items(conn, TODAY) if hint.title == "1 Miete nicht gezahlt")
-        assert "Rest 300,00" in hint.text
+        found = {hint.title: hint.text for hint in await hints.items(conn, TODAY)}
+        assert "Rest 300,00" in found["1 Miete teilweise offen"] and "1 Miete nicht gezahlt" not in found
         # die Nebenkostenabrechnung sieht als gezahlt, was gebucht ist
         totals = await ledger.totals(conn, month, fmt.month_end(month))
         assert totals.cold == D("285.72") and totals.advances == D("114.28")
@@ -340,17 +345,27 @@ async def test_zahltag_bestimmt_den_buchungstag(engine):
         # am Zahltag
         await rents.sync(conn, THIS.replace(day=15))
         assert (await booked(conn, lease_id))[THIS].booked_on == THIS.replace(day=15)
-        # der Zahltag lässt sich ändern, die Buchungen ziehen nach; ohne Angabe bleibt er
+        # der Zahltag lässt sich ändern: ohne „gültig ab“ ab dem laufenden Monat, vergangene Monate behalten ihr
+        # Datum; ohne Angabe bleibt er
         values = (await conn.execute(text("SELECT * FROM leases WHERE id = :l"), {"l": lease_id})).one()
         common = {"unit_id": values.unit_id, "tenant": values.tenant, "email": "", "phone": "", "persons": 1,
                   "start_on": start, "deposit": None, "deposit_note": "", "rent_type": "standard", "notice_months": 3,
                   "notes": ""}
         await estate.save_lease(conn, lease_id, **common, end_on=None, pay_day=3)
         await estate.save_lease(conn, lease_id, **common, end_on=None)
-        assert (await conn.execute(text("SELECT pay_day FROM leases WHERE id = :l"), {"l": lease_id})).scalar_one() == 3
+        assert await pay_day(conn, lease_id) == (3, THIS)
         await rents.sync(conn, THIS.replace(day=15))
         rows = await booked(conn, lease_id)
+        assert rows[middle].booked_on == middle.replace(day=15) and rows[fmt.month_start(start)].booked_on == start
+        assert rows[THIS].booked_on == THIS.replace(day=3)
+        # rückwirkend nur mit einem früheren Monat; bis zum Mietbeginn zurück heißt: für alle Monate
+        await estate.save_lease(conn, lease_id, **common, end_on=None, pay_day_from=middle.replace(day=9))
+        assert await pay_day(conn, lease_id) == (3, middle)
+        rows = await booked(conn, lease_id)
         assert rows[middle].booked_on == middle.replace(day=3) and rows[fmt.month_start(start)].booked_on == start
+        await estate.save_lease(conn, lease_id, **common, end_on=None, pay_day_from=start)
+        assert await pay_day(conn, lease_id) == (3, None)
+        assert (await booked(conn, lease_id))[fmt.month_start(start)].booked_on == start  # weiter frühestens der Beginn
         # endet der Vertrag vor dem Zahltag, ist der letzte Tag der Buchungstag
         await estate.save_lease(conn, lease_id, **common, end_on=THIS.replace(day=2))
         await rents.sync(conn, THIS.replace(day=15))
@@ -359,6 +374,100 @@ async def test_zahltag_bestimmt_den_buchungstag(engine):
     assert rents.due_on(date(2026, 3, 1), 15, date(2026, 3, 20), None) == date(2026, 3, 20)
     assert rents.due_on(date(2026, 4, 1), 15, date(2026, 3, 20), date(2026, 4, 10)) == date(2026, 4, 10)
     assert rents.due_on(date(2026, 2, 1), 28, date(2020, 1, 1), None) == date(2026, 2, 28)
+    # vor „gültig ab“ der Monatserste, im ersten Monat frühestens der Mietbeginn
+    assert rents.due_on(date(2026, 5, 1), 15, date(2026, 3, 20), None, date(2026, 6, 1)) == date(2026, 5, 1)
+    assert rents.due_on(date(2026, 6, 1), 15, date(2026, 3, 20), None, date(2026, 6, 1)) == date(2026, 6, 15)
+    assert rents.due_on(date(2026, 3, 1), 15, date(2026, 3, 20), None, date(2026, 6, 1)) == date(2026, 3, 20)
+
+
+async def test_zahltag_gilt_ab_einem_monat(engine):
+    start = fmt.add_months(THIS, -4)
+    second, third, late = (fmt.add_months(THIS, offset) for offset in (-3, -2, -1))
+    end = fmt.month_end(THIS)  # als „heute“: Der laufende Monat ist mit jedem Zahltag fällig
+    async with engine.begin() as conn:
+        lease_id = await lease(conn, start=start, pay_day=10)
+        await rents.sync(conn, end)
+        assert await pay_day(conn, lease_id) == (10, None)
+        assert all(row.booked_on == month.replace(day=10) for month, row in (await booked(conn, lease_id)).items())
+        values = (await conn.execute(text("SELECT * FROM leases WHERE id = :l"), {"l": lease_id})).one()
+        common = {"unit_id": values.unit_id, "tenant": values.tenant, "email": "", "phone": "", "persons": 1,
+                  "end_on": None, "deposit": None, "deposit_note": "", "rent_type": "standard", "notice_months": 3,
+                  "notes": ""}
+        # geändert ohne „gültig ab“: ab dem laufenden Monat, was davor gebucht ist, behält sein Datum
+        await estate.save_lease(conn, lease_id, **common, start_on=start, pay_day=20)
+        assert await pay_day(conn, lease_id) == (20, THIS)
+        await rents.sync(conn, THIS.replace(day=19))
+        rows = await booked(conn, lease_id)
+        assert sorted(rows) == [start, second, third, late]
+        assert all(row.booked_on == month.replace(day=10) and row.auto for month, row in rows.items())
+        state = (await rents.month(conn, THIS, THIS.replace(day=19)))[0]
+        assert (state.state, state.due_on) == ("due", THIS.replace(day=20))
+        assert (await rents.month(conn, fmt.add_months(THIS, 1), end))[0].due_on == fmt.add_months(THIS, 1).replace(day=20)
+        assert await ledger.rent_months(conn, lease_id, start, end) == (4, 4 + (TODAY.day >= 20))
+        await rents.sync(conn, end)
+        assert (await booked(conn, lease_id))[THIS].booked_on == THIS.replace(day=20)
+        # die Miete zieht in den Monaten davor weiter nach, nur das Datum nicht
+        await estate.set_terms(conn, lease_id, valid_from=third, cold=D(550), nk=D(120), heat=D(80), note="")
+        row = (await booked(conn, lease_id))[third]
+        assert (row.amount, row.booked_on, row.auto) == (D(750), third.replace(day=10), True)
+        # ein Monat davor, nicht gezahlt und wieder gebucht: am Monatsersten; eine Buchung von Hand bleibt
+        await rents.mark_unpaid(conn, lease_id, second, None)
+        await rents.mark_paid(conn, lease_id, second)
+        manual = (await booked(conn, lease_id))[late]
+        await ledger.save(conn, manual.id, booked_on=late.replace(day=25), house_id=None, unit_id=values.unit_id,
+                          category="miete", amount=D(750), label="Miete bar", party="Erika Beispiel", user_id=None,
+                          rent_month=late)
+        await rents.sync(conn, end)
+        rows = await booked(conn, lease_id)
+        assert [rows[month].booked_on.day for month in (start, second, third, late, THIS)] == [10, 1, 10, 25, 20]
+        # der Mietbeginn hält auch ein altes Datum in der Laufzeit des Vertrags
+        await estate.save_lease(conn, lease_id, **common, start_on=start.replace(day=12))
+        assert (await booked(conn, lease_id))[start].booked_on == start.replace(day=12)
+        await estate.save_lease(conn, lease_id, **common, start_on=start)
+        # mit einem früheren Monat verschiebt der Zahltag auch Vergangenes, aber nur ab diesem Monat
+        await estate.save_lease(conn, lease_id, **common, start_on=start, pay_day_from=third)
+        await rents.sync(conn, end)
+        rows = await booked(conn, lease_id)
+        assert [rows[month].booked_on.day for month in (start, second, third, late, THIS)] == [12, 1, 20, 25, 20]
+        # ein weiterer Wechsel ohne „gültig ab“ gilt wieder erst ab dem laufenden Monat
+        await estate.save_lease(conn, lease_id, **common, start_on=start, pay_day=5)
+        assert await pay_day(conn, lease_id) == (5, THIS)
+        await rents.sync(conn, end)
+        rows = await booked(conn, lease_id)
+        assert [rows[month].booked_on.day for month in (start, second, third, late, THIS)] == [12, 1, 20, 25, 5]
+        # ein neuer Vertrag: ohne „gültig ab“ für alle Monate, mit ihm davor am Monatsersten
+        other = await lease(conn, start=start, pay_day=15, pay_day_from=late)
+        await rents.sync(conn, end)
+        assert await pay_day(conn, other) == (15, late)
+        rows = await booked(conn, other)
+        assert [rows[month].booked_on.day for month in (start, second, third, late, THIS)] == [1, 1, 1, 15, 15]
+
+
+async def test_hinweise_trennen_teilweise_offen_von_nicht_gezahlt(engine):
+    first, second, third = (fmt.add_months(THIS, offset) for offset in (-3, -2, -1))
+    async with engine.begin() as conn:
+        lease_id = await lease(conn, start=fmt.add_months(THIS, -4))
+        await rents.mark_unpaid(conn, lease_id, first, None)
+        await rents.pay(conn, lease_id, second, D(400))
+        found = {hint.title: hint for hint in await hints.items(conn, TODAY)}
+        assert found["1 Miete nicht gezahlt"].text == f"Erika Beispiel ({fmt.month_name(first)})"
+        partial = found["1 Miete teilweise offen"]
+        assert partial.text == f"Erika Beispiel ({fmt.month_name(second)}, Rest {fmt.eur2(300)})"
+        assert (partial.level, partial.href) == ("warning", "/buchungen/offen")
+        # mehrere: je Monat der Rest, dazu die Summe
+        await rents.pay(conn, lease_id, third, D(500))
+        await rents.mark_unpaid(conn, lease_id, THIS, None)
+        found = {hint.title: hint.text for hint in await hints.items(conn, TODAY)}
+        assert found["2 Mieten nicht gezahlt"] == (f"Erika Beispiel ({fmt.month_name(first)}), "
+                                                  f"Erika Beispiel ({fmt.month_name(THIS)})")
+        assert found["2 Mieten teilweise offen"] == (
+            f"Erika Beispiel ({fmt.month_name(second)}, Rest {fmt.eur2(300)}), "
+            f"Erika Beispiel ({fmt.month_name(third)}, Rest {fmt.eur2(200)}), zusammen {fmt.eur2(500)}")
+        # beglichen: Der Hinweis entfällt
+        await rents.pay(conn, lease_id, second, None)
+        await rents.mark_paid_range(conn, lease_id, first, THIS)
+        titles = [hint.title for hint in await hints.items(conn, TODAY)]
+        assert not any("nicht gezahlt" in title or "teilweise offen" in title for title in titles)
 
 
 async def test_keine_buchung_mit_datum_in_der_zukunft(engine):
@@ -419,7 +528,7 @@ async def test_seite_teilzahlung_zeitraum_und_zahltag(engine, tmp_path):
     async with engine.begin() as conn:
         lease_id = await lease(conn, start=start)
         unit_id = (await conn.execute(text("SELECT unit_id FROM leases WHERE id = :l"), {"l": lease_id})).scalar_one()
-    last = fmt.add_months(THIS, -1)
+    last, earlier = fmt.add_months(THIS, -1), fmt.add_months(THIS, -2)
     target = {"lease": str(lease_id), "month": last.isoformat()}
     async with make_client(engine, tmp_path) as client:
         await client.login("verwalterin")
@@ -431,6 +540,8 @@ async def test_seite_teilzahlung_zeitraum_und_zahltag(engine, tmp_path):
         page = (await client.get(response.headers["location"])).text
         assert f"{fmt.eur2(400)} gezahlt, offen bleiben {fmt.eur2(300)}" in page and "teilweise" in page and "Vollständig" in page
         assert "0 gebucht" in page and "1 teilweise" in page
+        home = (await client.get("/")).text
+        assert "1 Miete teilweise offen" in home and "Rest 300,00" in home and "nicht gezahlt" not in home
         offen = (await client.get("/buchungen/offen")).text
         assert "Rest von 700,00" in offen and "Rest gezahlt" in offen and "1 Miete offen" in offen
         export = (await client.get("/buchungen/offen/export")).text
@@ -467,12 +578,28 @@ async def test_seite_teilzahlung_zeitraum_und_zahltag(engine, tmp_path):
         values = {"tenant": "Erika Beispiel", "persons": "1", "start_on": start.isoformat(), "rent_type": "standard"}
         response = await client.form(f"/vertraege/{lease_id}/bearbeiten", {**values, "pay_day": "31"})
         assert response.status_code == 422 and "Zahltag" in response.text
+        # geändert ohne „gültig ab“: gilt ab dem laufenden Monat, vergangene Monate behalten ihr Datum
         response = await client.form(f"/vertraege/{lease_id}/bearbeiten", {**values, "pay_day": "3"})
         assert response.status_code == 303
-        assert 'name="pay_day" value="3"' in (await client.get(f"/vertraege/{lease_id}/bearbeiten")).text
+        form = (await client.get(f"/vertraege/{lease_id}/bearbeiten")).text
+        assert 'name="pay_day" value="3"' in form and 'name="pay_day_from" value=""' in form
+        assert f"Bisher ab {fmt.month_year(THIS)}." in form
+        assert f"am 3. des Monats, ab {fmt.month_year(THIS)}<" in (await client.get(f"/wohnungen/{unit_id}?tab=vertrag")).text
+        async with engine.connect() as conn:
+            assert (await booked(conn, lease_id))[earlier].booked_on == earlier
+        # mit einem früheren Monat auch rückwirkend
+        for wrong in ("06.26", "13.2026", "bald"):
+            response = await client.form(f"/vertraege/{lease_id}/bearbeiten", {**values, "pay_day": "3", "pay_day_from": wrong})
+            assert response.status_code == 422 and f'name="pay_day_from" value="{wrong}"' in response.text
+        response = await client.form(f"/vertraege/{lease_id}/bearbeiten",
+                                     {**values, "pay_day": "3", "pay_day_from": f"{earlier:%m.%Y}"})
+        assert response.status_code == 303
+        assert f"am 3. des Monats, ab {fmt.month_year(earlier)}<" in (await client.get(f"/wohnungen/{unit_id}?tab=vertrag")).text
+        assert "Leer: für alle Monate." in (await client.get(f"/wohnungen/{unit_id}/vertrag/neu")).text
     async with engine.connect() as conn:
         rows = await booked(conn, lease_id)
-        assert rows[fmt.add_months(THIS, -2)].booked_on == fmt.add_months(THIS, -2).replace(day=3)
+        assert rows[earlier].booked_on == earlier.replace(day=3)
+        assert rows[fmt.add_months(THIS, -3)].booked_on == fmt.add_months(THIS, -3)  # vor „gültig ab“
         assert rows[last].rent_deposit == D(300) and rows[last].booked_on == last  # von Hand: folgt nicht mehr
     async with make_client(engine, tmp_path) as client:
         await client.login("lesen")

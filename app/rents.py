@@ -3,6 +3,8 @@
 Gebucht wird ab Mietbeginn, je Monat an seinem Buchungstag: dem Zahltag des Vertrags (leases.pay_day, Vorgabe der
 Monatserste), im ersten Monat frühestens dem Mietbeginn, im letzten spätestens dem Mietende. Vorher erscheint der
 Monat als „fällig am …“; eine Buchung mit Datum in der Zukunft entsteht nicht.
+Der Zahltag kann „gültig ab“ einem Monat sein (leases.pay_day_from): Für die Monate davor gilt der Monatserste, und was
+dort schon gebucht ist, behält sein Datum. So verschiebt ein geänderter Zahltag keine vergangenen Monate.
 Beginnt oder endet der Vertrag im Monat, oder gilt eine neue Miete ab einem Tag mitten im Monat, wird der Monat
 anteilig nach Tagen gebucht (je Bestandteil gerundet; der Betrag ist die Summe der Bestandteile).
 Hat das Haus ein Datum „Auswertung ab“, beginnen die Mieten mit dessen Monat: Für die Jahre davor sind auch keine
@@ -30,9 +32,11 @@ from app import fmt
 
 # Was laut Vertrag fällig ist: je Vertrag und Monat bis :until. first/last sind die Tage des Monats, an denen der
 # Vertrag läuft; jeder Mietstand zählt mit den Tagen, an denen er darin gilt (der erste auch vor seinem Datum).
+# before_from: Der Monat liegt vor „gültig ab“ des Zahltags.
 EXPECTED = """
     SELECT l.id AS lease_id, l.unit_id, u.house_id, l.tenant, m.month,
-           least(greatest(m.month + l.pay_day - 1, s.first), s.last) AS due_on,
+           least(greatest(m.month + CASE WHEN s.before_from THEN 0 ELSE l.pay_day - 1 END, s.first), s.last) AS due_on,
+           s.first AS first_day, s.last AS last_day, s.before_from,
            t.cold, t.nk, t.heat, t.cold + t.nk + t.heat AS total
     FROM leases l JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id
     CROSS JOIN LATERAL (
@@ -41,7 +45,8 @@ EXPECTED = """
                              date_trunc('month', least(coalesce(l.end_on, CAST(:until AS date)),
                                                        CAST(:until AS date))::timestamp), interval '1 month') g) m
     CROSS JOIN LATERAL (
-        SELECT greatest(l.start_on, m.month) AS first, least(coalesce(l.end_on, m.last), m.last) AS last) s
+        SELECT greatest(l.start_on, m.month) AS first, least(coalesce(l.end_on, m.last), m.last) AS last,
+               coalesce(m.month < l.pay_day_from, false) AS before_from) s
     CROSS JOIN LATERAL (
         SELECT round(sum((p.cold + p.extra) * p.days) / (m.last - m.month + 1), 2) AS cold,
                round(sum(p.nk * p.days) / (m.last - m.month + 1), 2) AS nk,
@@ -59,6 +64,9 @@ DUE = f"SELECT * FROM ({EXPECTED}) x WHERE x.due_on <= CAST(:until AS date)"
 LOCK = 20261220  # nur ein Abgleich zur selben Zeit
 BOOKING = "b.category = 'miete' AND b.lease_id = e.lease_id AND b.rent_month = e.month"
 MARK = "n.lease_id = e.lease_id AND n.month = e.month"
+# Datum einer vorhandenen Buchung: vor „gültig ab“ des Zahltags bleibt es (dort galt ein früherer Zahltag), nur
+# innerhalb der Tage, an denen der Vertrag läuft
+BOOKED_ON = "CASE WHEN e.before_from THEN least(greatest(b.booked_on, e.first_day), e.last_day) ELSE e.due_on END"
 
 # Wie eine Miete beglichen wird -> Spalte der Buchung, die eine Verrechnung festhält
 HOW = {"zahlung": None, "guthaben": "rent_credit", "kaution": "rent_deposit"}
@@ -67,8 +75,12 @@ ZERO = Decimal(0)
 NOTE = re.compile(r" · (Teilzahlung|verrechnet mit)\b.*$")
 
 
-def due_on(month_start: date, pay_day: int, start_on: date, end_on: date | None) -> date:
-    """Buchungstag eines Monats (wie in EXPECTED): der Zahltag, innerhalb der Tage, an denen der Vertrag läuft."""
+def due_on(month_start: date, pay_day: int, start_on: date, end_on: date | None,
+           pay_day_from: date | None = None) -> date:
+    """Buchungstag eines Monats (wie in EXPECTED): der Zahltag, innerhalb der Tage, an denen der Vertrag läuft. Vor
+    pay_day_from („gültig ab“) ist es der Monatserste."""
+    if pay_day_from is not None and month_start < pay_day_from:
+        pay_day = 1
     last = min(end_on or date.max, fmt.month_end(month_start))
     return min(max(month_start.replace(day=pay_day), start_on), last)
 
@@ -102,11 +114,11 @@ async def sync(conn: AsyncConnection, today: date | None = None) -> None:
     # nachziehen: Miete, Mieter, Zahltag oder Mietbeginn haben sich geändert
     await conn.execute(text(f"""
         WITH e AS ({DUE})
-        UPDATE bookings b SET booked_on = e.due_on, house_id = e.house_id, unit_id = e.unit_id, party = e.tenant,
+        UPDATE bookings b SET booked_on = {BOOKED_ON}, house_id = e.house_id, unit_id = e.unit_id, party = e.tenant,
                amount = e.total, rent_cold = e.cold, rent_nk = e.nk, rent_heat = e.heat
         FROM e WHERE b.auto AND {BOOKING}
           AND (b.booked_on, b.house_id, b.unit_id, b.party, b.rent_cold, b.rent_nk, b.rent_heat)
-              IS DISTINCT FROM (e.due_on, e.house_id, e.unit_id, e.tenant, e.cold, e.nk, e.heat)"""), params)
+              IS DISTINCT FROM ({BOOKED_ON}, e.house_id, e.unit_id, e.tenant, e.cold, e.nk, e.heat)"""), params)
     # buchen, was fehlt; eine Buchung von Hand für denselben Monat bleibt die einzige
     await conn.execute(text(f"""
         WITH e AS ({DUE})

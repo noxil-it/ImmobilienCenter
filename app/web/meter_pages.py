@@ -13,10 +13,11 @@ from app.web.common import Manager, OptInt, Reader, csv_response, env, redirect,
 
 router = APIRouter(include_in_schema=False)
 YEARS, YEARS_MAX = 5, 10
-# Felder im Formular der Übernahme eines Imports: je Stand eines, dazu die des Formulars selbst; das Formular
-# „Neu bewerten“ der Vorschau hat je Zeile der Datei höchstens eines
-IMPORT_FIELDS = meters.IMPORT_MAX_CELLS + 20
-_IMPORT_FIELD = re.compile(r"s_(\d{1,18})_(\d{4}-\d{2}-\d{2})")
+# Felder im Formular der Übernahme eines Imports: je Stand eines (s_…), bei zwei Ständen in einer Zelle noch eines für
+# den Ausbaustand (a_…), dazu die des Formulars selbst; das Formular „Neu bewerten“ der Vorschau hat je Zeile der
+# Datei höchstens eines
+IMPORT_FIELDS = 2 * meters.IMPORT_MAX_CELLS + 20
+_IMPORT_FIELD = re.compile(r"([sa])_(\d{1,18})_(\d{4}-\d{2}-\d{2})")
 _IMPORT_CHOICE = re.compile(r"z_(-?\d{1,9})")
 PICK_LIMIT = 150  # so viele Dokumente des Hauses stehen als Beleg eines Wechsels zur Wahl
 
@@ -226,21 +227,22 @@ async def import_apply(request: Request, session: Manager):
     """Die Stände der Vorschau übernehmen, in einer Transaktion. Geprüft wird noch einmal gegen den Bestand."""
     form = await request.form()
     raw_house = str(form.get("house") or "")
-    values = {}
+    values, finals = {}, {}
     try:
         for key, raw in form.items():
             found = _IMPORT_FIELD.fullmatch(key)
             if found:
-                values[int(found[1]), date.fromisoformat(found[2])] = fmt.parse_decimal(str(raw))
+                target = values if found[1] == "s" else finals
+                target[int(found[2]), date.fromisoformat(found[3])] = fmt.parse_decimal(str(raw))
     except ValueError:
         values = {}
     async with request.app.state.engine.begin() as conn:
         house = await _house(conn, int(raw_house) if raw_house.isdigit() else None)
         back = f"/zaehler/import?haus={house.id}"
-        if not values or any(value is None for value in values.values()):
+        if not values or any(value is None for value in (*values.values(), *finals.values())):
             return redirect(back, error="Die Vorschau enthält keine neuen Stände. Bitte die Datei noch einmal wählen.")
         try:
-            counts = await meters.import_save(conn, house.id, values, session.user.id)
+            counts = await meters.import_save(conn, house.id, values, session.user.id, finals)
         except Invalid as exc:
             return redirect(back, error=str(exc))
     saved = counts["neu"] + counts["geaendert"]

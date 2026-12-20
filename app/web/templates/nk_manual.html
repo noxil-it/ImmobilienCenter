@@ -15,7 +15,7 @@
   <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Ergebnis wie verschickt</h2></div>
   <div class="table-wrap">
     <table class="data-table [&_td]:align-middle max-sm:block">
-      <thead class="max-sm:hidden"><tr><th>Wohnung</th><th>Mieter</th><th class="num min-w-28">Kosten in €</th><th class="num min-w-28">Abzüge in €</th><th class="num min-w-28">Vorauszahlungen in €</th><th class="num">Ergebnis</th></tr></thead>
+      <thead class="max-sm:hidden"><tr><th>Wohnung</th><th>Mieter</th><th class="num min-w-28">Kosten in €</th><th class="num min-w-24">Abzüge in €</th><th class="num min-w-24">Zuschläge in €</th><th class="num min-w-28">Vorauszahlungen in €</th><th class="num">Ergebnis</th></tr></thead>
       {% for row in rows %}
       {% set s = row.share %}{% set r = row.r %}{% set k = row.key %}{% set v = row.proposal %}
       {% set tenant = s.lease_id is not none %}
@@ -23,17 +23,18 @@
       {% set rests = [] %}{% for other in rows if other.previous and other.previous.lease_id == s.lease_id and tenant %}{% if rests.append(other.key) %}{% endif %}{% endfor %}
       {% set off = (":disabled=\"join['" ~ rests[0] ~ "']\"") if rests and can else ("disabled" if not can else "") %}
       <tbody class="border-b border-line last:border-0 max-sm:block max-sm:px-6 max-sm:py-4" {% if rests %}:class="join['{{ rests[0] }}'] && 'opacity-50'"{% endif %}>
-        <tr class="!border-0 [&>td]:!border-b-0 max-sm:grid max-sm:grid-cols-3 max-sm:gap-x-2 max-sm:gap-y-2">
+        <tr class="!border-0 [&>td]:!border-b-0 max-sm:grid max-sm:grid-cols-2 max-sm:gap-x-3 max-sm:gap-y-2">
           <td class="!pb-1 max-sm:!px-0 max-sm:!py-0"><a class="row-link" href="/wohnungen/{{ s.unit_id }}?tab=nebenkosten">{{ s.unit_label }}</a></td>
-          <td class="!pb-1 max-sm:!px-0 max-sm:!py-0 max-sm:col-span-2">{% if tenant %}{{ r.tenant if r and r.also_lease_id else s.tenant }}{% else %}<span class="text-muted">Leerstand</span>{% endif %}{% if s.days != (statement.period_end - statement.period_start).days + 1 %}<span class="block text-xs text-muted">{{ s.start | day }} – {{ s.end | day }}</span>{% endif %}</td>
-          <td class="!pb-1 max-sm:!px-0 max-sm:!py-0"><span class="mb-1 block text-xs text-muted sm:hidden">Kosten</span><input class="input-cell num" name="costs_{{ k }}" value="{{ (r.costs + r.credits) | input_amount if r else (v.gross | input_amount if v) }}" inputmode="decimal" aria-label="Kosten, {{ s.tenant }}" {{ off | safe }}></td>
+          <td class="!pb-1 max-sm:!px-0 max-sm:!py-0">{% if tenant %}{{ r.tenant if r and r.also_lease_id else s.tenant }}{% else %}<span class="text-muted">Leerstand</span>{% endif %}{% if s.days != (statement.period_end - statement.period_start).days + 1 %}<span class="block text-xs text-muted">{{ s.start | day }} – {{ s.end | day }}</span>{% endif %}</td>
+          <td class="!pb-1 max-sm:!px-0 max-sm:!py-0"><span class="mb-1 block text-xs text-muted sm:hidden">Kosten</span><input class="input-cell num" name="costs_{{ k }}" value="{{ (r.costs + r.credits - r.surcharges) | input_amount if r else (v.gross | input_amount if v) }}" inputmode="decimal" aria-label="Kosten, {{ s.tenant }}" {{ off | safe }}></td>
           <td class="!pb-1 max-sm:!px-0 max-sm:!py-0"><span class="mb-1 block text-xs text-muted sm:hidden">Abzüge</span><input class="input-cell num" name="credits_{{ k }}" value="{{ r.credits | input_amount if r and r.credits else (v.credits | input_amount if v and v.credits) }}" inputmode="decimal" aria-label="Abzüge und Gutschriften, {{ s.tenant }}" {{ off | safe }}></td>
-          <td class="!pb-1 max-sm:!px-0 max-sm:!py-0">{% if tenant %}<span class="mb-1 block text-xs text-muted sm:hidden">Vorausz.</span><input class="input-cell num" name="advances_{{ k }}" value="{{ r.advances | input_amount if r else (v.advances | input_amount if v) }}" inputmode="decimal" aria-label="Vorauszahlungen, {{ s.tenant }}" {{ off | safe }}>{% endif %}</td>
-          <td class="num !pb-1 font-semibold max-sm:!px-0 max-sm:!py-0 max-sm:col-span-3 max-sm:!text-left">{% if r and tenant %}<span class="{{ 'gain' if r.balance >= 0 else 'loss' }}">{{ "Guthaben" if r.balance >= 0 else "Nachzahlung" }} {{ (r.balance | abs) | eur2 }}</span>{% elif r %}<span class="text-muted">Eigentümer {{ r.costs | eur2 }}</span>{% else %}–{% endif %}</td>
+          <td class="!pb-1 max-sm:!px-0 max-sm:!py-0"><span class="mb-1 block text-xs text-muted sm:hidden">Zuschläge</span><input class="input-cell num" name="surcharges_{{ k }}" value="{{ r.surcharges | input_amount if r and r.surcharges }}" inputmode="decimal" aria-label="Zuschläge, {{ s.tenant }}" {{ off | safe }}></td>
+          <td class="!pb-1 max-sm:!px-0 max-sm:!py-0">{% if tenant %}<span class="mb-1 block text-xs text-muted sm:hidden">Vorauszahlungen</span><input class="input-cell num" name="advances_{{ k }}" value="{{ r.advances | input_amount if r else (v.advances | input_amount if v) }}" inputmode="decimal" aria-label="Vorauszahlungen, {{ s.tenant }}" {{ off | safe }}>{% endif %}</td>
+          <td class="num !pb-1 font-semibold max-sm:!px-0 max-sm:!py-0 max-sm:col-span-2 max-sm:!text-left">{% if r and tenant %}<span class="{{ 'gain' if r.balance >= 0 else 'loss' }}">{{ "Guthaben" if r.balance >= 0 else "Nachzahlung" }} {{ (r.balance | abs) | eur2 }}</span>{% elif r %}<span class="text-muted">Eigentümer {{ r.costs | eur2 }}</span>{% else %}–{% endif %}</td>
         </tr>
         <tr class="!border-0 text-sm max-sm:block">
           <td class="!pt-1 max-sm:hidden"></td>
-          <td colspan="5" class="!pt-1 max-sm:block max-sm:!px-0 max-sm:!pb-0 max-sm:!pt-3">
+          <td colspan="6" class="!pt-1 max-sm:block max-sm:!px-0 max-sm:!pb-0 max-sm:!pt-3">
             <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
               <label class="flex items-center gap-2 text-muted">Schreiben vom <input class="input-cell w-40" name="date_{{ k }}" type="date" value="{{ r.issued_on or '' if r }}" aria-label="Datum des Schreibens, {{ s.tenant }}" {{ off | safe }}></label>
               {% if tenant %}<label class="flex items-center gap-2 text-muted">Neue Vorauszahlung <input class="input-cell num w-24" name="new_{{ k }}" value="{{ r.advance_new | input_amount if r and r.advance_new }}" inputmode="decimal" aria-label="Neue Vorauszahlung je Monat, {{ s.tenant }}" {{ off | safe }}></label>{% endif %}
@@ -45,7 +46,7 @@
         </tr>
       </tbody>
       {% else %}
-      <tbody><tr><td colspan="6" class="text-muted">Im Zeitraum gibt es kein Mietverhältnis.</td></tr></tbody>
+      <tbody><tr><td colspan="7" class="text-muted">Im Zeitraum gibt es kein Mietverhältnis.</td></tr></tbody>
       {% endfor %}
     </table>
   </div>

@@ -438,7 +438,8 @@ async def create(conn: AsyncConnection, *, house_id: int, start: date | None, en
     if previous is not None:
         await conn.execute(text(
             "INSERT INTO nk_positions (statement_id, cost_type_id, name, dist_key, allocable, sort, unit, meter_kind, "
-            "meter_scale) SELECT :id, cost_type_id, name, dist_key, allocable, sort, unit, meter_kind, meter_scale "
+            "meter_scale, deduct_after) SELECT :id, cost_type_id, name, dist_key, allocable, sort, unit, meter_kind, "
+            "meter_scale, deduct_after "
             "FROM nk_positions WHERE statement_id = :prev"),
             {"id": statement_id, "prev": previous})
         # dazu, welche Wohnungen eine Position tragen, und die Zählweise der Zeit
@@ -560,12 +561,16 @@ async def save_values(conn: AsyncConnection, statement_id: int, values: dict[tup
                       only: dict[int, set[int]] | None = None,
                       lease_values: dict[tuple[int, int], Decimal | None] | None = None,
                       meter_scales: dict[int, str] | None = None, meter_deducts: dict[int, Decimal] | None = None,
+                      meter_totals: dict[int, Decimal | None] | None = None,
+                      deduct_after: dict[int, bool] | None = None,
                       vacancy_values: dict[tuple[int, int], Decimal | None] | None = None,
                       measured: dict[int, tuple] | None = None) -> None:
     """Verbrauch oder Betrag je (Position, Wohnung) speichern, dazu je Position die Einheit des Verbrauchs, die Art
     des Zählers und die beteiligten Wohnungen (only: Position -> Wohnungen; alle oder keine: keine Beschränkung),
     und Werte einzelner Mietverhältnisse aus der Zwischenablesung (None: Eintrag entfällt). meter_scales und
-    meter_deducts: Hochrechnung auf den Hauptzähler und Abzug je Position; vacancy_values: Wert des Leerstands je
+    meter_deducts: Hochrechnung auf den Hauptzähler und Abzug je Position; meter_totals: Gesamtmenge von Hand statt
+    des Hauptzählers (None: wieder der Hauptzähler); deduct_after: Abzug je Wohnung erst nach der Hochrechnung;
+    vacancy_values: Wert des Leerstands je
     (Position, Wohnung); measured: je Position (Verbrauch des Hauptzählers, Summe der Wohnungszähler) bei der
     Übernahme aus den Zählern."""
     for position_id, scale in (meter_scales or {}).items():
@@ -574,6 +579,13 @@ async def save_values(conn: AsyncConnection, statement_id: int, values: dict[tup
     for position_id, deduct in (meter_deducts or {}).items():
         await conn.execute(text("UPDATE nk_positions SET meter_deduct = :d WHERE id = :p AND statement_id = :s"),
                            {"d": max(deduct, ZERO), "p": position_id, "s": statement_id})
+    for position_id, total in (meter_totals or {}).items():
+        await conn.execute(text("UPDATE nk_positions SET meter_total = :t WHERE id = :p AND statement_id = :s"),
+                           {"t": total if total is not None and total > 0 else None, "p": position_id,
+                            "s": statement_id})
+    for position_id, after in (deduct_after or {}).items():
+        await conn.execute(text("UPDATE nk_positions SET deduct_after = :a WHERE id = :p AND statement_id = :s"),
+                           {"a": bool(after), "p": position_id, "s": statement_id})
     for position_id, (main, total) in (measured or {}).items():
         await conn.execute(text(
             "UPDATE nk_positions SET meter_main = :main, meter_sum = :total WHERE id = :p AND statement_id = :s"),
@@ -646,10 +658,19 @@ def parse_deduct(raw) -> tuple[Decimal, bool] | None:
     return amount, percent
 
 
-def deducted(measured: Decimal, amount: Decimal, percent: bool) -> Decimal:
+def deducted(measured: Decimal, amount: Decimal, percent: bool, quantum: Decimal = Decimal("0.001")) -> Decimal:
     """Verbrauch einer Wohnung nach dem Abzug, nie unter null."""
     net = measured * (100 - amount) / 100 if percent else measured - amount
-    return max(net, ZERO).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+    return max(net, ZERO).quantize(quantum, rounding=ROUND_HALF_UP)
+
+
+def scaled_after(position) -> bool:
+    """Der Abzug je Wohnung wirkt erst nach der Hochrechnung (nur, wenn hochgerechnet wird)."""
+    return bool(position.meter_scale and position.deduct_after)
+
+
+def _quantum(position) -> Decimal:
+    return Decimal(1) if position.meter_scale == "ganz" and position.deduct_after else Decimal("0.001")
 
 
 async def unit_deducts(conn: AsyncConnection, statement_id: int) -> dict[tuple[int, int], object]:
@@ -682,18 +703,21 @@ async def save_unit_deducts(conn: AsyncConnection, statement_id: int, deducts: d
 
 def deduct_notes(position, deducts: dict, values: dict) -> dict[int, str]:
     """Je Wohnung die Erläuterung zum Abzug. Leer, wenn der Wert danach von Hand geändert ist; bei Hochrechnung auf
-    den Hauptzähler steht der gemessene Verbrauch da, das Verhältnis erklärt die Erläuterung der Position."""
+    den Hauptzähler steht der gemessene Verbrauch da, das Verhältnis erklärt die Erläuterung der Position. Wirkt der
+    Abzug erst nach der Hochrechnung, ist measured der hochgerechnete Verbrauch."""
+    after = scaled_after(position)
     notes = {}
     unit = f" {position.unit}" if position.unit else ""
     for (position_id, unit_id), row in deducts.items():
         if position_id != position.id or row.measured is None:
             continue
-        net = deducted(fmt.dec(row.measured), fmt.dec(row.amount), row.percent)
-        if not position.meter_scale and fmt.dec(values.get(unit_id, 0)) != net:
+        net = deducted(fmt.dec(row.measured), fmt.dec(row.amount), row.percent, _quantum(position))
+        if (after or not position.meter_scale) and fmt.dec(values.get(unit_id, 0)) != net:
             continue
         less = f"{_amount(row.amount)} %" if row.percent else f"{_amount(row.amount)}{unit}"
-        notes[unit_id] = (f"{position.name}: Verbrauch laut Zähler {_amount(row.measured)}{unit}, abzüglich {less}"
-                          f"{'' if position.meter_scale else f' = {_amount(net)}{unit}'}.")
+        source = "hochgerechnet" if after else "laut Zähler"
+        notes[unit_id] = (f"{position.name}: Verbrauch {source} {_amount(row.measured)}{unit}, abzüglich {less}"
+                          f"{'' if position.meter_scale and not after else f' = {_amount(net)}{unit}'}.")
     return notes
 
 
@@ -722,19 +746,30 @@ def _amount(value) -> str:
     return text_.rstrip("0").rstrip(",") if "," in text_ else text_
 
 
-def meter_note(position, values: dict) -> str:
-    """Erläuterung zu einer Position, deren Verbrauch auf den Hauptzähler hochgerechnet ist. Leer, wenn nicht
-    hochgerechnet wurde oder die Werte der Wohnungen danach von Hand geändert sind."""
+def meter_note(position, values: dict, deducts: dict | None = None) -> str:
+    """Erläuterung zu einer Position, deren Verbrauch auf den Hauptzähler (oder die vorgegebene Gesamtmenge)
+    hochgerechnet ist. Leer, wenn nicht hochgerechnet wurde oder die Werte der Wohnungen danach von Hand geändert
+    sind. deducts: die Abzüge je Wohnung der Abrechnung, für den Abzug nach der Hochrechnung."""
     if not position.meter_scale or position.meter_main is None or position.meter_sum is None:
         return ""
     target = scale_target(fmt.dec(position.meter_main), fmt.dec(position.meter_deduct), position.meter_scale)
-    if sum((fmt.dec(value) for value in values.values()), ZERO) != target:
+    less = ZERO
+    if scaled_after(position):
+        for (position_id, _unit), row in (deducts or {}).items():
+            if position_id == position.id and row.measured is not None:
+                measured = fmt.dec(row.measured)
+                less += measured - deducted(measured, fmt.dec(row.amount), row.percent, _quantum(position))
+    if sum((fmt.dec(value) for value in values.values()), ZERO) != target - less:
         return ""
     unit = f" {position.unit}" if position.unit else ""
     deduct = f", abzüglich {_amount(position.meter_deduct)}{unit}" if position.meter_deduct else ""
-    return (f"{position.name}: Verbrauch laut Hauptzähler {_amount(position.meter_main)}{unit}{deduct}; die "
-            f"Wohnungszähler zeigen zusammen {_amount(position.meter_sum)}{unit}. Verteilt sind {_amount(target)}{unit} "
-            "im Verhältnis der Wohnungszähler.")
+    source = "Gesamtverbrauch" if position.meter_total is not None else "Verbrauch laut Hauptzähler"
+    text_ = (f"{position.name}: {source} {_amount(position.meter_main)}{unit}{deduct}; die Wohnungszähler zeigen "
+             f"zusammen {_amount(position.meter_sum)}{unit}. ")
+    if less:
+        return text_ + (f"Hochgerechnet sind {_amount(target)}{unit} im Verhältnis der Wohnungszähler; nach den "
+                        f"Abzügen je Wohnung sind {_amount(target - less)}{unit} verteilt.")
+    return text_ + f"Verteilt sind {_amount(target)}{unit} im Verhältnis der Wohnungszähler."
 
 
 async def compute(conn: AsyncConnection, row) -> Result:
@@ -781,7 +816,7 @@ async def compute(conn: AsyncConnection, row) -> Result:
     deducts = await unit_deducts(conn, row.id)
     items = [PositionIn(p.id, p.name, p.dist_key, fmt.dec(p.amount), p.allocable, values.get(p.id, {}), p.unit,
                         frozenset(only[p.id]) if p.id in only else None, lease_values.get(p.id, {}),
-                        vacancy_values.get(p.id, {}), meter_note(p, values.get(p.id, {})),
+                        vacancy_values.get(p.id, {}), meter_note(p, values.get(p.id, {}), deducts),
                         deduct_notes(p, deducts, values.get(p.id, {})))
              for p in await positions(conn, row.id)]
     result = distribute(units, leases, items, row.period_start, row.period_end, mode=row.time_mode,
@@ -807,6 +842,126 @@ async def compute(conn: AsyncConnection, row) -> Result:
                 share.advance_new = advance_proposal(share.costs, share.weight, result.weight, months,
                                                      fmt.dec(row.advance_pct))
     return result
+
+
+# --- Nacherfassen ------------------------------------------------------------------------------------------------
+
+@dataclass
+class ManualIn:
+    """Ein festgehaltenes Ergebnis einer nacherfassten Abrechnung, wie es im Schreiben steht: für ein Mietverhältnis
+    (lease_id) oder für einen Leerstand der Wohnung (lease_id None; mehrere Leerstände einer Wohnung in zeitlicher
+    Folge). costs sind die Kosten vor Abzügen und Zuschlägen."""
+    unit_id: int
+    lease_id: int | None = None
+    costs: Decimal = ZERO
+    credits: Decimal = ZERO  # Abzüge und Gutschriften, mindern die Kosten
+    surcharges: Decimal = ZERO  # Zuschläge nach den Kosten (Anteil an einer Reparatur)
+    advances: Decimal = ZERO
+    advance_new: Decimal | None = None  # neue Vorauszahlung je Monat laut Schreiben
+    issued_on: date | None = None  # Datum dieses Schreibens
+    document_id: int | None = None
+    open: bool = False  # die Nachzahlung steht noch aus: offener Posten
+    also_lease_id: int | None = None  # ein Ergebnis mit dem Vormieter derselben Wohnung
+
+
+def manual_rows(result: Result, stored: list) -> list[dict]:
+    """Zeilen der nacherfassten Abrechnung: je Mietverhältnis und je Leerstand des Zeitraums eine, mit dem
+    festgehaltenen Ergebnis. key ist der Name der Felder: die Nummer des Vertrags oder „v<Wohnung>n<lfd.>“."""
+    by_lease = {r.lease_id: r for r in stored if r.lease_id is not None}
+    vacant: dict[int, list] = {}
+    for r in stored:
+        if r.lease_id is None:
+            vacant.setdefault(r.unit_id, []).append(r)
+    rows, count, last = [], {}, {}
+    for share in result.shares:
+        if share.lease_id is None:
+            n = count.get(share.unit_id, 0)
+            count[share.unit_id] = n + 1
+            kept = vacant.get(share.unit_id, [])
+            rows.append({"key": f"v{share.unit_id}n{n}", "share": share, "r": kept[n] if n < len(kept) else None,
+                         "previous": None})
+        else:
+            rows.append({"key": str(share.lease_id), "share": share, "r": by_lease.get(share.lease_id),
+                         "previous": last.get(share.unit_id)})
+            last[share.unit_id] = share
+    return rows
+
+
+async def save_manual(conn: AsyncConnection, statement_id: int, entries: list[ManualIn], *,
+                      issued_on: date | None = None) -> int:
+    """Das Ergebnis einer früher verschickten Abrechnung festhalten, ohne sie neu zu rechnen: ersetzt die bisher
+    festgehaltenen Ergebnisse, schließt die Abrechnung ab und führt die offenen Posten nach. Mieter und Tage kommen
+    aus dem Zeitraum der Abrechnung; ein Mietverhältnis außerhalb davon zählt mit null Tagen. Ohne issued_on gilt
+    das späteste Datum der Schreiben. Liefert die Zahl der offenen Nachzahlungen. ValueError, wenn die Abrechnung
+    nicht nacherfasst ist oder ein Eintrag nicht zum Haus gehört."""
+    from app import claims  # claims kennt die Abrechnung nicht, ledger schon: kein Kreis, aber spät gebunden
+
+    row = await statement(conn, statement_id)
+    if row is None or not row.manual:
+        raise ValueError("Diese Abrechnung ist nicht nacherfasst.")
+    result = await compute(conn, row)
+    shares = {share.lease_id: share for share in result.tenants}
+    vacant: dict[int, list[Share]] = {}
+    for share in result.shares:
+        if share.lease_id is None:
+            vacant.setdefault(share.unit_id, []).append(share)
+    units = {unit.id for unit in await conn.execute(text("SELECT id FROM units WHERE house_id = :h"),
+                                                    {"h": row.house_id})}
+    known = {lease.id: lease for lease in await conn.execute(text(
+        "SELECT l.id, l.unit_id, l.tenant FROM leases l JOIN units u ON u.id = l.unit_id WHERE u.house_id = :h"),
+        {"h": row.house_id})}
+    rows, seen = [], {}
+    for entry in entries:
+        if entry.unit_id not in units:
+            raise ValueError("Die Wohnung gehört nicht zum Haus der Abrechnung.")
+        credits, surcharges = fmt.cents(fmt.dec(entry.credits)), fmt.cents(fmt.dec(entry.surcharges))
+        if credits < 0:  # ein Abzug mit Minus ist ein Zuschlag
+            credits, surcharges = ZERO, surcharges - credits
+        costs = fmt.cents(fmt.dec(entry.costs)) - credits + abs(surcharges)
+        if entry.lease_id is None:
+            n = seen.get(entry.unit_id, 0)
+            seen[entry.unit_id] = n + 1
+            share = vacant.get(entry.unit_id, [])[n] if n < len(vacant.get(entry.unit_id, [])) else None
+            # Leerstand trägt der Eigentümer: keine Vorauszahlungen, kein Ergebnis
+            rows.append({"u": entry.unit_id, "l": None, "t": "Leerstand", "days": share.days if share else 0,
+                         "costs": costs, "credits": credits, "sur": abs(surcharges), "advances": ZERO,
+                         "balance": ZERO, "new": None, "also": None, "open": False})
+        else:
+            lease = known.get(entry.lease_id)
+            if lease is None or lease.unit_id != entry.unit_id:
+                raise ValueError("Das Mietverhältnis gehört nicht zu dieser Wohnung.")
+            share, previous = shares.get(entry.lease_id), None
+            tenant, days = (share.tenant, share.days) if share else (lease.tenant, 0)
+            if entry.also_lease_id is not None:
+                previous = known.get(entry.also_lease_id)
+                if previous is None or previous.unit_id != entry.unit_id or previous.id == entry.lease_id:
+                    raise ValueError("Ein Ergebnis für zwei Verträge geht nur in derselben Wohnung.")
+                earlier = shares.get(previous.id)
+                tenant, days = f"{previous.tenant} / {tenant}", days + (earlier.days if earlier else 0)
+            advances = fmt.cents(fmt.dec(entry.advances))
+            rows.append({"u": entry.unit_id, "l": entry.lease_id, "t": tenant, "days": days, "costs": costs,
+                         "credits": credits, "sur": abs(surcharges), "advances": advances,
+                         "balance": advances - costs, "new": entry.advance_new,
+                         "also": previous.id if previous else None,
+                         "open": bool(entry.open) and advances - costs < 0})
+        rows[-1].update({"s": statement_id, "on": entry.issued_on, "d": entry.document_id})
+    merged = {item["also"] for item in rows if item["also"] is not None}
+    rows = [item for item in rows if item["l"] is None or item["l"] not in merged]
+    if len({item["l"] for item in rows if item["l"] is not None}) != sum(1 for item in rows if item["l"] is not None):
+        raise ValueError("Ein Mietverhältnis steht doppelt in der Abrechnung.")
+    await conn.execute(text("DELETE FROM nk_results WHERE statement_id = :s"), {"s": statement_id})
+    if rows:
+        await conn.execute(text(
+            "INSERT INTO nk_results (statement_id, unit_id, lease_id, tenant, days, costs, credits, surcharges, "
+            "advances, balance, advance_new, issued_on, also_lease_id, open, document_id) VALUES (:s, :u, :l, :t, "
+            ":days, :costs, :credits, :sur, :advances, :balance, :new, :on, :also, :open, "
+            "(SELECT id FROM documents WHERE id = :d AND house_id = (SELECT house_id FROM nk_statements WHERE id = :s)))"),
+            rows)
+    issued = issued_on or max((item["on"] for item in rows if item["on"]), default=None)
+    await conn.execute(text(
+        "UPDATE nk_statements SET status = 'abgeschlossen', step = 4, issued_on = :issued, "
+        "finalized_at = coalesce(finalized_at, now()) WHERE id = :id"), {"issued": issued, "id": statement_id})
+    return await claims.sync_statement(conn, statement_id)
 
 
 def advance_now(terms: list, when: date) -> Decimal:

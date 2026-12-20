@@ -10,7 +10,7 @@ from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app import rents
+from app import fmt, rents
 
 RENT_TYPES = {"standard": "Standardmiete", "index": "Indexmiete", "staffel": "Staffelmiete"}
 
@@ -265,10 +265,14 @@ async def save_lease(conn: AsyncConnection, lease_id: int | None, *, unit_id: in
                      persons: int, start_on: date | None, end_on: date | None, deposit: Decimal | None,
                      deposit_note: str, rent_type: str, notice_months: int, notes: str,
                      cold: Decimal | None = None, nk: Decimal | None = None, heat: Decimal | None = None,
-                     start_unknown: bool = False, extra: dict | None = None, pay_day: int | None = None) -> int:
+                     start_unknown: bool = False, extra: dict | None = None, pay_day: int | None = None,
+                     pay_day_from: date | None = None) -> int:
     """Vertrag anlegen oder ändern. Beim Anlegen gehört die Miete ab Mietbeginn dazu (cold, nk, heat).
 
     pay_day: Zahltag, der Tag im Monat, an dem die Miete gebucht wird (1–28); ohne Angabe bleibt er (neu: der Erste).
+    pay_day_from: Monat, ab dem der Zahltag gilt („gültig ab“); davor gilt der Monatserste, und gebuchte Monate
+    behalten ihr Datum. Ohne Angabe: beim Anlegen für alle Monate; beim Ändern bleibt der Monat, außer der Zahltag
+    ändert sich, dann gilt er ab dem laufenden Monat. Ein Monat bis zum Mietbeginn heißt: für alle Monate.
 
     start_unknown: Vorgänger, von dem nur das Ende bekannt ist. Er steht in der Liste der Mietverhältnisse und löst
     keine Mietbuchungen aus. Mit einem Beginn „spätestens ab“ (start_on vor dem Ende) nimmt er an den Abrechnungen
@@ -301,6 +305,16 @@ async def save_lease(conn: AsyncConnection, lease_id: int | None, *, unit_id: in
               "start": start_on, "end": end_on, "deposit": deposit, "deposit_note": deposit_note.strip()[:500],
               "rent_type": rent_type, "notice": max(0, notice_months), "notes": notes.strip()[:NOTES_MAX],
               "pay_day": pay_day}
+    if lease_id is not None and pay_day_from is None:
+        old = (await conn.execute(text("SELECT pay_day, pay_day_from FROM leases WHERE id = :id"),
+                                  {"id": lease_id})).one_or_none()
+        if old is not None:
+            # ein geänderter Zahltag verschiebt vergangene Monate nur, wenn ein früherer Monat ausdrücklich genannt ist
+            changed = pay_day is not None and pay_day != old.pay_day
+            pay_day_from = date.today() if changed else old.pay_day_from
+    if pay_day_from is not None:
+        pay_day_from = fmt.month_start(pay_day_from)
+    values["pay_day_from"] = pay_day_from if pay_day_from and pay_day_from > fmt.month_start(start_on) else None
     if lease_id is None:
         if cold is None and not start_unknown:
             raise Invalid("Bitte die Kaltmiete angeben (0, wenn es keine gibt).")
@@ -309,9 +323,9 @@ async def save_lease(conn: AsyncConnection, lease_id: int | None, *, unit_id: in
                 raise Invalid(f"{label} darf nicht negativ sein.")
         lease_id = (await conn.execute(text(
             "INSERT INTO leases (unit_id, tenant, email, phone, persons, start_on, end_on, deposit, deposit_note, "
-            "rent_type, notice_months, notes, start_unknown, pay_day) VALUES (:unit, :tenant, :email, :phone, :persons, "
-            ":start, :end, :deposit, :deposit_note, :rent_type, :notice, :notes, :unknown, "
-            "coalesce(CAST(:pay_day AS integer), 1)) RETURNING id"),
+            "rent_type, notice_months, notes, start_unknown, pay_day, pay_day_from) VALUES (:unit, :tenant, :email, "
+            ":phone, :persons, :start, :end, :deposit, :deposit_note, :rent_type, :notice, :notes, :unknown, "
+            "coalesce(CAST(:pay_day AS integer), 1), :pay_day_from) RETURNING id"),
             {**values, "unit": unit_id})).scalar_one()
         if extra is not None:
             await _set_extra(conn, "leases", LEASE_EXTRA, lease_id, extra)
@@ -326,7 +340,8 @@ async def save_lease(conn: AsyncConnection, lease_id: int | None, *, unit_id: in
         "UPDATE leases SET tenant = :tenant, email = :email, phone = :phone, persons = :persons, start_on = :start, "
         "end_on = :end, deposit = :deposit, deposit_note = :deposit_note, rent_type = :rent_type, "
         "notice_months = :notice, notes = :notes, start_unknown = :unknown, "
-        "pay_day = coalesce(CAST(:pay_day AS integer), pay_day) WHERE id = :id"), {**values, "id": lease_id})
+        "pay_day = coalesce(CAST(:pay_day AS integer), pay_day), pay_day_from = :pay_day_from WHERE id = :id"),
+        {**values, "id": lease_id})
     if extra is not None:
         await _set_extra(conn, "leases", LEASE_EXTRA, lease_id, extra)
     # der erste Mietstand gilt ab Mietbeginn, auch wenn der sich ändert
@@ -476,6 +491,19 @@ async def delete_lease(conn: AsyncConnection, lease_id: int) -> None:
     """Einen falsch angelegten Vertrag löschen; seine automatisch gebuchten Mieten gehen mit."""
     await conn.execute(text("DELETE FROM leases WHERE id = :id"), {"id": lease_id})
     await rents.sync(conn)
+
+
+async def last_raises(conn: AsyncConnection, lease_ids: list[int], today: date) -> dict[int, object]:
+    """Je Vertrag die letzte Erhöhung der Kaltmiete bis heute: valid_from, cold und previous (die Kaltmiete davor).
+    Verträge, deren Miete nie gestiegen ist, fehlen."""
+    if not lease_ids:
+        return {}
+    return {row.lease_id: row for row in await conn.execute(text(
+        "SELECT DISTINCT ON (lease_id) lease_id, valid_from, cold, previous FROM ("
+        "SELECT lease_id, valid_from, cold, lag(cold) OVER (PARTITION BY lease_id ORDER BY valid_from) AS previous "
+        "FROM lease_terms WHERE lease_id = ANY(:ids)) t "
+        "WHERE previous IS NOT NULL AND cold > previous AND valid_from <= :today "
+        "ORDER BY lease_id, valid_from DESC"), {"ids": lease_ids, "today": today})}
 
 
 async def terms_at(conn: AsyncConnection, lease_id: int, when: date):

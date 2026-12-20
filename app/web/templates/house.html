@@ -30,7 +30,7 @@
   {% if units %}
   <div class="table-wrap">
     <table class="data-table">
-      <thead><tr><th>Objekt</th><th>Mieter</th><th class="num">Fläche</th><th class="num">Kaltmiete</th><th class="num">€ / m²</th><th>Mietdauer</th><th class="num">Einnahmen</th><th class="num">Ausgaben</th><th class="num">Ergebnis</th></tr></thead>
+      <thead><tr><th>Objekt</th><th>Mieter</th><th class="num">Fläche</th><th class="num">Kaltmiete</th><th class="num">€ / m²</th><th>Mietdauer</th><th>Letzte Erhöhung</th><th class="num">Einnahmen</th><th class="num">Ausgaben</th><th class="num">Ergebnis</th></tr></thead>
       <tbody>
         {% for unit, t in units %}
         <tr>
@@ -40,13 +40,14 @@
           <td class="num">{{ unit.cold | eur2 if unit.occupied else "–" }}</td>
           <td class="num">{{ (unit.cold / unit.area) | num(2) if unit.occupied and unit.area else "–" }}</td>
           <td class="whitespace-nowrap">{{ duration(unit.start_on, none, true) if unit.occupied else "–" }}</td>
+          <td class="whitespace-nowrap">{% set up = raises.get(unit.lease_id) if unit.occupied %}{% if up %}<span title="{{ up.previous | eur2 }} → {{ up.cold | eur2 }}">{{ up.valid_from | day }}</span>{% else %}–{% endif %}</td>
           <td class="num">{{ t.income | eur }}</td>
           <td class="num">{{ t.expenses | eur }}</td>
           <td class="num font-semibold">{{ money(t.result) }}</td>
         </tr>
         {% endfor %}
         {% if shared and (shared.income or shared.expenses) %}
-        <tr><td colspan="6" class="text-muted">Ganzes Haus (keiner Wohnung zugeordnet)</td><td class="num">{{ shared.income | eur }}</td><td class="num">{{ shared.expenses | eur }}</td><td class="num font-semibold">{{ money(shared.result) }}</td></tr>
+        <tr><td colspan="7" class="text-muted">Ganzes Haus (keiner Wohnung zugeordnet)</td><td class="num">{{ shared.income | eur }}</td><td class="num">{{ shared.expenses | eur }}</td><td class="num font-semibold">{{ money(shared.result) }}</td></tr>
         {% endif %}
       </tbody>
     </table>

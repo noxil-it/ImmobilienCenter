@@ -1390,3 +1390,235 @@ async def test_import_zeile_von_hand_zuordnen(engine, tmp_path):
     async with make_client(engine, tmp_path) as client:
         await client.login("lesen")
         assert (await client.form("/zaehler/import/vorschau", {"house": str(house_id), "table": table})).status_code == 403
+
+
+async def test_import_gesamt_meint_den_zaehler_des_hauses(engine):
+    async with engine.begin() as conn:
+        house_id, we1, _ = await house(conn)
+        await meter(conn, house_id, we1, "Küche")
+        old = await meter(conn, house_id, None, "Wasseruhr Keller", number="1002")
+        await read(conn, old, ("2023-12-31", "900"))
+        main = await meters.replace(conn, old, on=date(2024, 5, 14), final=D(930), number="2001")
+        power = await meter(conn, house_id, None, "Allgemeinstrom", "strom")
+        data = ("Zähler;31.12.2022;31.12.2024\n"
+                "Kaltwasser Gesamt;880;40\n"  # die Reihe des Zählers ohne Wohnung, samt Vorgänger
+                "KW gesamt;;41\n"
+                "Hauptwasserzähler;;42\n"
+                "Wasser Summe;;43\n"  # eine Summenzeile ist kein Stand des Hauptzählers
+                "HZ Kaltwasser Haus;;44\n"
+                "Strom Hauptzähler;5;6\n"
+                "Gesamt;;7\n"  # ohne Art: Wasser oder Strom
+                "Warmwasser Gesamt;;8\n"
+                "Kaltwasser Gesamt WE 1;;9\n").encode()
+        grid = meters.import_read(data)
+        await meters.import_check(conn, house_id, grid)
+        assert [row.meter.id if row.meter else row.error for row in grid.rows] == [
+            main, main, main, "kein Zähler mit diesen Angaben", main, power, "nicht eindeutig: 3 Zähler passen",
+            "kein Zähler mit diesen Angaben", "kein Zähler mit diesen Angaben"]
+        assert [cell.meter.id for cell in grid.rows[0].cells.values()] == [old, main]
+        assert states(grid.rows[0]) == {2022: "neu", 2024: "neu"}
+        assert states(grid.rows[1]) == {2024: "abgelehnt: steht schon in Zeile 2"}
+        # in eigenen Spalten
+        split = meters.import_read(b"Wohnung;Z\xc3\xa4hler;31.12.2024\nGesamt;Kaltwasser;1\nHaus;Gesamt;2\n")
+        await meters.import_check(conn, house_id, split)
+        assert [row.meter.id if row.meter else row.error for row in split.rows] == [main, "nicht eindeutig: 3 Zähler passen"]
+        # zwei Zähler des Hauses dieser Art: nicht eindeutig
+        garden = await meter(conn, house_id, None, "Garten")
+        grid = meters.import_read(data)
+        await meters.import_check(conn, house_id, grid)
+        unsure, none = "nicht eindeutig: 3 Zähler passen", "kein Zähler mit diesen Angaben"
+        assert [row.meter.id if row.meter else row.error for row in grid.rows][:6] == [
+            unsure, unsure, unsure, none, unsure, power]
+        # heißt einer von ihnen selbst so, ist er gemeint; ein Zähler namens „Gesamt“ geht als genauer Treffer vor
+        await meters.save(conn, main, house_id=house_id, kind="wasser_kalt", label="Hauptzähler", number="2001",
+                          installed_on=date(2024, 5, 14))
+        grid = meters.import_read(data)
+        await meters.import_check(conn, house_id, grid)
+        assert [row.meter.id if row.meter else row.error for row in grid.rows][:5] == [main, main, main, none, main]
+        await meters.save(conn, garden, house_id=house_id, unit_id=we1, kind="wasser_kalt", label="Gesamt")
+        grid = meters.import_read(data)
+        await meters.import_check(conn, house_id, grid)
+        assert [row.meter.id if row.meter else row.error for row in grid.rows[:5]] == [garden, garden, main, none, main]
+
+
+def test_import_liest_zwei_staende_in_einer_zelle():
+    grid = meters.import_read((
+        "Nr;2019;2020;2021;2022;2023;2024;2025\n"
+        "4711;1002/neu 38;1.002,5 / 38,25;alt 1002 neu 38;1002 → 38 m³;Alt: 1002, Neu: 38;1002->38;1002 / neuer Zähler: 38\n"
+        "4712;1002/38/5;neu 38;12/x;1002 38;1002-38;/38;1002/\n").encode())
+    cells = list(grid.rows[0].cells.values())
+    assert [(cell.final, cell.value) for cell in cells] == [
+        (D(1002), D(38)), (D("1002.5"), D("38.25")), *[(D(1002), D(38))] * 5]
+    assert [cell.shown for cell in cells[:2]] == ["1.002 · neu 38", "1.002,5 · neu 38,25"]
+    assert all(not cell.state for cell in cells)
+    # was keine zwei Stände sind, bleibt nicht lesbar; ein Leerzeichen trennt weiter nur Tausender
+    assert [(cell.final, cell.value, cell.state) for cell in grid.rows[1].cells.values()] == [
+        (None, None, "abgelehnt"), (None, None, "abgelehnt"), (None, None, "abgelehnt"), (None, D(100238), ""),
+        (None, None, "abgelehnt"), (None, None, "abgelehnt"), (None, None, "abgelehnt")]
+    # die Tabelle der Vorschau behält beide Stände
+    again = meters.import_load(grid.dump())
+    assert [(cell.final, cell.value, cell.shown) for cell in again.rows[0].cells.values()][:2] == [
+        (D(1002), D(38), "1.002 · neu 38"), (D("1002.5"), D("38.25"), "1.002,5 · neu 38,25")]
+    assert again.dump() == grid.dump()
+    odd = meters.import_load('{"d":["2023-12-31"],"t":false,"x":[null,null],"r":[[2,"1","","",[],[[0,["1002","x"]]]]]}')
+    assert (odd.rows[0].cells[DAYS[0]].state, odd.rows[0].cells[DAYS[0]].final) == ("abgelehnt", None)
+
+
+async def test_import_zwei_staende_bei_einem_wechsel_mit_datum(engine):
+    day = date(2024, 12, 31)
+    async with engine.begin() as conn:
+        house_id, _, _ = await house(conn)
+        old = await meter(conn, house_id, None, "Hauptzähler", number="1002")
+        await read(conn, old, ("2022-12-31", "900"))
+        new = await meters.replace(conn, old, on=date(2024, 5, 14), number="2001")  # der Ausbaustand fehlt noch
+        # der Ausbaustand wird geprüft wie eine Ablesung des alten Zählers
+        grid = meters.import_read("Zähler;2024\nKaltwasser Gesamt;850/neu 38\n".encode())
+        await meters.import_check(conn, house_id, grid)
+        assert states(grid.rows[0]) == {2024: "abgelehnt: Ausbaustand: kleiner als der vorige (900 am 31.12.2022)"}
+        # von Hand zugeordnet: die Reihe, wie bei einer Zeile mit Art und Lage
+        grid = meters.import_read("Zähler;2023;2024;2025\nWasseruhr vorn;950;1002/neu 38;80\n".encode())
+        await meters.import_check(conn, house_id, grid)
+        assert grid.rows[0].meter is None and grid.rows[0].cells[day].shown == "1.002 · neu 38"
+        grid = meters.import_load(grid.dump())
+        await meters.import_check(conn, house_id, grid, {2: old})
+        row = grid.rows[0]
+        assert row.manual and row.meter.id == new and [cell.meter.id for cell in row.cells.values()] == [old, new, new]
+        assert states(row) == {2023: "neu", 2024: "neu", 2025: "neu"}
+        grid = meters.import_read("Zähler;2023;2024;2025\nKaltwasser Gesamt;950;1002/neu 38;80\n".encode())
+        await meters.import_check(conn, house_id, grid)
+        row = grid.rows[0]
+        assert row.meter.id == new and [cell.meter.id for cell in row.cells.values()] == [old, new, new]
+        assert states(row) == {2023: "neu", 2024: "neu", 2025: "neu"}
+        assert (row.cells[day].final, row.cells[day].value, row.cells[day].shown) == (D(1002), D(38), "1.002 · neu 38")
+        assert grid.counts() == {"neu": 3, "geaendert": 0, "gleich": 0, "abgelehnt": 0}
+        assert (await conn.execute(text("SELECT count(*) FROM meter_readings"))).scalar_one() == 2  # nichts geschrieben
+        # Übernahme: der Ausbaustand als Ablesung des alten Zählers am Tag des Ausbaus, wie nach replace
+        values = {(cell.meter.id, cell.day): cell.value for cell in row.cells.values()}
+        finals = {(cell.meter.id, cell.day): cell.final for cell in row.cells.values() if cell.final is not None}
+        assert finals == {(new, day): D(1002)}
+        assert await meters.import_save(conn, house_id, values, None, finals) == {"neu": 3, "geaendert": 0, "gleich": 0,
+                                                                                 "abgelehnt": 0}
+        assert [(item.read_on.isoformat(), item.value, item.note) for item in await meters.readings(conn, old)] == [
+            ("2024-05-14", D(1002), "Ausbaustand"), ("2023-12-31", D(950), "Import"), ("2022-12-31", D(900), "")]
+        assert [(item.read_on.isoformat(), item.value, item.note) for item in await meters.readings(conn, new)] == [
+            ("2025-12-31", D(80), "Import"), ("2024-12-31", D(38), "Import"), ("2024-05-14", D(0), "Einbaustand")]
+        assert await meters.swap_open(conn, await meters.get(conn, new)) == (False, False, False)
+        assert await meters.consumption(conn, house_id, "wasser_kalt", date(2024, 1, 1), day) == ({None: D(90)}, [])
+        # noch einmal: unverändert, auch mit der Nummer des alten Zählers
+        for line in ("Zähler;2023;2024;2025\nKaltwasser Gesamt;950;1002/neu 38;80\n", "Nr;2023;2024;2025\n1002;950;1002 / 38;80\n"):
+            grid = meters.import_read(line.encode())
+            await meters.import_check(conn, house_id, grid)
+            assert [cell.meter.id for cell in grid.rows[0].cells.values()] == [old, new, new]
+            assert states(grid.rows[0]) == {2023: "gleich", 2024: "gleich", 2025: "gleich"}
+        assert await meters.import_save(conn, house_id, values, None, finals) == {"neu": 0, "geaendert": 0, "gleich": 3,
+                                                                                 "abgelehnt": 0}
+        # ein anderer Ausbaustand als der erfasste: abgelehnt, auch der Stand des neuen Zählers
+        grid = meters.import_read("Zähler;2024\nKaltwasser Gesamt;1005/neu 39\n".encode())
+        await meters.import_check(conn, house_id, grid)
+        assert states(grid.rows[0]) == {2024: "abgelehnt: anderer Ausbaustand erfasst (1.002)"}
+        assert await meters.import_save(conn, house_id, {(new, day): D(39)}, None, {(new, day): D(1005)}) == {
+            "neu": 0, "geaendert": 0, "gleich": 0, "abgelehnt": 1}
+        assert [item.value for item in await meters.readings(conn, old)][0] == D(1002)
+        assert [item.value for item in await meters.readings(conn, new)][1] == D(38)
+        # zwei Stände in einer späteren Spalte: Seit dem vorigen Stand gab es keinen Wechsel
+        grid = meters.import_read("Zähler;2025\nKaltwasser Gesamt;120/neu 5\n".encode())
+        await meters.import_check(conn, house_id, grid)
+        assert states(grid.rows[0]) == {2025: "abgelehnt: zwei Stände: kein Zählerwechsel seit dem Stand vom 31.12.2024"}
+        with pytest.raises(estate.Invalid, match="fehlt der Stand des neuen Zählers"):
+            await meters.import_save(conn, house_id, {(new, day): D(38)}, None, {(new, date(2025, 6, 30)): D(1)})
+
+
+async def test_import_zwei_staende_bei_einem_wechsel_ohne_datum(engine, tmp_path):
+    await add_user(engine, "verwaltung", "verwalter")
+    data = "Zähler;2021;2022;2023;2024\nKaltwasser Gesamt;900;950;1002/neu 38;80\n"
+    async with engine.begin() as conn:
+        house_id, _, _ = await house(conn)
+        old = await meter(conn, house_id, None, "Hauptzähler", number="1002")
+        new = await meters.replace(conn, old, number="2001")  # Wechsel ohne Datum, noch ohne jeden Stand
+    async with make_client(engine, tmp_path) as client:
+        await client.login("verwaltung")
+        assert "„1002/neu 38“" in (await client.get(f"/zaehler/import?haus={house_id}")).text
+        # die Zelle sagt, wann der Wechsel war: Die Stände davor gehören dem alten Zähler
+        preview = await upload(client, house_id, data)
+        assert preview.status_code == 200
+        assert all(part in preview.text for part in (
+            "4 neu", "0 abgelehnt", "1.002 · neu 38", 'title="Ausbaustand 1.002, neuer Zähler 38"', "4 Stände übernehmen"))
+        fields = dict(re.findall(r'name="([sa]_[^"]+)" value="([^"]*)"', preview.text))
+        assert fields == {f"s_{old}_2021-12-31": "900", f"s_{old}_2022-12-31": "950", f"s_{new}_2023-12-31": "38",
+                          f"a_{new}_2023-12-31": "1002", f"s_{new}_2024-12-31": "80"}
+        # ein Ausbaustand ohne den Stand des neuen Zählers geht nicht
+        for broken in ({f"a_{new}_2023-12-31": "1002"}, {f"s_{new}_2024-12-31": "80", f"a_{new}_2023-12-31": "1002"},
+                       {f"s_{new}_2023-12-31": "38", f"a_{new}_2023-12-31": "viel"}):
+            failed = await client.form("/zaehler/import", {"house": str(house_id), **broken})
+            assert failed.status_code == 303 and failed.headers["location"] == f"/zaehler/import?haus={house_id}", broken
+        assert await stored(engine) == {}
+        done = await client.form("/zaehler/import", {"house": str(house_id), **fields})
+        assert done.status_code == 303 and "4 Stände übernommen." in (await client.get(done.headers["location"])).text
+        async with engine.connect() as conn:
+            after = await meters.get(conn, new)
+            assert (after.swap_final, after.swap_initial) == (D(1002), D(0))  # der Ausbaustand steht beim neuen Zähler
+            assert [(item.read_on.year, item.value) for item in await meters.readings(conn, old)] == [(2022, D(950)), (2021, D(900))]
+            assert [(item.read_on.year, item.value) for item in await meters.readings(conn, new)] == [(2024, D(80)), (2023, D(38))]
+            assert await meters.consumption(conn, house_id, "wasser_kalt", date(2023, 1, 1), date(2023, 12, 31)) == (
+                {None: D(90)}, [])
+        same = await upload(client, house_id, data)
+        assert "4 unverändert" in same.text and "Nichts zu übernehmen." in same.text and 'name="a_' not in same.text
+        other = await upload(client, house_id, "Zähler;2023\nKaltwasser Gesamt;1005/neu 38\n")
+        assert all(part in other.text for part in ("1 abgelehnt", "anderer Ausbaustand erfasst (1.002)", "Nichts zu übernehmen."))
+        assert 'name="a_' not in other.text and 'name="s_' not in other.text
+    async with engine.begin() as conn:
+        # zwei Stände in einer späteren Spalte; ein Ausbaustand unter dem letzten Stand des alten Zählers
+        grid = meters.import_read("Zähler;2024\nKaltwasser Gesamt;1002/neu 80\n".encode())
+        await meters.import_check(conn, house_id, grid)
+        assert states(grid.rows[0]) == {2024: "abgelehnt: zwei Stände: kein Zählerwechsel seit dem Stand vom 31.12.2023"}
+        await meters.swap_save(conn, new, final=None, initial=D(0), document_id=None)
+        grid = meters.import_read("Zähler;2023\nKaltwasser Gesamt;940/neu 38\n".encode())
+        await meters.import_check(conn, house_id, grid)
+        assert states(grid.rows[0]) == {
+            2023: "abgelehnt: Ausbaustand kleiner als der letzte Stand des Vorgängers (950 am 31.12.2022)"}
+        key = (new, date(2023, 12, 31))
+        assert (await meters.import_save(conn, house_id, {key: D(38)}, None, {key: D(940)}))["abgelehnt"] == 1
+        assert (await meters.get(conn, new)).swap_final is None
+        # der Stand ist schon erfasst, der Ausbaustand kommt dazu
+        grid = meters.import_read("Zähler;2023\nKaltwasser Gesamt;1002/neu 38\n".encode())
+        await meters.import_check(conn, house_id, grid)
+        assert states(grid.rows[0]) == {2023: "neu"}
+        assert (await meters.import_save(conn, house_id, {key: D(38)}, None, {key: D(1002)}))["neu"] == 1
+        assert (await meters.get(conn, new)).swap_final == D(1002)
+        assert [item.note for item in await meters.readings(conn, new)] == ["Import", "Import"]
+
+
+async def test_import_zwei_staende_ohne_passenden_wechsel(engine):
+    day = date(2024, 12, 31)
+    async with engine.begin() as conn:
+        house_id, _, _ = await house(conn)
+        old = await meter(conn, house_id, None, "Hauptzähler", number="1002")
+        await read(conn, old, ("2022-12-31", "900"))
+        # kein Wechsel angelegt
+        grid = meters.import_read("Nr;Zähler;2023;2024\n;Kaltwasser Gesamt;950;1002/neu 38\n1002;;;1002/neu 38\n".encode())
+        await meters.import_check(conn, house_id, grid)
+        assert [row.meter.id for row in grid.rows] == [old, old]
+        assert states(grid.rows[0]) == {2023: "neu", 2024: "abgelehnt: zwei Stände: erst den Zählerwechsel anlegen"}
+        assert states(grid.rows[1]) == {2024: "abgelehnt: zwei Stände: erst den Zählerwechsel anlegen"}
+        assert await meters.import_save(conn, house_id, {(old, day): D(38)}, None, {(old, day): D(1002)}) == {
+            "neu": 0, "geaendert": 0, "gleich": 0, "abgelehnt": 1}
+        # der Wechsel liegt nach dem Stichtag
+        new = await meters.replace(conn, old, on=date(2025, 3, 1), number="2001")
+        await read(conn, new, ("2025-12-31", "30"))
+        grid = meters.import_read("Zähler;2024\nKaltwasser Gesamt;1002/neu 38\n".encode())
+        await meters.import_check(conn, house_id, grid)
+        assert states(grid.rows[0]) == {2024: "abgelehnt: zwei Stände: erst den Zählerwechsel anlegen"}
+        assert (await meters.import_save(conn, house_id, {(new, day): D(38)}, None, {(new, day): D(1002)}))["abgelehnt"] == 1
+        # passt der Stand des neuen Zählers nicht, bleibt auch der Ausbaustand weg
+        grid = meters.import_read("Zähler;30.06.2025\nKaltwasser Gesamt;1002/neu 38\n".encode())
+        await meters.import_check(conn, house_id, grid)
+        cell = grid.rows[0].cells[date(2025, 6, 30)]
+        assert (cell.meter.id, cell.state, cell.error) == (new, "abgelehnt", "größer als der folgende (30 am 31.12.2025)")
+        key = (new, date(2025, 6, 30))
+        assert (await meters.import_save(conn, house_id, {key: D(38)}, None, {key: D(1002)}))["abgelehnt"] == 1
+        assert (await conn.execute(text("SELECT count(*) FROM meter_readings"))).scalar_one() == 3
+        assert (await meters.swap_open(conn, await meters.get(conn, new)))[2]  # der Ausbaustand fehlt weiter
+        # mit einem passenden Stand geht beides
+        assert (await meters.import_save(conn, house_id, {key: D(20)}, None, {key: D(1002)}))["neu"] == 1
+        assert [(item.read_on.isoformat(), item.value, item.note) for item in await meters.readings(conn, old)][0] == (
+            "2025-03-01", D(1002), "Ausbaustand")

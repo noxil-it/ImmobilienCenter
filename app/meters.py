@@ -928,6 +928,9 @@ async def overview(conn: AsyncConnection, house_id: int, years: list[int]) -> li
 # wurde). Zeilen, die sich keinem Zähler zuordnen lassen, kann der Anwender in der Vorschau von Hand zuordnen; dazu
 # steht die gelesene Tabelle als Text in der Vorschau (Sheet.dump) und kommt mit der Zuordnung zurück (import_load).
 # Sie ist dann so fremd wie die Datei und wird genauso geprüft.
+#
+# Eine Zelle mit zwei Ständen („1002/neu 38“) gehört zu einem Zählerwechsel: Ausbaustand des alten Zählers und Stand
+# des neuen am Stichtag (Cell.final, _Pair). Der Wechsel muss angelegt sein; übernommen wird beides oder nichts.
 
 @dataclass
 class Cell:
@@ -940,11 +943,15 @@ class Cell:
     old: Decimal | None = None  # der bisher erfasste Stand dieses Tages
     state: str = ""  # Schlüssel aus IMPORT_STATES
     error: str = ""  # abgelehnt: warum
+    # Zelle mit zwei Ständen („1002/neu 38“): der Ausbaustand des alten Zählers; value ist der Stand des neuen
+    final: Decimal | None = None
 
     @property
     def shown(self) -> str:
-        """Der Stand, wie er gelesen wurde; unlesbar: der Text der Datei."""
-        return stand(self.value) if self.value is not None else _cell_text(self.raw)
+        """Der Stand, wie er gelesen wurde, zwei Stände als „1.002 · neu 38“; unlesbar: der Text der Datei."""
+        if self.value is None:
+            return _cell_text(self.raw)
+        return f"{stand(self.final)} · neu {stand(self.value)}" if self.final is not None else stand(self.value)
 
     def reject(self, message: str) -> None:
         self.state, self.error = "abgelehnt", message
@@ -988,11 +995,16 @@ class Sheet:
     def dump(self) -> str:
         """Die gelesene Tabelle als Text (JSON) für ein verstecktes Feld der Vorschau; import_load liest sie wieder.
         Je Zeile die Angaben zum Zähler und ihre Stände als [Platz des Stichtags, Stand]: ein lesbarer Stand als
-        Zahl in einem Text, ein unlesbarer als Liste mit seinem Text."""
+        Zahl in einem Text, ein unlesbarer als Liste mit seinem Text, zwei Stände als Liste aus beiden."""
         place = {day: index for index, day in enumerate(self.days)}
+
+        def kept(cell: Cell):
+            if cell.value is None:
+                return [_cell_text(cell.raw)[:100]]
+            return f"{cell.value:f}" if cell.final is None else [f"{cell.final:f}", f"{cell.value:f}"]
+
         rows = [[row.line, row.number, row.unit, row.label, row.other,
-                 [[place[day], f"{cell.value:f}" if cell.value is not None else [_cell_text(cell.raw)[:100]]]
-                  for day, cell in row.cells.items()]] for row in self.rows]
+                 [[place[day], kept(cell)] for day, cell in row.cells.items()]] for row in self.rows]
         return json.dumps({"d": [day.isoformat() for day in self.days], "t": self.turned,
                            "x": [self.rest, self.rest_across], "r": rows}, ensure_ascii=False, separators=(",", ":"))
 
@@ -1104,6 +1116,18 @@ def _number(raw: str, english: bool) -> Decimal:
         return Decimal(value.replace(",", ""))
     except InvalidOperation:
         raise ValueError(raw) from None
+
+
+# Zwei Stände in einer Zelle, erst der alte Zähler: „1002/neu 38“, „1002 / 38“, „alt 1002 neu 38“, „1002 → 38“
+_SIDE = r"(?:er)?(?:\s+(?:z(?:ä|ae)hler|stand))?\s*[:=]?"
+_TWO = re.compile(rf"(?:alt{_SIDE}\s*)?(.+?)\s*(?:(?:/|→|[-=]>)\s*(?:neu{_SIDE})?|[,;]?\s*\bneu{_SIDE})\s*(.+)",
+                  re.IGNORECASE)
+
+
+def _halves(raw: str) -> list[str]:
+    """Die beiden Teile einer Zelle mit zwei Ständen, sonst die Zelle selbst."""
+    found = _TWO.fullmatch(raw.strip())
+    return [found[1], found[2]] if found else [raw]
 
 
 def _csv_table(content: str, delimiter: str) -> list[tuple[int, list]] | None:
@@ -1278,17 +1302,21 @@ def _grid(lines: list[tuple[int, list]], turned: bool, numbers) -> Sheet:
     if not rows:
         raise Unreadable("Die Datei enthält unter den Stichtagen keine Stände.")
     cells = [cell for row in rows for cell in row.cells.values()]
-    english = _english([cell.raw for cell in cells if isinstance(cell.raw, str)])
+    english = _english([part for cell in cells if isinstance(cell.raw, str) for part in _halves(cell.raw)])
     for cell in cells:
         if isinstance(cell.raw, Decimal):
             cell.value = cell.raw
             continue
         try:
-            cell.value = _number(cell.raw, english) if isinstance(cell.raw, str) else None
+            parts = [_number(part, english) for part in _halves(cell.raw)] if isinstance(cell.raw, str) else []
         except ValueError:
-            cell.value = None
-        if cell.value is None:
+            parts = []
+        if not parts:
             cell.reject("nicht lesbar")
+        elif len(parts) == 2:
+            cell.final, cell.value = parts
+        else:
+            cell.value = parts[0]
     return Sheet(sorted(dated), rows, turned, rest, rest_across)
 
 
@@ -1315,8 +1343,10 @@ def import_load(raw: str) -> Sheet:
                 day = days[place] if isinstance(place, int) and place >= 0 else None
                 if day is None or day in row.cells:
                     raise stale
-                if isinstance(value, str) and re.fullmatch(r"-?\d{1,20}(\.\d{1,20})?", value):
-                    row.cells[day] = Cell(day, Decimal(value), Decimal(value))
+                both = value if isinstance(value, list) and len(value) == 2 else [value]
+                if all(isinstance(part, str) and re.fullmatch(r"-?\d{1,20}(\.\d{1,20})?", part) for part in both):
+                    row.cells[day] = Cell(day, Decimal(both[-1]), Decimal(both[-1]),
+                                          final=Decimal(both[0]) if len(both) == 2 else None)
                 else:
                     row.cells[day] = Cell(day, importer.clean(value[0], 100))
                     row.cells[day].reject("nicht lesbar")
@@ -1362,6 +1392,10 @@ _KIND_WORDS = {
     "strom": ("strom",), "einspeisung": ("einspeisung", "erzeugung", "pv"), "heizoel": ("heizoel", "oel"),
 }
 _FILL = frozenset({"zaehler", "zaehlerstand", "wohnung", "whg", "lage", "nr"})  # sagen nichts über die Lage
+# als Lage meinen sie den Zähler des Hauses („Kaltwasser Gesamt“)
+# „Summe“ gehört nicht dazu: Eine Summenzeile unter den Wohnungszählern ist kein Stand des Hauptzählers
+_HOUSE_WORDS = frozenset({"gesamt", "gesamtzaehler", "haupt", "hauptzaehler", "hz", "hauptwasserzaehler",
+                          "hauptwasseruhr"})
 
 
 def _words(value: str) -> tuple[set[str], list[str]]:
@@ -1391,7 +1425,8 @@ def _by_place(value: str, known: list) -> list:
     """Zähler nach Art und Lage, für Bezeichnungen wie „Kaltwasser OG“ oder „Strom EG links“: Die Art steht im Text
     (Bezeichnung der Art, übliche Abkürzung oder im Namen des Zählers), die Lage ist die Wohnung, deren Lage
     („OG“, „EG links“) oder der Name des Zählers; bei Zählern des Hauses „Haus“ oder dessen Name. Passt die Lage
-    bei einem Zähler genau, zählen nur solche; sonst alle, zu denen jedes Wort passt."""
+    bei einem Zähler genau, zählen nur solche; sonst alle, zu denen jedes Wort passt; sonst die Zähler des Hauses,
+    wenn die Lage sie meint („Gesamt“, siehe _of_house)."""
     kinds, rest = _words(value)
     pool = [meter for meter in known if not kinds or meter.kind in kinds]
     if not rest:
@@ -1410,7 +1445,23 @@ def _by_place(value: str, known: list) -> list:
             exact.append(meter)
         elif set(rest) <= {token for place in (*places, label) for token in place}:
             loose.append(meter)
-    return exact or loose
+    return exact or loose or _of_house(rest, pool)
+
+
+def _of_house(rest: list[str], pool: list) -> list:
+    """Die Zähler des Hauses (ohne Wohnung) aus pool, wenn die Lage sie meint: „Gesamt“, „Hauptzähler“, „HZ“
+    (_HOUSE_WORDS); daneben darf nur das Haus stehen („Gesamt Haus“) und „Wasser“. Trägt ein Zähler selbst
+    so ein Wort im Namen („Hauptzähler“ neben „Gartenwasser“), zählen nur solche."""
+    if not any(token in _HOUSE_WORDS for token in rest):
+        return []
+    other = [token for token in rest if token not in _HOUSE_WORDS and token != "wasser"]
+    found = [meter for meter in pool if meter.unit_id is None
+             and (not other or other in (["haus"], _words(meter.house_name)[1], ["allgemein"]))]
+    if any(token.startswith("hauptwasser") for token in rest):
+        found = [meter for meter in found if meter.kind == "wasser_kalt"]
+    elif "wasser" in rest:
+        found = [meter for meter in found if meter.kind in ("wasser_kalt", "wasser_warm")]
+    return [meter for meter in found if _HOUSE_WORDS & set(_words(meter.label)[1])] or found
 
 
 def _match(row: ImportRow, known: list, chain_of: dict[int, int]) -> tuple[list, str]:
@@ -1494,40 +1545,161 @@ class _Entry:
     fixed: bool  # steht fest: erfasst, oder ersetzt eine Ablesung mit Notiz
 
 
-def _assess(by_meter: dict[int, list[Cell]], existing: dict[int, list]) -> None:
+_NO_SWAP = "zwei Stände: erst den Zählerwechsel anlegen"
+
+
+@dataclass
+class _Pair:
+    """Zelle mit zwei Ständen: der Ausbaustand des alten Zählers (cell.final) und der Stand des neuen am Stichtag
+    (cell.value, Zähler cell.meter). Beide zählen nur zusammen."""
+
+    cell: Cell
+    swap: _Swap  # der Wechsel, mit dem der neue Zähler kam
+    out: Cell | None = None  # Wechsel mit Datum: der Ausbaustand als Stand des alten Zählers am Tag des Ausbaus
+    known: bool = False  # der Ausbaustand ist schon genau so erfasst
+    own: str = ""  # Stand der Zelle für sich, ohne den Ausbaustand
+    done: bool = False  # abgelehnt
+
+
+def _assess(by_meter: dict[int, list[Cell]], existing: dict[int, list],
+            came: dict[int, _Swap] | None = None) -> list[_Pair]:
     """Setzt den Stand jeder Zelle: neu, geändert, unverändert oder abgelehnt mit Grund. Geprüft wird wie bei einer
     einzelnen Ablesung (_plausible, dann gegen die Nachbarn), aber über die ganze Reihe des Zählers: die erfassten
     Ablesungen und alle Stände der Datei zusammen. Passen Stände der Datei nicht zueinander, fallen so wenige wie
-    möglich weg (ein Ausreißer, nicht alle Stände nach ihm)."""
-    for meter_id, cells in by_meter.items():
-        old = {row.read_on: row for row in existing.get(meter_id, [])}
-        fresh: dict[date, Cell] = {}
-        for cell in cells:
-            if cell.state:
-                continue
-            prior = old.get(cell.day)
-            cell.old = prior.value if prior is not None else None
+    möglich weg (ein Ausreißer, nicht alle Stände nach ihm).
+
+    Zellen mit zwei Ständen (Cell.final) stehen beim neuen Zähler; came nennt je Zähler den Wechsel, mit dem er kam.
+    Ihr Ausbaustand wird mitgeprüft, bei einem Wechsel mit Datum als Stand des alten Zählers am Tag des Ausbaus. Passt
+    einer der beiden Stände nicht, ist die Zelle abgelehnt. Gibt diese Zellen zurück, soweit ein Wechsel zu ihnen
+    passt (by_meter enthält danach nur noch, was in die Reihen einging)."""
+    pairs = _pairs(by_meter, existing, came or {})
+    todo = set(by_meter)
+    while todo:
+        for meter_id in todo:
+            _series(by_meter[meter_id], existing.get(meter_id, []))
+        todo = _settle(pairs, by_meter, existing)
+    for pair in pairs:
+        if not pair.done:
+            pair.own = pair.cell.state
+            if pair.own == "gleich" and not pair.known:
+                pair.cell.state = "neu"  # der Stand ist erfasst, der Ausbaustand kommt dazu
+    return pairs
+
+
+def _stated(swap: _Swap) -> Decimal | None:
+    """Der erfasste Ausbaustand eines Wechsels, an dem der Import nichts ändert: die Ablesung des alten Zählers vom
+    Tag des Ausbaus, sonst der Stand ohne Datum."""
+    exact = next((row for row in swap.old_rows if row.read_on == swap.out), None)
+    return exact.value if exact is not None else swap.new.swap_final
+
+
+def _pairs(by_meter: dict[int, list[Cell]], existing: dict[int, list], came: dict[int, _Swap]) -> list[_Pair]:
+    """Die Zellen mit zwei Ständen. Zu jeder gehört der Wechsel, mit dem ihr Zähler kam, und er liegt zwischen dem
+    vorigen Stand und ihrem Stichtag: Der neue Zähler hat davor (mit Datum: nach dem Einbau) noch keinen Stand,
+    weder erfasst noch in der Datei. Ein schon erfasster Ausbaustand bleibt. Was nicht passt, ist abgelehnt und
+    fällt aus by_meter; bei einem Wechsel mit Datum kommt der Ausbaustand als Stand des alten Zählers dazu."""
+    pairs = []
+    days = {meter_id: [cell.day for cell in cells] for meter_id, cells in by_meter.items()}
+    for cell in [cell for cells in by_meter.values() for cell in cells if cell.final is not None]:
+        swap, error = came.get(cell.meter.id), ""
+        if swap is None or (swap.out is not None and cell.day < swap.since):
+            error = _NO_SWAP
+        else:
+            earlier = [day for day in (*(row.read_on for row in swap.new_rows), *days[cell.meter.id])
+                       if day < cell.day and (swap.out is None or day > swap.since)]
+            stated = _stated(swap)
             try:
-                cell.value = _plausible(cell.meter, cell.day, cell.value)
+                cell.final = _value(cell.final)
             except Invalid as exc:
-                cell.reject(str(exc).rstrip("."))
-                continue
-            if prior is not None and prior.value == cell.value:
-                cell.state = "gleich"
-            else:
-                fresh[cell.day] = cell
-        # Die Reihe: je Tag der Stand der Datei, sonst der erfasste. Eine Ablesung mit Notiz (Zählerwechsel,
-        # geschätzt) steht fest und beginnt einen neuen Abschnitt: Was davor liegt, muss nicht zu ihr passen.
-        sections: list[list[_Entry]] = [[]]
-        for day in sorted(old.keys() | fresh.keys()):
-            prior, cell = old.get(day), fresh.get(day)
-            excused = prior is not None and _excuses(prior.note)
-            if excused:
-                sections.append([])
-            sections[-1].append(_Entry(day, cell.value if cell else prior.value, cell, cell is None or excused))
-        for section in sections:
-            while _judge(section):
+                error = f"{NOTE_OUT}: {str(exc).rstrip('.')}"
+            if error:
                 pass
+            elif earlier:
+                error = f"zwei Stände: kein Zählerwechsel seit dem Stand vom {fmt.day(max(earlier))}"
+            elif stated is not None and stated != cell.final:
+                error = f"anderer {NOTE_OUT} erfasst ({stand(stated)})"
+            elif stated is None and swap.out is not None and any(
+                    other.day == swap.out for other in by_meter.get(swap.old.id, [])):
+                error = f"{NOTE_OUT}: Der {fmt.day(swap.out)} steht schon in der Datei"
+        if error:
+            cell.reject(error)
+            _drop(by_meter, cell)
+            continue
+        pair = _Pair(cell, swap, known=stated is not None)
+        if stated is None and swap.out is not None:
+            pair.out = Cell(swap.out, cell.raw, value=cell.final, meter=swap.old)
+            by_meter.setdefault(swap.old.id, []).append(pair.out)
+        pairs.append(pair)
+    return pairs
+
+
+def _drop(by_meter: dict[int, list[Cell]], cell: Cell) -> None:
+    by_meter[cell.meter.id] = [other for other in by_meter[cell.meter.id] if other is not cell]
+
+
+def _settle(pairs: list[_Pair], by_meter: dict[int, list[Cell]], existing: dict[int, list]) -> set[int]:
+    """Nach dem Bewerten der Reihen: Bei einer Zelle mit zwei Ständen zählt keiner ohne den anderen. Gibt die Zähler
+    zurück, deren Reihe damit einen Stand verliert, auf den sich andere gestützt haben können: Sie werden noch
+    einmal bewertet."""
+    todo = set()
+    for pair in pairs:
+        cell, old = pair.cell, pair.swap.old
+        if pair.done:
+            continue
+        error = ""
+        if cell.state == "abgelehnt":  # bleibt es, auch wenn seine Reihe noch einmal bewertet wird
+            pair.done = True
+            _drop(by_meter, cell)
+            if pair.out is not None and pair.out.state != "abgelehnt":
+                todo.add(old.id)
+        elif pair.out is not None:
+            error = f"{NOTE_OUT}: {pair.out.error}" if pair.out.state == "abgelehnt" else ""
+        elif not pair.known:  # ohne Datum: nicht kleiner als der letzte Stand des alten Zählers
+            stands = {row.read_on: row.value for row in existing.get(old.id, [])}
+            stands.update({other.day: other.value for other in by_meter.get(old.id, []) if other.state != "abgelehnt"})
+            last = max(stands, default=None)
+            if last is not None and cell.final < stands[last]:
+                error = (f"{NOTE_OUT} kleiner als der letzte Stand des Vorgängers ({stand(stands[last])} am "
+                         f"{fmt.day(last)})")
+        if error:
+            pair.done = True
+            cell.reject(error)
+            _drop(by_meter, cell)
+            todo.add(cell.meter.id)
+        if pair.done and pair.out is not None:
+            _drop(by_meter, pair.out)
+    return todo
+
+
+def _series(cells: list[Cell], rows: list) -> None:
+    """Bewertet die Stände der Datei für einen Zähler; rows: seine erfassten Ablesungen."""
+    old = {row.read_on: row for row in rows}
+    fresh: dict[date, Cell] = {}
+    for cell in cells:
+        cell.state = cell.error = ""
+        prior = old.get(cell.day)
+        cell.old = prior.value if prior is not None else None
+        try:
+            cell.value = _plausible(cell.meter, cell.day, cell.value)
+        except Invalid as exc:
+            cell.reject(str(exc).rstrip("."))
+            continue
+        if prior is not None and prior.value == cell.value:
+            cell.state = "gleich"
+        else:
+            fresh[cell.day] = cell
+    # Die Reihe: je Tag der Stand der Datei, sonst der erfasste. Eine Ablesung mit Notiz (Zählerwechsel,
+    # geschätzt) steht fest und beginnt einen neuen Abschnitt: Was davor liegt, muss nicht zu ihr passen.
+    sections: list[list[_Entry]] = [[]]
+    for day in sorted(old.keys() | fresh.keys()):
+        prior, cell = old.get(day), fresh.get(day)
+        excused = prior is not None and _excuses(prior.note)
+        if excused:
+            sections.append([])
+        sections[-1].append(_Entry(day, cell.value if cell else prior.value, cell, cell is None or excused))
+    for section in sections:
+        while _judge(section):
+            pass
 
 
 def _judge(section: list[_Entry]) -> bool:
@@ -1587,6 +1759,36 @@ def _keep(section: list[_Entry]) -> set[int]:
     return kept
 
 
+def _came(known: list, by_meter: dict[int, list]) -> dict[int, _Swap]:
+    """Je Zähler mit Vorgänger der Wechsel, mit dem er kam."""
+    by_id = {meter.id: meter for meter in known}
+    return {meter.id: _Swap(by_id[meter.replaces_id], meter, by_meter[meter.replaces_id], by_meter[meter.id])
+            for meter in known if meter.replaces_id in by_id and meter.replaces_id in by_meter and meter.id in by_meter}
+
+
+def _pinned(found: list, cells: list[Cell], spans: dict[int, tuple], came: dict[int, _Swap]) -> dict[int, tuple]:
+    """Zeile mit Zellen aus zwei Ständen: Jede geht an den neuen Zähler des jüngsten Wechsels der Reihe (found, der
+    aktuelle zuerst), der an ihrem Stichtag schon gewesen sein kann; ohne einen solchen ist sie abgelehnt. Bei einem
+    Wechsel ohne Datum sagt die Zelle, wann er war: zwischen dem vorigen Stand und ihrem Stichtag. Gibt spans mit
+    diesen Zeiten zurück (für _spread)."""
+    spans = dict(spans)
+    for cell in cells:
+        if cell.final is None or cell.state:
+            continue
+        swap = next((swap for meter in found if (swap := came.get(meter.id)) is not None and (
+            swap.since <= cell.day if swap.out is not None
+            else not swap.old_rows or swap.old_rows[-1].read_on < cell.day)), None)
+        if swap is None:
+            cell.meter = found[0]
+            cell.reject(_NO_SWAP)
+            continue
+        cell.meter = swap.new
+        if swap.out is None and not any(row.read_on < cell.day for row in swap.new_rows):
+            spans[swap.old.id] = (spans[swap.old.id][0], cell.day - timedelta(days=1))
+            spans[swap.new.id] = (cell.day, spans[swap.new.id][1])
+    return spans
+
+
 async def import_choices(conn: AsyncConnection, house_id: int) -> list[tuple[int, str]]:
     """Auswahl für die Zuordnung von Hand: je Zähler des Hauses (nach einem Wechsel je Reihe) die Nummer des
     aktuellen Zählers und ein Text wie „WE 1 · Kaltwasser Küche · Nr. 2001, vorher Nr. 1002“."""
@@ -1600,12 +1802,16 @@ async def import_choices(conn: AsyncConnection, house_id: int) -> list[tuple[int
 async def import_check(conn: AsyncConnection, house_id: int, grid: Sheet, chosen: dict[int, int] | None = None) -> None:
     """Vorschau: ordnet die Zeilen den Zählern des Hauses zu und bewertet jeden Stand. Geschrieben wird nichts.
     chosen: Zeile der Datei -> Zähler, von Hand zugeordnet (siehe import_choices); das geht vor. Gemeint ist die
-    Reihe des Zählers: Über einen Zählerwechsel hinweg geht jeder Stand an den Zähler, der am Stichtag lief."""
+    Reihe des Zählers: Über einen Zählerwechsel hinweg geht jeder Stand an den Zähler, der am Stichtag lief.
+
+    Eine Zelle mit zwei Ständen („1002/neu 38“) braucht einen angelegten Wechsel in der Reihe, der zwischen dem
+    vorigen Stand und ihrem Stichtag liegt (siehe _pinned, _pairs); sonst ist sie abgelehnt."""
     known = await listing(conn, house_id)
     chains = _chains(known)
     chain_of = {meter.id: index for index, chain in enumerate(chains) for meter in chain}
     existing = await _by_meter(conn, [meter.id for meter in known])
     spans, undated = _spans(chains, existing)
+    came = _came(known, existing)
     where = "Spalte" if grid.turned else "Zeile"
     taken: dict[tuple[int, date], int] = {}
     by_meter: dict[int, list[Cell]] = {}
@@ -1619,8 +1825,13 @@ async def import_check(conn: AsyncConnection, house_id: int, grid: Sheet, chosen
             continue
         row.meter = found[0]
         cells = list(row.cells.values())
+        own = spans
+        if any(cell.final is not None and not cell.state for cell in cells):
+            # zwei Stände in einer Zelle: Die Zeile reicht über einen Zählerwechsel, auch wenn sie nur eine Nummer nennt
+            found = chains[chain_of[found[0].id]]
+            row.meter, own = found[0], _pinned(found, cells, spans, came)
         if len(found) > 1:
-            _spread(found, [cell for cell in cells if not cell.state], spans, undated)
+            _spread(found, [cell for cell in cells if not cell.state and cell.final is None], own, undated)
         for cell in cells:
             cell.meter = cell.meter or found[0]
             if cell.state:
@@ -1630,31 +1841,51 @@ async def import_check(conn: AsyncConnection, house_id: int, grid: Sheet, chosen
                 continue
             taken[cell.meter.id, cell.day] = row.line
             by_meter.setdefault(cell.meter.id, []).append(cell)
-    _assess(by_meter, existing)
+    _assess(by_meter, existing, came)
 
 
 async def import_save(conn: AsyncConnection, house_id: int, values: dict[tuple[int, date], Decimal],
-                      user_id: int | None = None) -> dict[str, int]:
+                      user_id: int | None = None, finals: dict[tuple[int, date], Decimal] | None = None) -> dict[str, int]:
     """Übernahme: (Zähler, Stichtag) -> Stand. Geprüft wird noch einmal gegen den jetzigen Bestand; geschrieben
     werden die neuen und geänderten Stände, abgelehnte bleiben weg. Gibt je Stand (IMPORT_STATES) die Zahl zurück.
-    Eine Ablesung, die schon eine Notiz hat, behält sie; sonst steht dort „Import“."""
+    Eine Ablesung, die schon eine Notiz hat, behält sie; sonst steht dort „Import“.
+
+    finals: zu Zellen mit zwei Ständen der Ausbaustand des Vorgängers, unter dem Schlüssel des Stands des neuen
+    Zählers. Er wird mit diesem zusammen übernommen (eine Zelle, ein Stand in der Zählung) oder gar nicht: bei einem
+    Wechsel mit Datum als Ablesung des alten Zählers am Tag des Ausbaus (Notiz „Ausbaustand“, wie replace), ohne
+    Datum als swap_final des neuen Zählers. Ein schon erfasster Ausbaustand wird nicht geändert."""
     known = {row.id: row for row in await listing(conn, house_id)}
+    finals = finals or {}
     if any(meter_id not in known for meter_id, _ in values):
         raise Invalid("Ein Zähler gehört nicht zu diesem Haus.")
+    if any(key not in values for key in finals):
+        raise Invalid("Zu einem Ausbaustand fehlt der Stand des neuen Zählers.")
     if len(values) > IMPORT_MAX_CELLS:
         raise Invalid(f"Mehr als {fmt.number(IMPORT_MAX_CELLS)} Stände auf einmal gehen nicht.")
+    cells = [Cell(day, value, value=value, meter=known[meter_id], final=finals.get((meter_id, day)))
+             for (meter_id, day), value in values.items()]
     by_meter: dict[int, list[Cell]] = {}
-    for (meter_id, day), value in values.items():
-        by_meter.setdefault(meter_id, []).append(Cell(day, value, value=value, meter=known[meter_id]))
-    existing = await _by_meter(conn, list(by_meter))
-    _assess(by_meter, existing)
+    for cell in cells:
+        by_meter.setdefault(cell.meter.id, []).append(cell)
+    before = {known[meter_id].replaces_id for meter_id, _ in finals} & known.keys()
+    existing = await _by_meter(conn, [*by_meter, *(before - by_meter.keys())])
+    pairs = _assess(by_meter, existing, _came(list(known.values()), existing))
+    notes = {meter_id: {row.read_on: row.note for row in rows} for meter_id, rows in existing.items()}
+    own = {id(pair.cell): pair.own for pair in pairs if not pair.done}
     counts = dict.fromkeys(IMPORT_STATES, 0)
-    for meter_id, cells in by_meter.items():
-        notes = {row.read_on: row.note for row in existing[meter_id]}
-        for cell in cells:
-            counts[cell.state] += 1
-            if cell.state in ("neu", "geaendert"):
-                await _write(conn, meter_id, cell.day, cell.value, notes.get(cell.day) or IMPORT_NOTE, user_id, None)
+    for cell in cells:
+        counts[cell.state] += 1
+        if own.get(id(cell), cell.state) in ("neu", "geaendert"):
+            await _write(conn, cell.meter.id, cell.day, cell.value, notes[cell.meter.id].get(cell.day) or IMPORT_NOTE,
+                         user_id, None)
+    for pair in pairs:
+        if pair.done or pair.known:
+            continue
+        if pair.out is not None:
+            await _write(conn, pair.swap.old.id, pair.out.day, pair.out.value, NOTE_OUT, user_id, None)
+        else:
+            await conn.execute(text("UPDATE meters SET swap_final = :final WHERE id = :id"),
+                               {"final": pair.cell.final, "id": pair.cell.meter.id})
     return counts
 
 

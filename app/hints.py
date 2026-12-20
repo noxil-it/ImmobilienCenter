@@ -84,14 +84,18 @@ async def items(conn: AsyncConnection, today: date, *, limit: int | None = None)
             "SELECT s.id, s.name, s.status_text FROM shares s WHERE s.status = 'fehler' ORDER BY s.name")):
         hints.append(Hint("danger", f"Speicherort „{row.name}“ nicht erreichbar", row.status_text or "Verbindung prüfen",
                           "/speicherorte"))
+    # offene Mieten: ganz offen (nicht gezahlt) und teilweise beglichen getrennt, die zweiten mit dem Rest
     unpaid = await rents.unpaid(conn, today)
-    if unpaid:
-        count = len(unpaid)
-        names = ", ".join(f"{row.tenant} ({fmt.month_name(row.month)}{f', Rest {fmt.eur2(row.rest)}' if row.paid else ''})"
-                          for row in unpaid[:2])
-        hints.append(Hint("warning", f"{count} {'Miete' if count == 1 else 'Mieten'} nicht gezahlt",
-                          names + (f" und {count - 2} weitere" if count > 2 else ""),
-                          "/buchungen/offen"))
+    for partial, what in ((False, "nicht gezahlt"), (True, "teilweise offen")):
+        rows = [row for row in unpaid if bool(row.paid) == partial]
+        if not rows:
+            continue
+        count = len(rows)
+        names = ", ".join(f"{row.tenant} ({fmt.month_name(row.month)}{f', Rest {fmt.eur2(row.rest)}' if partial else ''})"
+                          for row in rows[:2]) + (f" und {count - 2} weitere" if count > 2 else "")
+        if partial and count > 1:
+            names += f", zusammen {fmt.eur2(sum(row.rest for row in rows))}"
+        hints.append(Hint("warning", f"{count} {'Miete' if count == 1 else 'Mieten'} {what}", names, "/buchungen/offen"))
     for row in await conn.execute(text("""
             SELECT u.id, u.label, h.name, (SELECT max(p.end_on) FROM leases p WHERE p.unit_id = u.id AND p.end_on < :today) AS last_end
             FROM units u JOIN houses h ON h.id = u.house_id
