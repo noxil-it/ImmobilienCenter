@@ -86,6 +86,10 @@ ACTIONS = _table(
     (r"/nebenkosten/\d+/abschliessen", "Abrechnung abgeschlossen"),
     (r"/nebenkosten/\d+/oeffnen", "Abrechnung wieder geöffnet"),
     (r"/fristen", "Frist angelegt"),
+    (r"/instandhaltung/\d+/loeschen", "Arbeit gelöscht"),
+    (r"/instandhaltung/\d+", "Arbeit geändert"),
+    (r"/instandhaltung", "Arbeit eingetragen"),
+    (r"/einstellungen/arbeiten", "Stundensatz der Eigenleistung geändert"),
     (r"/einstellungen/stammdaten", "Stammdaten geändert"),
     (r"/speicherorte/test", "Speicherort geprüft"),
     (r"/speicherorte/ordner/\d+", "Ordner eines Speicherorts zugeordnet"),
@@ -180,16 +184,26 @@ def _cut(value: str, limit: int) -> str:
     return value if len(value) <= limit else value[:limit - 1].rstrip() + "…"
 
 
-def _form_details(body: bytes, complete: bool) -> str:
-    pairs = parse_qsl(body.decode("utf-8", "replace"))  # leere Felder fallen weg
-    if not complete and pairs:
-        pairs.pop()  # das letzte Feld ist abgeschnitten
+def _fields(pairs) -> str:
     fields: dict[str, list[str]] = {}
     for name, value in pairs:
         name, value = _clean(name), _clean(value)
         if name and value and not _secret(name):
             fields.setdefault(_cut(name, VALUE_MAX), []).append(_cut(value, VALUE_MAX))
-    result = "; ".join(f"{name}={', '.join(values)}" for name, values in fields.items())
+    return "; ".join(f"{name}={', '.join(values)}" for name, values in fields.items())
+
+
+def field_details(pairs) -> str:
+    """Felder (Name, Wert) als „name=wert; name=wert“, gekürzt, ohne leere, technische und geheime. Für Formulare mit
+    Dateien, deren Inhalt die Middleware nicht mitliest: Die Seite legt das Ergebnis in request.state.audit_details."""
+    return _cut(_fields(pairs), DETAILS_MAX)
+
+
+def _form_details(body: bytes, complete: bool) -> str:
+    pairs = parse_qsl(body.decode("utf-8", "replace"))  # leere Felder fallen weg
+    if not complete and pairs:
+        pairs.pop()  # das letzte Feld ist abgeschnitten
+    result = _fields(pairs)
     return result if complete else f"{result}; …".removeprefix("; ")
 
 
@@ -359,14 +373,17 @@ class AuditMiddleware:
         session = state.get("session") if isinstance(state, dict) else getattr(state, "session", None)
         if status >= 400 or session is None:
             return
+        # Formular mit Dateien: Die Seite hat die Felder selbst benannt (field_details)
+        noted = state.get("audit_details") if isinstance(state, dict) else getattr(state, "audit_details", None)
         try:
             path = scope["path"]
             label = action(path) + (" (mit Fehlermeldung)" if rejected else "")
             engine = scope["app"].state.engine
             async with engine.begin() as conn:
                 await record(conn, user_id=session.user.id, username=session.user.username, path=path, status=status,
-                             client=client_ip_var.get(), details=details(path, content_type, bytes(body), size),
-                             action_label=label)
+                             client=client_ip_var.get(), action_label=label,
+                             details=_cut(noted, DETAILS_MAX) if isinstance(noted, str) else
+                             details(path, content_type, bytes(body), size))
             now = clock.monotonic()
             if self._pruned is None or now - self._pruned >= PRUNE_EVERY:
                 self._pruned = now

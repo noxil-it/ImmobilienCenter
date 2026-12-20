@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import text
 
-from app import stammdaten
+from app import fmt, stammdaten, works
 from app.auth.deps import csrf_protect
 from app.auth.service import (
     LAST_ADMIN_MESSAGE,
@@ -25,10 +25,12 @@ async def page(request: Request, session: Admin, tab: str = "stammdaten"):
     tab = tab if tab in ("stammdaten", "benutzer") else "stammdaten"
     async with request.app.state.engine.connect() as conn:
         sender = await stammdaten.sender(conn)
+        work_rate = await works.default_rate(conn)
         users = (await conn.execute(text(
             "SELECT id, username, display_name, email, role, active, last_login_at FROM users ORDER BY username"))).all()
     return await render(request, "settings.html", {
         "tab": tab, "tabs": TABS, "sender": sender, "sender_fields": stammdaten.SENDER_FIELDS, "users": users,
+        "work_rate": work_rate,
         "min_length": request.app.state.settings.password_min_length}, session=session, active="settings")
 
 
@@ -38,6 +40,18 @@ async def save_sender(request: Request, session: Admin):
     async with request.app.state.engine.begin() as conn:
         await stammdaten.save_sender(conn, dict(form))
     return redirect("/einstellungen", ok="Die Stammdaten sind gespeichert.")
+
+
+@router.post("/einstellungen/arbeiten", dependencies=[Depends(csrf_protect)])
+async def save_work_rate(request: Request, session: Admin):
+    """Vorgabe für den Stundensatz der Eigenleistung; leer: keine. Vorhandene Einträge behalten ihren Satz."""
+    form = await request.form()
+    try:
+        async with request.app.state.engine.begin() as conn:
+            await works.save_default_rate(conn, fmt.parse_decimal(form.get("rate")))
+    except ValueError as exc:
+        return redirect("/einstellungen", error=str(exc))
+    return redirect("/einstellungen", ok="Der Stundensatz ist gespeichert.")
 
 
 @router.post("/einstellungen/benutzer", dependencies=[Depends(csrf_protect)])

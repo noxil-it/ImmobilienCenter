@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, target_select %}
+{% block title %}{{ "Arbeit ändern" if work else "Arbeit eintragen" }}{% endblock %}
+{% block content %}
+<header>
+  <p class="text-sm text-muted"><a class="link" href="{{ back }}">Zurück</a></p>
+  <h1 class="page-title mt-2">{{ "Arbeit ändern" if work else "Arbeit eintragen" }}</h1>
+</header>
+{% if error %}<p role="alert" class="notice notice-error mt-6">{{ error }}</p>{% endif %}
+<form method="post" action="{{ '/instandhaltung/' ~ work.id if work else '/instandhaltung' }}" enctype="multipart/form-data" class="card mt-6 p-6" x-data='icWork({{ state | tojson }})'>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="back" value="{{ back }}">
+  <input type="hidden" name="external" value="{{ '1' if f.external }}" :value="external ? '1' : ''">
+  <div class="form-grid">
+    <div class="sm:col-span-2" @change="target = $event.target.value"><label class="field-label" for="target">Objekt</label>{{ target_select(houses, units_by_house, f.target | string, blank="Haus oder Wohnung wählen") }}</div>
+    <div><label class="field-label" for="done_on">Datum</label><input class="input" id="done_on" name="done_on" type="date" value="{{ f.done_on }}" required></div>
+    <div><label class="field-label" for="kind">Art</label><select class="input" id="kind" name="kind">{% for key, label in work_kinds.items() %}<option value="{{ key }}" {{ "selected" if f.kind == key }}>{{ label }}</option>{% endfor %}</select></div>
+    <div class="sm:col-span-2"><label class="field-label" for="title">Was wurde gemacht</label><input class="input" id="title" name="title" value="{{ f.title }}" maxlength="200" placeholder="Wartung Heizung" required></div>
+    <div class="sm:col-span-2"><label class="field-label" for="note">Notiz</label><input class="input" id="note" name="note" value="{{ f.note }}" maxlength="2000"></div>
+  </div>
+
+  <div class="mt-6 flex flex-wrap gap-2.5" role="radiogroup" aria-label="Leistung">
+    <button type="button" role="radio" class="chip {{ 'chip-on' if not f.external }}" :class="{ 'chip-on': !external }" aria-checked="{{ 'false' if f.external else 'true' }}" :aria-checked="(!external).toString()" @click="external = false">Eigenleistung</button>
+    <button type="button" role="radio" class="chip {{ 'chip-on' if f.external }}" :class="{ 'chip-on': external }" aria-checked="{{ 'true' if f.external else 'false' }}" :aria-checked="external.toString()" @click="external = true">Fremdleistung</button>
+  </div>
+  <div class="form-grid mt-4">
+    <div class="sm:col-span-2"><label class="field-label" for="party" x-text="external ? 'Firma' : 'Wer'">{{ "Firma" if f.external else "Wer" }}</label><input class="input" id="party" name="party" value="{{ f.party }}" maxlength="200"></div>
+    <div x-show="!external" {{ "x-cloak" if f.external }}><label class="field-label" for="hours">Dauer in Stunden</label><input class="input" id="hours" name="hours" value="{{ f.hours }}" placeholder="1,5 oder 1:30" maxlength="12"></div>
+    <div x-show="!external" {{ "x-cloak" if f.external }}><label class="field-label" for="rate">Stundensatz in €</label><input class="input" id="rate" name="rate" value="{{ f.rate }}" inputmode="decimal"></div>
+    <div x-show="external" {{ "x-cloak" if not f.external }}><label class="field-label" for="amount">Rechnungsbetrag in €</label><input class="input" id="amount" name="amount" value="{{ f.amount }}" inputmode="decimal"></div>
+    <div x-show="external" {{ "x-cloak" if not f.external }} class="flex items-end">
+      {% if booking %}
+      <p class="flex min-h-11 items-center gap-2 text-sm"><span class="badge badge-ok">gebucht</span><a class="link" href="/buchungen/{{ booking.id }}/bearbeiten?zurueck={{ ('/instandhaltung/' ~ work.id ~ '/bearbeiten') | urlencode }}">{{ booking.booked_on | day }} · {{ (booking.amount | abs) | eur2 }}</a></p>
+      {% else %}
+      <label class="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" name="book" value="1" {{ "checked" if f.book }}> als Ausgabe buchen</label>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="mt-5" x-show="external" {{ "x-cloak" if not f.external }}>
+    <p class="label-quiet">Rechnung</p>
+    <input type="hidden" name="invoice_id" value="{{ state.invoice.id if state.invoice }}" :value="invoice ? invoice.id : ''">
+    <template x-if="invoice">
+      <div class="mt-2 flex flex-wrap items-center gap-4 rounded-xl border border-line p-3 text-sm">
+        <span class="text-muted">{{ icon("clip", "h-4 w-4") }}</span>
+        <a class="link min-w-0 flex-1 truncate" :href="'/dokumente?d=' + invoice.id" target="_blank" rel="noopener" x-text="invoice.name"></a>
+        <button type="button" class="btn btn-remove btn-small" title="Rechnung lösen" aria-label="Rechnung lösen" @click="invoice = null">{{ icon("trash", "h-4 w-4") }}</button>
+      </div>
+    </template>
+    <div class="mt-3 flex flex-wrap items-end gap-4">
+      <div class="min-w-64 flex-1"><label class="field-label" for="invoice_pick">Dokument des Hauses</label><select class="input" id="invoice_pick" @change="pickInvoice($el)"><option value="" x-text="house ? 'wählen' : 'erst das Objekt wählen'">wählen</option><template x-for="d in choice.documents" :key="d.id"><option :value="d.id" x-text="d.label"></option></template></select></div>
+      <div class="min-w-64 flex-1"><label class="field-label" for="invoice_file">oder hochladen (bis {{ upload_max_mb }} MB)</label><input class="file-input" id="invoice_file" name="invoice_file" type="file"></div>
+    </div>
+  </div>
+
+  <div class="mt-6 border-t border-line pt-4">
+    <h2 class="heading text-lg">Dokumente</h2>
+    <ul class="mt-3 flex flex-col gap-2 text-sm" x-show="documents.length" x-cloak>
+      <template x-for="d in documents" :key="d.id">
+        <li class="flex flex-wrap items-center gap-3">
+          <input type="hidden" name="document_ids" :value="d.id">
+          <span class="text-muted">{{ icon("documents", "h-4 w-4") }}</span>
+          <a class="link min-w-0 flex-1 truncate" :href="'/dokumente?d=' + d.id" target="_blank" rel="noopener" x-text="d.name"></a>
+          <button type="button" class="btn btn-remove btn-small" title="Dokument lösen" aria-label="Dokument lösen" @click="documents = documents.filter((other) => other.id !== d.id)">{{ icon("trash", "h-4 w-4") }}</button>
+        </li>
+      </template>
+    </ul>
+    <div class="mt-3 flex flex-wrap items-end gap-4">
+      <div class="min-w-64 flex-1"><label class="field-label" for="document_pick">Dokument des Hauses</label><select class="input" id="document_pick" @change="addDocument($el)"><option value="" x-text="house ? 'wählen' : 'erst das Objekt wählen'">wählen</option><template x-for="d in choice.documents" :key="d.id"><option :value="d.id" x-text="d.label"></option></template></select></div>
+      <div class="min-w-64 flex-1"><label class="field-label" for="files">oder hochladen (je bis {{ upload_max_mb }} MB)</label><input class="file-input" id="files" name="files" type="file" multiple></div>
+    </div>
+  </div>
+
+  <div class="mt-6 border-t border-line pt-4">
+    <h2 class="heading text-lg">Verzeichnisse</h2>
+    <ul class="mt-3 flex flex-col gap-2 text-sm" x-show="folders.length" x-cloak>
+      <template x-for="f in folders" :key="f.root + ':' + f.folder">
+        <li class="flex flex-wrap items-center gap-3">
+          <input type="hidden" name="folders" :value="f.root + ':' + f.folder">
+          <span class="text-muted">{{ icon("folder", "h-4 w-4") }}</span>
+          <a class="link min-w-0 flex-1 truncate" :href="'/dokumente?ort=' + encodeURIComponent(f.root) + '&pfad=' + encodeURIComponent(f.folder)" target="_blank" rel="noopener" x-text="f.label"></a>
+          <button type="button" class="btn btn-remove btn-small" title="Verzeichnis lösen" aria-label="Verzeichnis lösen" @click="folders = folders.filter((other) => other.root !== f.root || other.folder !== f.folder)">{{ icon("trash", "h-4 w-4") }}</button>
+        </li>
+      </template>
+    </ul>
+    <div class="mt-3 flex flex-wrap items-end gap-4">
+      <div class="min-w-64 flex-1"><label class="field-label" for="folder_pick">Ordner</label><select class="input" id="folder_pick" @change="addFolder($el)"><option value="" x-text="house ? 'wählen' : 'erst das Objekt wählen'">wählen</option><template x-for="(f, index) in choice.folders" :key="f.root + ':' + f.folder"><option :value="index" x-text="f.label"></option></template></select></div>
+      <label class="flex min-h-11 items-center gap-3 text-sm" x-show="choice.more || all" x-cloak><input type="checkbox" class="switch" x-model="all"> alle Ordner</label>
+    </div>
+  </div>
+
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">Speichern</button>
+    <a class="btn btn-quiet" href="{{ back }}">Abbrechen</a>
+    {% if work %}<button type="submit" formaction="/instandhaltung/{{ work.id }}/loeschen" formnovalidate class="btn btn-remove" data-frage="Den Eintrag „{{ work.title }}“ löschen?">Löschen</button>{% endif %}
+  </div>
+</form>
+{% endblock %}

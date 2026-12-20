@@ -186,9 +186,30 @@
   {% if per_unit %}
   <section class="card">
     <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Werte je Wohnung</h2></div>
+    {% set metered = per_unit | selectattr("dist_key", "equalto", "verbrauch") | list %}
+    {% if metered %}
+    <div class="grid gap-4 px-6 pb-5 md:grid-cols-2 xl:grid-cols-3">
+      {% for p in metered %}
+      <div class="rounded-xl border border-line p-4" x-data="{ kind: '{{ p.meter_kind or '' }}', scale: '{{ p.meter_scale or '' }}' }">
+        <h3 class="text-sm font-medium">{{ p.name }}</h3>
+        <div class="mt-3 grid grid-cols-2 gap-x-3 gap-y-3">
+          <div><label class="field-label" for="u_{{ p.id }}">Einheit</label><input class="input-cell" id="u_{{ p.id }}" name="u_{{ p.id }}" value="{{ p.unit }}" maxlength="12" placeholder="m³" {{ "disabled" if not can }}></div>
+          {% if meter_kinds %}
+          <div><label class="field-label" for="mk_{{ p.id }}">Zähler</label><select class="input-cell" id="mk_{{ p.id }}" name="mk_{{ p.id }}" x-model="kind" {{ "disabled" if not can }}><option value="">kein Zähler</option>{% for key, label in meter_kinds.items() %}<option value="{{ key }}" {{ "selected" if p.meter_kind == key }}>{{ label }}</option>{% endfor %}</select></div>
+          <div class="col-span-2" x-show="kind" x-cloak><label class="field-label" for="ms_{{ p.id }}">Hochrechnung</label><select class="input-cell" id="ms_{{ p.id }}" name="ms_{{ p.id }}" x-model="scale" {{ "disabled" if not can }}>{% for key, label in meter_scales.items() %}<option value="{{ key }}" {{ "selected" if p.meter_scale == key }}>{{ label }}</option>{% endfor %}</select></div>
+          <div x-show="kind && scale" x-cloak><label class="field-label" for="md_{{ p.id }}">Abzug gesamt</label><input class="input-cell num" id="md_{{ p.id }}" name="md_{{ p.id }}" value="{{ p.meter_deduct | input_number if p.meter_deduct }}" inputmode="decimal" title="Geht vom Hauptzähler ab, bevor hochgerechnet wird" {{ "disabled" if not can }}></div>
+          <div x-show="kind && scale" x-cloak><label class="field-label" for="mt_{{ p.id }}">Gesamtmenge</label><input class="input-cell num" id="mt_{{ p.id }}" name="mt_{{ p.id }}" value="{{ p.meter_total | input_number if p.meter_total is not none }}" inputmode="decimal" placeholder="Hauptzähler" title="Menge, auf die hochgerechnet wird; leer: Hauptzähler" {{ "disabled" if not can }}></div>
+          <label class="col-span-2 flex items-center gap-2 text-sm" x-show="kind && scale" x-cloak><input type="hidden" name="mx_{{ p.id }}" value="1"><input type="checkbox" name="ma_{{ p.id }}" value="1" {{ "checked" if p.deduct_after }} {{ "disabled" if not can }}>Abzug je Wohnung erst danach</label>
+          {% if p.meter_main is not none %}<p class="col-span-2 text-xs text-muted" x-show="kind && scale" x-cloak>{{ "Gesamtmenge" if p.meter_total is not none else "Hauptzähler" }} {{ p.meter_main | input_number }} · Wohnungen {{ p.meter_sum | input_number }}</p>{% endif %}
+          {% endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
     <div class="table-wrap">
-      <table class="data-table">
-        <thead><tr><th>Wohnung</th>{% for p in per_unit %}<th class="num min-w-36" x-data="{ kind: '{{ p.meter_kind or '' }}', scale: '{{ p.meter_scale or '' }}' }">{{ p.name }}{% if p.dist_key == "direkt" %}<span class="block font-normal">Betrag in €</span>{% else %}<span class="mt-1 flex items-center justify-end gap-2 font-normal">Verbrauch in <input class="input-cell w-16" name="u_{{ p.id }}" value="{{ p.unit }}" maxlength="12" placeholder="m³" aria-label="Einheit für {{ p.name }}" {{ "disabled" if not can }}></span>{% if meter_kinds %}<span class="mt-1 block font-normal"><select class="input-cell" name="mk_{{ p.id }}" x-model="kind" aria-label="Zähler für {{ p.name }}" {{ "disabled" if not can }}><option value="">kein Zähler</option>{% for key, label in meter_kinds.items() %}<option value="{{ key }}" {{ "selected" if p.meter_kind == key }}>{{ label }}</option>{% endfor %}</select></span><span class="mt-1 block font-normal" x-show="kind" x-cloak><select class="input-cell" name="ms_{{ p.id }}" x-model="scale" aria-label="Hochrechnung für {{ p.name }}" {{ "disabled" if not can }}>{% for key, label in meter_scales.items() %}<option value="{{ key }}" {{ "selected" if p.meter_scale == key }}>{{ label }}</option>{% endfor %}</select></span><span class="mt-1 flex items-center justify-end gap-2 font-normal" x-show="kind && scale" x-cloak>Abzug <input class="input-cell num w-20" name="md_{{ p.id }}" value="{{ p.meter_deduct | input_number if p.meter_deduct }}" inputmode="decimal" aria-label="Abzug vom Hauptzähler für {{ p.name }}" {{ "disabled" if not can }}></span><span class="mt-1 flex items-center justify-end gap-2 font-normal" x-show="kind && scale" x-cloak>Gesamtmenge <input class="input-cell num w-20" name="mt_{{ p.id }}" value="{{ p.meter_total | input_number if p.meter_total is not none }}" inputmode="decimal" placeholder="Zähler" aria-label="Gesamtmenge von Hand für {{ p.name }}" title="Menge, auf die hochgerechnet wird; leer: Hauptzähler" {{ "disabled" if not can }}></span><label class="mt-1 flex items-center justify-end gap-2 font-normal" x-show="kind && scale" x-cloak><input type="hidden" name="mx_{{ p.id }}" value="1"><input type="checkbox" name="ma_{{ p.id }}" value="1" {{ "checked" if p.deduct_after }} {{ "disabled" if not can }}>Abzug je Wohnung danach</label>{% if p.meter_main is not none %}<span class="mt-1 block text-xs font-normal">{{ "Gesamtmenge" if p.meter_total is not none else "Hauptzähler" }} {{ p.meter_main | input_number }} · Wohnungen {{ p.meter_sum | input_number }}</span>{% endif %}{% endif %}{% endif %}</th>{% endfor %}</tr></thead>
+      <table class="data-table [&_th]:align-bottom">
+        <thead><tr><th>Wohnung</th>{% for p in per_unit %}<th class="num min-w-36">{{ p.name }}<span class="block font-normal">{% if p.dist_key == "direkt" %}Betrag in €{% else %}Verbrauch{{ " in " ~ p.unit if p.unit }}{% endif %}</span></th>{% endfor %}</tr></thead>
         <tbody>
           {% for unit in units %}
           <tr><td class="pt-4 font-medium">{{ unit.label }}</td>

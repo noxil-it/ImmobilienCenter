@@ -4,7 +4,7 @@
 
 | Ordner | Inhalt |
 |---|---|
-| `app/` | Anwendung (FastAPI). Fachlogik in `estate.py` (Häuser, Wohnungen, Verträge), `ledger.py` (Buchungen, Auswertung), `rents.py` (Mieten von selbst buchen), `nk.py` und `nkpdf.py` (Nebenkosten), `docs.py` (Dokumente, Suche), `shares.py` (Speicherorte), `meters.py` (Zähler), `claims.py` (offene Posten), `importer.py` (Import von Buchungen), `audit.py` (Änderungsprotokoll), `hints.py` (Fristen) |
+| `app/` | Anwendung (FastAPI). Fachlogik in `estate.py` (Häuser, Wohnungen, Verträge), `ledger.py` (Buchungen, Auswertung), `rents.py` (Mieten von selbst buchen), `nk.py` und `nkpdf.py` (Nebenkosten), `docs.py` (Dokumente, Suche), `shares.py` (Speicherorte), `meters.py` (Zähler), `claims.py` (offene Posten), `works.py` (Instandhaltung und Tätigkeiten), `importer.py` (Import von Buchungen), `audit.py` (Änderungsprotokoll), `hints.py` (Fristen) |
 | `app/web/` | Seiten (`*_pages.py`), Vorlagen (`templates/`), Stylesheet und Skripte (`static/`) |
 | `app/db/migrations/` | Schema als Alembic-Migrationen in SQL |
 | `indexer/` | Abgleich der Freigaben und Lesen der Dokumente (`service.py`); das Lesen einer Datei läuft in einem eigenen Prozess (`extract.py`) |
@@ -86,6 +86,18 @@ await nk.save_manual(conn, statement_id, [
                 advances=Decimal("1200"), issued_on=date(2026, 3, 15), open=True),
     nk.ManualIn(unit_id=4, costs=Decimal("70")),  # Leerstand: ohne lease_id
 ], issued_on=date(2026, 3, 15))
+```
+
+Arbeiten (Instandhaltung, Tätigkeiten) trägt `works.save` ein, dieselbe Funktion wie hinter dem Formular; `works.book`
+bucht eine Fremdleistung als Ausgabe:
+
+```python
+await works.save(conn, None, house_id=1, done_on=date(2025, 3, 4), kind="wartung", title="Dachrinnen gereinigt",
+                 party="R. Muster", hours=works.parse_hours("2:30"), rate=await works.default_rate(conn))
+work_id = await works.save(conn, None, unit_id=3, house_id=None, done_on=date(2025, 6, 12), kind="reparatur",
+                           title="Dachrinne erneuert", external=True, party="Dachdecker Franke", amount=Decimal("1250"),
+                           invoice_id=41, document_ids=[42, 43], folders=[("2", "Lindenstraße 12/Rechnungen/2025")])
+await works.book(conn, work_id)
 ```
 
 ## Abhängigkeiten

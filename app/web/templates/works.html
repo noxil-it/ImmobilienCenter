@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, tab_bar, pager %}
+{% block title %}{{ "Instandhaltung" if maintenance else "Tätigkeiten" }}{% endblock %}
+{% block content %}
+{% set can = user.has("verwalter") %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">{{ "Instandhaltung" if maintenance else "Tätigkeiten" }}</h1>
+    <p class="page-sub">{{ count | num }} {{ "Eintrag" if count == 1 else "Einträge" }} · Kosten {{ total.total | eur2 }}</p>
+  </div>
+  <div class="flex flex-wrap gap-3">
+    {% if not maintenance %}<a class="btn btn-quiet" href="/taetigkeiten/export{{ query(filters) }}">{{ icon("download", "h-4 w-4") }}CSV</a>{% endif %}
+    {% if can %}<a class="btn btn-primary" href="/instandhaltung/neu{{ query({'haus': filters.haus, 'wohnung': filters.wohnung, 'zurueck': here}) }}">{{ icon("plus", "h-4 w-4") }}Arbeit</a>{% endif %}
+  </div>
+</header>
+<div class="mt-6">{{ tab_bar(tabs, view, "Ansicht") }}</div>
+{% if not maintenance %}
+<section class="mt-5 grid gap-5 sm:grid-cols-3" aria-label="Kennzahlen">
+  <div class="card kpi"><p class="label-quiet">Stunden</p><p class="kpi-value">{{ total.hours | hours }}</p><p class="kpi-note">{{ total.n_own }} in Eigenleistung</p></div>
+  <div class="card kpi"><p class="label-quiet">Eigenleistung</p><p class="kpi-value">{{ total.own | eur2 }}</p><p class="kpi-note">Stunden × Stundensatz</p></div>
+  <div class="card kpi"><p class="label-quiet">Fremdleistung</p><p class="kpi-value">{{ total.external | eur2 }}</p><p class="kpi-note">{{ total.n_external }} {{ "Eintrag" if total.n_external == 1 else "Einträge" }}{% if total.missing %} · {{ total.missing }} ohne Rechnung{% endif %}</p></div>
+</section>
+{% endif %}
+<form method="get" class="mt-5 flex flex-wrap items-end gap-3">
+  <div class="min-w-56 flex-1"><label class="field-label" for="q">Suche</label><input class="input" id="q" name="q" value="{{ filters.q }}" placeholder="Was, wer" type="search"></div>
+  <div class="min-w-44"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" onchange="this.form.submit()"><option value="">Alle Häuser</option>{% for house in houses %}<option value="{{ house.id }}" {{ "selected" if filters.haus == house.id }}>{{ house.name }}</option>{% endfor %}</select></div>
+  {% if maintenance %}
+  <div class="min-w-44"><label class="field-label" for="art">Art</label><select class="input" id="art" name="art" onchange="this.form.submit()"><option value="">Alle Arten</option>{% for key in building %}<option value="{{ key }}" {{ "selected" if filters.art == key }}>{{ work_kinds[key] }}</option>{% endfor %}</select></div>
+  {% else %}
+  <div class="min-w-44"><label class="field-label" for="leistung">Leistung</label><select class="input" id="leistung" name="leistung" onchange="this.form.submit()"><option value="">Alle</option><option value="eigen" {{ "selected" if filters.leistung == "eigen" }}>Eigenleistung</option><option value="fremd" {{ "selected" if filters.leistung == "fremd" }}>Fremdleistung</option></select></div>
+  {% endif %}
+  <div class="min-w-32"><label class="field-label" for="jahr">Jahr</label><select class="input" id="jahr" name="jahr" onchange="this.form.submit()"><option value="">Alle</option>{% for year in years %}<option value="{{ year }}" {{ "selected" if filters.jahr == year }}>{{ year }}</option>{% endfor %}</select></div>
+  {% if filters.wohnung %}<input type="hidden" name="wohnung" value="{{ filters.wohnung }}">{% endif %}
+  <button type="submit" class="btn btn-quiet">Suchen</button>
+</form>
+<section class="card mt-5">
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="data-table">
+      {% if maintenance %}
+      <thead><tr><th>Datum</th><th>Objekt</th><th class="min-w-56">Was</th><th>Art</th><th>Wer</th><th class="num">Kosten</th><th class="min-w-48">Unterlagen</th><th></th></tr></thead>
+      <tbody>
+        {% for w in rows %}
+        <tr>
+          <td class="whitespace-nowrap">{{ w.done_on | day }}</td>
+          <td><a class="hover:underline" href="{{ '/wohnungen/' ~ w.unit_id if w.unit_id else '/haeuser/' ~ w.house_id }}">{{ w.house_name }}{% if w.unit_label %} · {{ w.unit_label }}{% endif %}</a></td>
+          <td><span class="font-medium">{{ w.title }}</span>{% if w.note %}<span class="block text-xs text-muted">{{ w.note }}</span>{% endif %}</td>
+          <td>{{ work_kinds[w.kind] }}</td>
+          <td>{{ w.party or "–" }}<span class="block text-xs text-muted">{{ "Fremdleistung" if w.external else "Eigenleistung" }}</span></td>
+          <td class="num font-medium">{{ w.cost | eur2 }}{% if not w.external and w.hours is not none %}<span class="block text-xs font-normal whitespace-nowrap text-muted">{{ w.hours | hours }} Std.</span>{% endif %}</td>
+          <td class="text-sm">
+            {% set more = documents.get(w.id, []) %}{% set dirs = folders.get(w.id, []) %}
+            {% if w.external and not w.invoice_id %}<span class="badge badge-warn">Rechnung fehlt</span>{% endif %}
+            {% if w.invoice_id or more or dirs %}
+            <ul class="flex flex-col gap-1">
+              {% if w.invoice_id %}<li><a class="link inline-flex items-center gap-2" href="/dokumente?d={{ w.invoice_id }}" title="Rechnung">{{ icon("clip", "h-4 w-4") }}<span class="[overflow-wrap:anywhere]">{{ w.invoice_name }}</span></a></li>{% endif %}
+              {% for d in more %}<li><a class="link inline-flex items-center gap-2" href="/dokumente?d={{ d.id }}" title="Dokument">{{ icon("documents", "h-4 w-4") }}<span class="[overflow-wrap:anywhere]">{{ d.name }}</span></a></li>{% endfor %}
+              {% for f in dirs %}<li><a class="link inline-flex items-center gap-2" href="/dokumente{{ query({'ort': f.root, 'pfad': f.folder}) }}" title="Ordner: {{ f.label }}">{{ icon("folder", "h-4 w-4") }}<span class="[overflow-wrap:anywhere]">{{ f.name }}</span></a></li>{% endfor %}
+            </ul>
+            {% elif not w.external %}<span class="text-muted">–</span>{% endif %}
+          </td>
+          <td class="text-right">{% if can %}<a class="link text-sm" href="/instandhaltung/{{ w.id }}/bearbeiten?zurueck={{ here | urlencode }}">Ändern</a>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+      {% else %}
+      <thead><tr><th>Datum</th><th class="min-w-56">Was</th><th>Objekt</th><th>Wer</th><th class="num">Dauer</th><th class="num">Stundensatz</th><th class="num">Betrag</th><th></th></tr></thead>
+      <tbody>
+        {% for w in rows %}
+        <tr>
+          <td class="whitespace-nowrap">{{ w.done_on | day }}</td>
+          <td><span class="font-medium">{{ w.title }}</span><span class="block text-xs text-muted">{{ work_kinds[w.kind] }}{% if w.note %} · {{ w.note }}{% endif %}</span></td>
+          <td><a class="hover:underline" href="{{ '/wohnungen/' ~ w.unit_id if w.unit_id else '/haeuser/' ~ w.house_id }}">{{ w.house_name }}{% if w.unit_label %} · {{ w.unit_label }}{% endif %}</a></td>
+          <td>{{ w.party or "–" }}</td>
+          {% if w.external %}
+          <td colspan="2" class="text-right whitespace-nowrap">Fremdleistung{% if w.invoice_id %} · <a class="link" href="/dokumente?d={{ w.invoice_id }}" title="{{ w.invoice_name }}">Rechnung</a>{% else %} <span class="badge badge-warn">Rechnung fehlt</span>{% endif %}{% if w.booking_id %}<span class="block text-xs text-muted">gebucht</span>{% endif %}</td>
+          {% else %}
+          <td class="num whitespace-nowrap">{{ (w.hours | hours) ~ " Std." if w.hours is not none else "–" }}</td>
+          <td class="num">{{ w.rate | eur2 }}</td>
+          {% endif %}
+          <td class="num font-medium">{{ w.cost | eur2 }}</td>
+          <td class="text-right">{% if can %}<a class="link text-sm" href="/instandhaltung/{{ w.id }}/bearbeiten?zurueck={{ here | urlencode }}">Ändern</a>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+      {% endif %}
+    </table>
+  </div>
+  {% else %}
+  <p class="empty {{ 'empty-search' if filtered }} p-6">{{ "Nichts gefunden." if filtered else "Noch nichts eingetragen." }}</p>
+  {% endif %}
+</section>
+{{ pager(page, pages, filters) }}
+{% endblock %}

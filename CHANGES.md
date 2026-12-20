@@ -1,5 +1,20 @@
 # ImmobilienCenter – Änderungen
 
+## 0.8.0 (20.12.2026)
+
+- Instandhaltungsübersicht (`/instandhaltung`, neuer Eintrag in der Seitenleiste): wann was am Gebäude gemacht wurde,
+  je Haus und Wohnung, mit zugeordneten Dokumenten und Verzeichnissen; Filter nach Haus, Jahr, Art und Suche. Auf
+  der Hausseite stehen die letzten fünf Arbeiten
+- Tätigkeitsübersicht (`/taetigkeiten`): alle Arbeiten mit Dauer, Stundensatz und Betrag, Summen für Stunden,
+  Eigenleistung und Fremdleistung, Export als CSV. Die Dauer nimmt „1,5“ und „1:30“; die Vorgabe des Stundensatzes
+  steht in den Einstellungen (Stammdaten), der Satz bleibt am Eintrag
+- Fremdleistung: Firma, Rechnungsbetrag und die Rechnung (Dokument des Hauses wählen oder hochladen); ohne Rechnung
+  steht „Rechnung fehlt“ am Eintrag. Auf Wunsch „als Ausgabe buchen“: legt die Ausgabe mit der Rechnung als Beleg
+  an. Spätere Änderungen an der Arbeit ändern die Buchung nicht; Löschen der Arbeit lässt Buchung und Dokumente
+- Für Skripte: `works.save` und die übrigen Funktionen in `app/works.py` (docs/ENTWICKLUNG.md)
+- Abrechnung, Schritt 3: Einheit, Zähler und Hochrechnung stehen je Position in einem eigenen Feld über der
+  Tabelle; der Tabellenkopf nennt nur noch Position und Einheit
+
 ## 0.7.0 (20.12.2026)
 
 Rückmeldung nach der Nachpflege mit 0.6.0.

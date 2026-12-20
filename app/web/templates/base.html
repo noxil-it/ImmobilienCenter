@@ -131,6 +131,7 @@
             <button type="button" class="btn btn-primary" @click="open = !open" :aria-expanded="open.toString()" aria-expanded="false" aria-haspopup="true">{{ icon("plus", "h-4 w-4") }}Neu</button>
             <div class="menu pop" x-show="open" x-cloak>
               <a class="menu-item" href="/buchungen/neu">{{ icon("bookings", "h-4 w-4") }}Buchung</a>
+              <a class="menu-item" href="/instandhaltung/neu">{{ icon("works", "h-4 w-4") }}Arbeit</a>
               <a class="menu-item" href="/dokumente#hochladen">{{ icon("upload", "h-4 w-4") }}Dokument hochladen</a>
               <a class="menu-item" href="/nebenkosten#neu">{{ icon("nk", "h-4 w-4") }}Nebenkostenabrechnung</a>
               <a class="menu-item" href="/haeuser/neu">{{ icon("houses", "h-4 w-4") }}Haus</a>

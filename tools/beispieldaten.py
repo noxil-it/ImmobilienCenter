@@ -16,7 +16,7 @@ from pathlib import Path
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
-from app import claims, estate, fmt, ledger, meters, nk, rents, stammdaten
+from app import claims, estate, fmt, ledger, meters, nk, rents, stammdaten, works
 from app.config import get_settings
 
 # Haus -> (Straße, PLZ, Ort, Baujahr, gekauft, Kaufpreis, Wohnungen)
@@ -177,6 +177,40 @@ async def fill(conn: AsyncConnection, today: date) -> None:
          "h0": house_ids[0], "h1": house_ids[1]})
     await zaehler(conn, today)
     await ausbau(conn, today, house_ids)
+    await arbeiten(conn, today, house_ids, unit_ids)
+
+
+# Eigenleistungen: (Haus, Wohnung oder None, Jahre zurück, Monat, Tag, Art, Titel, Notiz, Stunden)
+OWN_WORK = (
+    (0, None, 1, 4, 6, "pflege", "Hecke geschnitten, Beete gemulcht", "", "3:30"),
+    (0, None, 1, 11, 9, "wartung", "Dachrinnen gereinigt, Fallrohre gespült", "Laubfang Hofseite erneuert", "2,5"),
+    (0, "WE 3", 1, 7, 2, "instandhaltung", "Wohnung nach Auszug gestrichen", "Wohnzimmer und Flur", "9"),
+    (0, None, 0, 1, 15, "wartung", "Rauchwarnmelder geprüft", "alle Wohnungen und Treppenhaus", "1:45"),
+    (0, "WE 6", 0, 2, 20, "reparatur", "Silikonfugen im Bad erneuert", "", "1,5"),
+    (0, None, 0, 3, 3, "verwaltung", "Belege für die Nebenkostenabrechnung sortiert", "", "4"),
+    (1, None, 0, 4, 11, "pflege", "Rasen vertikutiert und nachgesät", "", "2"),
+    (2, "Laden", 0, 2, 8, "reparatur", "Türschließer eingestellt", "", "0:45"),
+)
+
+
+async def arbeiten(conn: AsyncConnection, today: date, house_ids: list[int], unit_ids: dict) -> None:
+    """Instandhaltung und Tätigkeiten: Eigenleistungen mit Dauer und Stundensatz; als Fremdleistungen die einzelnen
+    Ausgaben der Häuser und die Wartung der Heizung, verbunden mit ihrer Buchung."""
+    rate = D("45")
+    await works.save_default_rate(conn, rate)
+    for house, unit, years, month, day, kind, title, note, hours in OWN_WORK:
+        await works.save(conn, None, house_id=house_ids[house], unit_id=unit_ids[house, unit] if unit else None,
+                         done_on=min(_ago(today, years, month, day), today - timedelta(days=2)), kind=kind,
+                         title=title, note=note, party="Robert Musterhof", hours=works.parse_hours(hours), rate=rate)
+    booked = (await conn.execute(text(
+        "SELECT id, booked_on, house_id, unit_id, category, -amount AS amount, label, party FROM bookings "
+        "WHERE label = ANY(:labels) OR label LIKE 'Wartung Heizung %' ORDER BY booked_on, id"),
+        {"labels": [entry[6] for entry in SINGLE]})).all()
+    for row in booked:
+        work_id = await works.save(conn, None, house_id=row.house_id, unit_id=row.unit_id, done_on=row.booked_on,
+                                   kind="wartung" if row.label.startswith("Wartung") else row.category,
+                                   title=row.label, external=True, party=row.party, amount=row.amount)
+        await conn.execute(text("UPDATE works SET booking_id = :b WHERE id = :w"), {"b": row.id, "w": work_id})
 
 
 async def ausbau(conn: AsyncConnection, today: date, house_ids: list[int]) -> None:

@@ -155,10 +155,30 @@
       </table></div>
       {% else %}<p class="empty px-6 pb-6 text-sm">Noch nichts gebucht.</p>{% endif %}
     </div>
-    <div class="card p-6">
-      <h2 class="heading text-lg">Dokumente</h2>
-      <p class="mt-2 text-sm text-muted">{{ documents | num }} {{ "Dokument" if documents == 1 else "Dokumente" }} zu diesem Haus{% if folders %} · Ordner {% for f in folders %}„{{ f.folder }}“ ({{ f.name }}){{ ", " if not loop.last }}{% endfor %}{% endif %}</p>
-      <p class="mt-4 flex flex-wrap gap-3"><a class="btn btn-quiet btn-small" href="/dokumente?haus={{ house.id }}">Dokumente ansehen</a><a class="btn btn-quiet btn-small" href="/nebenkosten?haus={{ house.id }}">Nebenkostenabrechnung</a></p>
+    <div class="card-stack">
+      <div class="card" id="instandhaltung">
+        <div class="flex flex-wrap items-center justify-between gap-3 px-6 pt-6 pb-3">
+          <h2 class="heading text-lg">Instandhaltung</h2>
+          <span class="flex flex-wrap items-center gap-3">
+            <a class="link text-sm" href="/instandhaltung?haus={{ house.id }}">alle {{ work_count }}</a>
+            {% if user.has("verwalter") %}<a class="btn btn-quiet btn-small" href="/instandhaltung/neu?haus={{ house.id }}&zurueck={{ ('/haeuser/' ~ house.id ~ '#instandhaltung') | urlencode }}">{{ icon("plus", "h-4 w-4") }}Arbeit</a>{% endif %}
+          </span>
+        </div>
+        {% if works %}
+        <div class="table-wrap"><table class="data-table">
+          <tbody>
+            {% for w in works %}
+            <tr><td class="whitespace-nowrap text-muted">{{ w.done_on | day }}</td><td>{{ w.title }}<span class="block text-xs text-muted">{{ work_kinds[w.kind] }}{% if w.unit_label %} · {{ w.unit_label }}{% endif %}{% if w.party %} · {{ w.party }}{% endif %}</span></td><td class="num font-medium">{{ w.cost | eur2 }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table></div>
+        {% else %}<p class="empty px-6 pb-6 text-sm">Noch nichts eingetragen.</p>{% endif %}
+      </div>
+      <div class="card p-6">
+        <h2 class="heading text-lg">Dokumente</h2>
+        <p class="mt-2 text-sm text-muted">{{ documents | num }} {{ "Dokument" if documents == 1 else "Dokumente" }} zu diesem Haus{% if folders %} · Ordner {% for f in folders %}„{{ f.folder }}“ ({{ f.name }}){{ ", " if not loop.last }}{% endfor %}{% endif %}</p>
+        <p class="mt-4 flex flex-wrap gap-3"><a class="btn btn-quiet btn-small" href="/dokumente?haus={{ house.id }}">Dokumente ansehen</a><a class="btn btn-quiet btn-small" href="/nebenkosten?haus={{ house.id }}">Nebenkostenabrechnung</a></p>
+      </div>
     </div>
 </section>
 {% endblock %}

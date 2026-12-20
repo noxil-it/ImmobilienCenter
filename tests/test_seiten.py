@@ -66,7 +66,12 @@ PAGES = ("/", "/?zeitraum=jahr", "/?zeitraum=5j", "/haeuser", "/haeuser/1", "/ha
          "/fristen", "/fristen?wohnung=3", "/fristen?bearbeiten=1", "/buchungen/mieten?vertrag=1", "/nebenkosten/1?schritt=1", "/haeuser?zeitraum=2020",
          "/wohnungen/3?zeitraum=2020", "/wohnungen/3?tab=zahlungen&zeitraum=gesamt", "/statistiken?wohnung=3&zeitraum=2020", "/buchungen/offen", "/buchungen/offen/export", "/buchungen/import",
          "/nebenkosten/kostenarten?haus=1", "/zaehler", "/zaehler?haus=1", "/zaehler/import", "/zaehler/import?haus=1",
-         "/zaehler/import/muster.csv?haus=1", "/zaehler/1", "/einstellungen/protokoll", "/speicherorte", "/einstellungen", "/einstellungen?tab=benutzer", "/konto", "/schnellzugriff?q=lin")
+         "/zaehler/import/muster.csv?haus=1", "/zaehler/1", "/einstellungen/protokoll", "/speicherorte", "/einstellungen", "/einstellungen?tab=benutzer", "/konto", "/schnellzugriff?q=lin",
+         "/instandhaltung", "/instandhaltung?haus=1&art=wartung&q=heizung", "/instandhaltung?jahr=2020&seite=2",
+         "/taetigkeiten", "/taetigkeiten?haus=1&leistung=fremd", "/taetigkeiten?leistung=eigen&q=hecke",
+         "/taetigkeiten/export", "/instandhaltung/neu", "/instandhaltung/neu?haus=1", "/instandhaltung/neu?wohnung=3",
+         "/instandhaltung/1/bearbeiten", "/instandhaltung/9/bearbeiten", "/instandhaltung/auswahl?haus=1",
+         "/instandhaltung/auswahl?haus=1&alle=1")
 
 
 async def test_alle_seiten_mit_beispieldaten(engine, tmp_path):
@@ -89,7 +94,8 @@ async def test_leere_anwendung_zeigt_alle_seiten(engine, tmp_path):
     async with make_client(engine, tmp_path) as client:
         await client.login("chefin")
         for page in ("/", "/haeuser", "/wohnungen", "/buchungen", "/buchungen/mieten", "/nebenkosten", "/dokumente",
-                     "/statistiken", "/fristen", "/speicherorte", "/einstellungen"):
+                     "/statistiken", "/fristen", "/speicherorte", "/einstellungen", "/instandhaltung", "/taetigkeiten",
+                     "/instandhaltung/neu"):
             assert (await client.get(page)).status_code == 200, page
         assert (await client.get("/haeuser/99")).status_code == 404
 

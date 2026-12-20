@@ -36,6 +36,7 @@ from app.web.nk_pages import router as nk_router
 from app.web.overview_pages import router as overview_router
 from app.web.settings_pages import router as settings_router
 from app.web.share_pages import router as share_router
+from app.web.work_pages import router as work_router
 from shared.secretbox import SecretBox
 
 mimetypes.add_type("font/woff2", ".woff2")  # fehlt in der Typliste von Python 3.12
@@ -235,7 +236,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse(answer, status_code=200 if db_ok else 503)
 
     for router in (auth_router, overview_router, estate_router, import_router, claim_router, booking_router, nk_router, doc_router,
-                   share_router, settings_router, audit_router, meter_router):
+                   share_router, settings_router, audit_router, meter_router, work_router):
         app.include_router(router)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

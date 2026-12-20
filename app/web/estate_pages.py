@@ -6,7 +6,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import text
 
-from app import docs, estate, fmt, ledger, rents
+from app import docs, estate, fmt, ledger, rents, works
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
 from app.web.common import Admin, Manager, OptInt, Reader, csv_response, redirect, render
@@ -154,6 +154,7 @@ async def house_page(request: Request, session: Reader, house_id: int, zeitraum:
             "SELECT f.folder, s.name FROM share_folders f JOIN shares s ON s.id = f.share_id WHERE f.house_id = :h "
             "ORDER BY s.name, f.folder"), {"h": house_id})).all()
         owners = await estate.owners(conn, house_id)
+        recent_works, work_count = await works.recent(conn, house_id)
     return await render(request, "house.html", {
         "house": house, "period": period, "totals": totals, "before": before,
         "change": {key: ledger.change(getattr(totals, key), getattr(before, key)) if before else None
@@ -162,6 +163,7 @@ async def house_page(request: Request, session: Reader, house_id: int, zeitraum:
         "raises": raises,
         "by_year": list(reversed(by_year)), "bookings": bookings, "booking_count": booking_count,
         "expenses": expenses, "documents": documents, "folders": folders, "owners": owners, "today": today,
+        "works": recent_works, "work_count": work_count,
         "edit_owner": next((owner for owner in owners if owner.id == eigentuemer), None),
     }, session=session, active="houses")
 

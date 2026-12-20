@@ -1116,6 +1116,57 @@ document.addEventListener("alpine:init", () => {
     },
   }));
 
+  // Arbeit eintragen: Eigen- oder Fremdleistung, dazu Rechnung, weitere Dokumente und Verzeichnisse. Was zur Wahl
+  // steht, hängt am Haus des gewählten Objekts und wird bei jedem Wechsel neu geholt; gewählt wird aus Listen, kein
+  // Pfad ist von Hand einzutragen. Die Wahl steht in versteckten Feldern und geht mit dem Formular ab.
+  Alpine.data("icWork", (config) => ({
+    target: config.target,
+    external: config.external,
+    invoice: config.invoice,
+    documents: config.documents,
+    folders: config.folders,
+    all: false, // auch Ordner, die nicht zum Haus gehören
+    choice: { documents: [], folders: [], more: false },
+    serial: 0,
+    init() {
+      this.load();
+      this.$watch("target", () => this.load());
+      this.$watch("all", () => this.load());
+    },
+    get house() {
+      return config.houses[this.target] || 0;
+    },
+    async load() {
+      const serial = ++this.serial;
+      let found = { documents: [], folders: [], more: false };
+      if (this.house) {
+        try {
+          const response = await fetch(`${config.url}?haus=${this.house}${this.all ? "&alle=1" : ""}`, { headers: { Accept: "application/json" } });
+          if (response.ok) found = await response.json();
+        } catch (error) { /* ohne Antwort bleibt die Auswahl leer */ }
+      }
+      if (serial === this.serial) this.choice = found; // eine ältere Antwort überholt die neuere nicht
+    },
+    picked(field) {
+      const found = this.choice.documents.find((entry) => String(entry.id) === field.value);
+      field.value = "";
+      return found ? { id: found.id, name: found.name } : null;
+    },
+    pickInvoice(field) {
+      const found = this.picked(field);
+      if (found) this.invoice = found;
+    },
+    addDocument(field) {
+      const found = this.picked(field);
+      if (found && !this.documents.some((entry) => entry.id === found.id)) this.documents.push(found);
+    },
+    addFolder(field) {
+      const found = field.value === "" ? null : this.choice.folders[Number(field.value)];
+      field.value = "";
+      if (found && !this.folders.some((entry) => entry.root === found.root && entry.folder === found.folder)) this.folders.push(found);
+    },
+  }));
+
   // Nebenkostenabrechnung, Schritt „Kosten erfassen“: Die Positionen werden nach jeder Änderung gespeichert, die
   // Vorschau je Wohnung rechnet der Server dabei neu. Reihenfolge, Name, Schlüssel, Betrag und „umlagefähig“ sind
   // frei; eigene Positionen kommen unten dazu.

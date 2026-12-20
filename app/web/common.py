@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BeforeValidator
 
-from app import docs, estate, fmt, hints, ledger, nk, shares
+from app import docs, estate, fmt, hints, ledger, nk, shares, works
 from app.auth.deps import require
 from app.auth.service import ROLE_LABELS, ROLES, Session
 from shared import match
@@ -88,6 +88,7 @@ env.filters.update({
     "input_amount": lambda value: "" if value is None else fmt.number(value, 2),
     "input_number": lambda value: _input_number(value),
     "iso": lambda value: value.isoformat() if value else "",
+    "hours": works.hours_text,
 })
 env.globals.update({
     "role_labels": ROLE_LABELS, "roles": ROLES, "duration": fmt.duration, "query": _query,
@@ -98,7 +99,7 @@ env.globals.update({
     "doc_states": DOC_STATES, "rent_types": estate.RENT_TYPES, "share_purposes": shares.PURPOSES,
     "share_intervals": shares.INTERVALS, "months_short": fmt.MONTHS_SHORT, "unit_kinds": estate.UNIT_KINDS,
     "owner_roles": estate.OWNER_ROLES, "terminated_by": estate.TERMINATED_BY, "deposit_kinds": estate.DEPOSIT_KINDS,
-    "energy_kinds": estate.ENERGY_KINDS,
+    "energy_kinds": estate.ENERGY_KINDS, "work_kinds": works.KINDS,
 })
 
 # Seitenleiste: Gruppe -> (Schlüssel, Adresse, Beschriftung, mindestens diese Rolle)
@@ -107,6 +108,7 @@ NAV = (
                     ("units", "/wohnungen", "Wohnungen & Mieter", "leser"),
                     ("meters", "/zaehler", "Zähler", "leser"),
                     ("bookings", "/buchungen", "Buchungen", "leser"),
+                    ("works", "/instandhaltung", "Instandhaltung", "leser"),
                     ("nk", "/nebenkosten", "Nebenkosten", "leser"))),
     ("Daten", (("documents", "/dokumente", "Dokumente", "leser"), ("stats", "/statistiken", "Statistiken", "leser"),
                ("shares", "/speicherorte", "Speicherorte", "admin"))),

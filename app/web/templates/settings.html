@@ -15,6 +15,14 @@
   </div>
   <div class="form-actions"><button type="submit" class="btn btn-primary">Speichern</button></div>
 </form>
+<form method="post" action="/einstellungen/arbeiten" class="card mt-5 p-6">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2 class="heading text-lg">Instandhaltung und Tätigkeiten</h2>
+  <div class="form-grid mt-4">
+    <div><label class="field-label" for="work-rate">Stundensatz Eigenleistung in €</label><input class="input" id="work-rate" name="rate" value="{{ work_rate | input_amount }}" inputmode="decimal" maxlength="12"></div>
+  </div>
+  <div class="form-actions"><button type="submit" class="btn btn-primary">Speichern</button></div>
+</form>
 {% else %}
 <section class="card mt-5">
   <div class="table-wrap">
