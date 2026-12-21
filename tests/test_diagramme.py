@@ -153,6 +153,20 @@ def test_viele_reihen_als_linien_auf_einer_achse_ab_null():
     jump = charts.lines(["1", "2", "3", "4"], [("a", [D(900), D(950), D(20), D(70)], {2})])["series"][0]
     assert len(jump["parts"]) == 2 and len(jump["points"]) == 4
     assert jump["parts"][0]["line"].startswith("M0.00,") and jump["parts"][1]["line"].startswith("M66.67,")
+    assert jump["soft"] == [] and jump["guesses"] == []
+    # geschätzte Stellen: Die gemessene Linie endet davor, eine eigene führt vom letzten gemessenen Punkt weiter –
+    # bis zum nächsten gemessenen. Die Punkte stehen getrennt
+    soft = charts.lines(["1", "2", "3", "4", "5"], [("a", [D(0), D(100), D(200), D(300), D(400)], set(), {2, 4})])["series"][0]
+    assert [point["x"] for point in soft["points"]] == [0.0, 25.0, 75.0]
+    assert [point["x"] for point in soft["guesses"]] == [50.0, 100.0]
+    assert len(soft["parts"]) == 1 and soft["parts"][0]["line"].startswith("M0.00,") and "25.00,75.00" in soft["parts"][0]["line"]
+    assert [part["line"][:12] for part in soft["soft"]] == ["M25.00,75.00", "M75.00,25.00"]
+    assert soft["soft"][0]["line"].endswith("75.00,25.00") and soft["soft"][1]["line"].endswith("100.00,0.00")
+    # die Achse reicht bis zum geschätzten Wert; ein Zählerwechsel trennt auch die geschätzte Linie
+    ahead = charts.lines(["1", "2", "3"], [("a", [D(100), D(300), D(520)], set(), {2})])
+    assert ahead["ticks"][-1]["label"] == "600"
+    cut = charts.lines(["1", "2", "3"], [("a", [D(900), D(950), D(40)], {2}, {2})])["series"][0]
+    assert len(cut["parts"]) == 1 and cut["soft"] == [] and len(cut["guesses"]) == 1
 
 
 def test_zuwachs_und_durchschnitt_eines_zaehlers():
@@ -162,7 +176,7 @@ def test_zuwachs_und_durchschnitt_eines_zaehlers():
 
     def line(used, states, unit="m³"):
         return N(used=used, states={year: N(value=value) if value is not None else None for year, value in states.items()},
-                 meter=N(unit=unit))
+                 meter=N(unit=unit), guess={})
 
     span = [2021, 2022, 2023, 2024, 2025]
     # wie die Tabelle: Stand zum Jahresende, darunter der Verbrauch. Der Zuwachs zählt ab dem Ende des ersten Jahres
@@ -185,9 +199,17 @@ def test_zuwachs_und_durchschnitt_eines_zaehlers():
     assert _growth(swapped, [2021, 2022, 2023]) == (2021, [(2022, D(213)), (2023, D(380))])
     assert _average(swapped, *_growth(swapped, [2021, 2022, 2023])) == ("+190 m³", "")
     # die Stände, wie sie in der Tabelle stehen; wo sie nicht zum Verbrauch passen, setzt die Linie neu an
-    assert _stands(swapped, [2021, 2022, 2023]) == ([D(9000), D(100), D(267)], {1})
-    assert _stands(plain, span) == ([D(1519), D(1595), D(1671), D(1751), D(1828)], set())
-    assert _stands(late, span) == ([None, D(500), D(540), D(590), D(650)], set())
+    assert _stands(swapped, [2021, 2022, 2023]) == ([D(9000), D(100), D(267)], {1}, set())
+    assert _stands(plain, span) == ([D(1519), D(1595), D(1671), D(1751), D(1828)], set(), set())
+    assert _stands(late, span) == ([None, D(500), D(540), D(590), D(650)], set(), set())
+    # geschätzte Stände (Line.guess) füllen die Reihe und sind als solche genannt; das Jahr der Prognose steht hinten
+    plain.guess = {2026: N(state=D(1906), used=D(78))}
+    assert _stands(plain, [2024, 2025, 2026]) == ([D(1751), D(1828), D(1906)], set(), {2})
+    late.guess = {2021: N(state=D(465), used=None)}
+    assert _stands(late, span)[0][0] == D(465) and _stands(late, span)[2] == {0}
+    # nach einem Wechsel im laufenden Jahr beginnt auch der geschätzte Stand neu
+    swapped.guess = {2024: N(state=D(60), used=D(190))}
+    assert _stands(swapped, [2022, 2023, 2024]) == ([D(100), D(267), D(60)], {2}, {2})
     assert _growth(line({2021: None, 2022: None}, {}), [2021, 2022]) is None
     assert _growth(line({2021: D(5), 2022: None}, {}), [2021, 2022]) is None  # nur das Ausgangsjahr: kein Zuwachs
     assert _signed_amount(D("0.456"), "m³") == "+0,46 m³" and _signed_amount(D("12.34"), "") == "+12,3"

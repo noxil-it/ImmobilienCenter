@@ -106,13 +106,16 @@ def lines(labels: list[str], rows: list[tuple], zero: bool = True) -> dict:
     """Viele Reihen derselben Einheit als Linien in einem Diagramm mit einer Achse. labels: die Beschriftung je
     Stelle der Rechtsachse; rows: [(Schlüssel, [Wert oder None je Stelle])] oder mit drittem Element: die Stellen,
     vor denen die Linie neu ansetzt (die Reihe springt dort, etwa nach einem Zählerwechsel). Eine Reihe braucht zwei
-    Werte, sonst fehlt sie im Ergebnis. None ist eine Lücke: Die Linie setzt dort aus.
+    Werte, sonst fehlt sie im Ergebnis. None ist eine Lücke: Die Linie setzt dort aus. Ein viertes Element nennt
+    die Stellen, deren Wert geschätzt ist: Dorthin und von dort führt eine eigene Linie (soft, gestrichelt
+    gezeichnet, ohne Fläche), die Punkte stehen in guesses statt in points.
     zero: Die Achse beginnt bei null. Ohne zero nur, wenn die Werte nahe an null liegen (NEAR_ZERO) – sonst reicht
     sie von einem runden Wert unter dem kleinsten bis über den größten, damit man hohe Stände noch steigen sieht.
     Gezeichnet wird in einer Fläche 100 × 100 (SVG, y nach unten); die Punkte tragen ihre Lage in Prozent."""
-    drawn = [(row[0], [None if value is None else float(value) for value in row[1]], set(row[2]) if len(row) > 2 else set())
+    drawn = [(row[0], [None if value is None else float(value) for value in row[1]], set(row[2]) if len(row) > 2 else set(),
+              set(row[3]) if len(row) > 3 else set())
              for row in rows if sum(value is not None for value in row[1]) >= 2]
-    numbers = [value for _, row, _ in drawn for value in row if value is not None]
+    numbers = [value for _, row, _, _ in drawn for value in row if value is not None]
     high, low = max(numbers, default=0.0), min(numbers, default=0.0)
     if zero or low <= high * NEAR_ZERO:
         high, low = max(high, 0.0), min(low, 0.0)
@@ -132,18 +135,32 @@ def lines(labels: list[str], rows: list[tuple], zero: bool = True) -> dict:
     floor = min(max(round(top / span * 100, 2), 0.0), 100.0) if bottom <= 0 <= top else 100.0
     last = max(len(labels) - 1, 1)
     series = []
-    for key, row, breaks in drawn:
-        points, parts, run = [], [], []
+    for key, row, breaks, guessed in drawn:
+        points, guesses, parts, soft, run, dash = [], [], [], [], [], []
         for index, value in enumerate(row):
             x = round(index / last * 100, 2)
-            if run and (value is None or index in breaks):
+            if value is None or index in breaks:
                 parts += _piece(run, floor)
-                run = []
-            if value is not None:
-                y = round((top - value) / span * 100, 2)
-                points.append({"x": x, "bottom": round(100 - y, 2)})
-                run.append((x, y))
-        series.append({"key": key, "parts": parts + _piece(run, floor), "points": points})
+                soft += _piece(dash, floor)
+                run, dash = [], []
+            if value is None:
+                continue
+            y = round((top - value) / span * 100, 2)
+            if index in guessed:
+                # die gestrichelte Linie beginnt am letzten gemessenen Punkt
+                if run:
+                    parts += _piece(run, floor)
+                    dash, run = [run[-1]], []
+                dash.append((x, y))
+                guesses.append({"x": x, "bottom": round(100 - y, 2)})
+                continue
+            if dash:  # und endet am nächsten
+                soft += _piece([*dash, (x, y)], floor)
+                dash = []
+            points.append({"x": x, "bottom": round(100 - y, 2)})
+            run.append((x, y))
+        series.append({"key": key, "parts": parts + _piece(run, floor), "points": points,
+                       "soft": soft + _piece(dash, floor), "guesses": guesses})
     return {"ticks": ticks, "series": series, "empty": not series,
             "labels": [{"x": round(index / last * 100, 2), "text": label,
                         "edge": "first" if index == 0 else "last" if index == len(labels) - 1 else ""}

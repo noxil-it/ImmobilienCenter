@@ -318,6 +318,84 @@ async def test_uebersicht_zeigt_staende_und_verbrauch(engine, tmp_path):
         assert "Nebenhaus" in choice and f'href="/zaehler?haus={house_id}"' in choice and "Kaltwasser Küche" not in choice
 
 
+async def test_schaetzung_und_prognose(engine, tmp_path):
+    await add_user(engine, "verwaltung", "verwalter")
+    async with engine.begin() as conn:
+        house_id, we1, we2 = await house(conn)
+        main = await meter(conn, house_id, None, "Hauptzähler")
+        await read(conn, main, ("2021-12-31", "619"), ("2022-12-31", "786"), ("2023-12-30", "921"), ("2024-12-25", "1088"))
+        # zwei Jahresenden ohne Ablesung, dazwischen und danach eine: Der Stand liegt auf der Geraden dazwischen
+        gap = await meter(conn, house_id, we1, "Küche")
+        await read(conn, gap, ("2021-12-31", "100"), ("2022-06-30", "118"), ("2023-07-01", "191"), ("2024-12-31", "300"))
+        gone = await meter(conn, house_id, we2, "Bad", removed_on=date(2024, 12, 31))
+        await read(conn, gone, ("2022-12-31", "10"), ("2023-12-31", "20"), ("2024-12-31", "30"))
+        fresh = await meter(conn, house_id, we2, "Flur")
+        await read(conn, fresh, ("2024-12-31", "5"))
+        years = [2021, 2022, 2023, 2024]
+        by_id = {line.meter.id: line for line in await meters.overview(conn, house_id, years)}
+        # fortgeschrieben mit dem Mittel der letzten drei Jahre: (167 + 135 + 167) / 3 = 156,33
+        line = by_id[main]
+        assert line.used == {2021: None, 2022: D(167), 2023: D(135), 2024: D(167)} and set(line.guess) == {2025}
+        guess = line.guess[2025]
+        assert (guess.state, guess.used, guess.ahead) == (D(1244), D(156), True)
+        assert guess.hint == "Ø 2022–2024: 156 m³ im Jahr"
+        # 2022 und 2023 haben keinen Stand zum Jahresende: 118 + 73 * 185/366 und 191 + 109 * 184/549
+        line = by_id[gap]
+        assert line.states[2022] is None and line.states[2023] is None and line.used[2024] is None
+        assert {year: (found.state, found.used, found.ahead) for year, found in line.guess.items()} == {
+            2022: (D(155), D(55), False), 2023: (D(228), D(73), False), 2024: (None, D(72), False)}
+        assert line.guess[2022].hint == "zwischen den Ablesungen vom 30.06.2022 und 01.07.2023"
+        # ohne gemessenen Verbrauch kein Mittel, also keine Prognose; ein ausgebauter Zähler wird nicht fortgeschrieben
+        assert by_id[gone].guess == {} and by_id[fresh].guess == {}
+        # eine Ablesung im laufenden Jahr: Der Rest des Jahres kommt mit dem Mittel dazu (184 Tage von 365,25)
+        await read(conn, main, ("2025-07-01", "1170"))
+        guess = {line.meter.id: line for line in await meters.overview(conn, house_id, years)}[main].guess[2025]
+        assert (guess.state, guess.used) == (D(1249), D(161))
+        # die übernächste Jahreswende ist noch fortgeschrieben, weiter reicht die Prognose nicht
+        far = {line.meter.id: line for line in await meters.overview(conn, house_id, [*years, 2025, 2026, 2027])}[main]
+        assert set(far.guess) == {2025, 2026} and far.guess[2026].state == D(1405)
+        # die Nebenkosten rechnen weiter nur mit Ablesungen
+        result, hints = await meters.consumption(conn, house_id, "wasser_kalt", date(2023, 1, 1), date(2023, 12, 31))
+        assert result == {None: D(135), we2: D(10)} and any("Küche: kein Stand" in hint for hint in hints)
+
+
+async def test_prognose_nach_zaehlerwechsel(engine):
+    async with engine.begin() as conn:
+        house_id, we1, _ = await house(conn)
+        old = await meter(conn, house_id, we1, "Küche", number="1")
+        await read(conn, old, ("2022-12-31", "900"), ("2023-12-31", "950"), ("2024-12-31", "1010"))
+        new = await meters.replace(conn, old, on=date(2025, 5, 14), final=D(1030), number="2", initial=D(0))
+        line, = await meters.overview(conn, house_id, [2023, 2024])
+        # der neue Zähler zählt ab dem Einbau weiter, im Jahr des Wechsels gilt als Verbrauch das Mittel der Reihe
+        guess = line.guess[2025]
+        assert line.meter.id == new and (guess.state, guess.used, guess.ahead) == (D(35), D(55), True)
+
+
+async def test_seite_zeigt_prognose(engine, tmp_path):
+    await add_user(engine, "verwaltung", "verwalter")
+    last = date.today().year - 1
+    async with engine.begin() as conn:
+        house_id, _ = await filled(conn, last)
+    async with make_client(engine, tmp_path) as client:
+        await client.login("verwaltung")
+        page = (await client.get(f"/zaehler?haus={house_id}")).text
+        # Küche: 30,5 und 41,25 im Jahr, im Mittel 35,875 – gerundet 36; Stand 171,75 + 36
+        assert f">Prognose {last + 1}</th>" in page and '≈ 208<span class="block text-xs">≈ 36</span>' in page
+        assert f'title="Ø {last - 1}–{last}: 36 m³ im Jahr"' in page
+        assert f"Prognose {last + 1}</p>" in page and "multi-guess" in page and "mini-dot-guess" in page
+        assert "≈ geschätzt:" in page and "Gestrichelt: geschätzt." in page
+        export = (await client.get(f"/zaehler/export?haus={house_id}")).content.decode("utf-8-sig")
+        assert "Prognose" not in export and "≈" not in export
+    # ohne Verlauf keine Prognose: Die Spalte fehlt
+    async with engine.begin() as conn:
+        other, we1, _ = await house(conn, "Neubau")
+        await read(conn, await meter(conn, other, we1), (f"{last}-12-31", "4"))
+    async with make_client(engine, tmp_path) as client:
+        await client.login("verwaltung")
+        page = (await client.get(f"/zaehler?haus={other}")).text
+        assert "Prognose" not in page and "≈" not in page and f">{last}</th>" in page
+
+
 async def test_leser_sieht_und_schreibt_nicht(engine, tmp_path):
     await add_user(engine, "lesen", "leser")
     async with engine.begin() as conn:

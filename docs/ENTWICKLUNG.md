@@ -255,7 +255,11 @@ Gezeichnet wird ohne Diagramm-Bibliothek: `app/charts.py` rechnet Skala und Lage
   ein kleines Diagramm, Haus und Wohnungen getrennt – nie zwei Achsen oder zwei Einheiten in einem, und nichts auf
   einer Achse, was um Größenordnungen auseinanderliegt. Mit `zero=False` beginnt die Achse nur dann bei null, wenn
   die Werte nahe an null liegen; ein Stand von 12.449 steigt sonst unsichtbar. Wo Stand und Verbrauch nicht
-  zusammenpassen (Zählerwechsel), setzt die Linie neu an (`_stands`). Die Kachel darum führt `on` und `pin`
+  zusammenpassen (Zählerwechsel), setzt die Linie neu an (`_stands`). Geschätzte Stände (`meters._guesses`,
+  `Line.guess`: zwischen zwei Ablesungen auf der Geraden, danach mit dem Mittel der letzten drei Jahre
+  fortgeschrieben) nennt `_stands` als dritte Menge; `charts.lines` zeichnet dorthin eine eigene Linie (`soft`,
+  gestrichelt, ohne Fläche). Schätzungen gehören nur in die Übersicht, nie in `meters.consumption`: Die Nebenkosten
+  rechnen allein mit Ablesungen. Die Kachel darum führt `on` und `pin`
   (`icSeries` in `app.js`) für die hervorgehobene Reihe; ohne Skript stehen alle Linien gleich da. Die Breite der
   Reihen richtet sich nach der Kachel (`@container`), nicht nach dem Fenster.
 - Farben: `--ic-s1` … `--ic-s8` in fester Reihenfolge, je für Hell und Dunkel eigene Werte; die Reihenfolge ist

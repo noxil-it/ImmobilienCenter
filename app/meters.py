@@ -51,6 +51,9 @@ CALIBRATION_DAYS = 180  # so lange vorher erscheint das Ende einer Eichfrist bei
 FUTURE_DAYS = 31  # Ablesungen lassen sich höchstens so weit vordatieren (Jahresliste kurz vor dem 31.12.)
 SWAP_DAYS = 14  # so nah am Wechsel gilt die letzte Ablesung des alten Zählers als Ausbaustand (die erste des neuen
 #                 als Einbaustand), wenn es keinen Stand vom Tag selbst gibt
+FORECAST_YEARS = 3  # aus so vielen Jahren mit Verbrauch ergibt sich das Mittel, mit dem ein Stand fortgeschrieben wird
+FORECAST_DAYS = 2 * 366 + TOLERANCE_DAYS  # so weit über die letzte Ablesung hinaus wird fortgeschrieben
+YEAR_DAYS = Decimal("365.25")
 ZERO = Decimal(0)
 QUANTUM = Decimal("0.001")
 VALUE_MAX = Decimal(10) ** 11  # numeric(14,3)
@@ -93,6 +96,17 @@ class Usage:
 
 
 @dataclass
+class Guess:
+    """Schätzung für ein Jahr der Übersicht, in dem die Ablesung fehlt: Stand zum Jahresende und Verbrauch im Jahr.
+    state oder used ist None, wenn der gemessene Wert in der Zeile steht oder sich nichts schätzen lässt."""
+
+    state: Decimal | None = None
+    used: Decimal | None = None
+    hint: str = ""  # woraus geschätzt ist: „zwischen den Ablesungen vom … und …“, „Ø 2023–2025: 156 m³ im Jahr“
+    ahead: bool = False  # über die letzte Ablesung hinaus fortgeschrieben (Prognose), nicht zwischen zwei Ablesungen
+
+
+@dataclass
 class Line:
     """Zeile der Übersicht: ein Zähler mit seinen Ständen zum Jahresende. Nach einem Zählerwechsel steht die ganze
     Reihe in der Zeile des aktuellen Zählers."""
@@ -104,6 +118,7 @@ class Line:
     before: list = field(default_factory=list)  # Vorgänger, der jüngste zuerst
     gaps: dict = field(default_factory=dict)  # Jahr -> „Ausbaustand fehlt“
     hints: dict = field(default_factory=dict)  # Jahr -> warum sich kein Verbrauch ergibt
+    guess: dict = field(default_factory=dict)  # Jahr -> Guess, wo ein Stand fehlt; reicht ein Jahr über years hinaus
 
     @property
     def note(self) -> str:
@@ -896,13 +911,104 @@ async def consumption(conn: AsyncConnection, house_id: int, kind: str, start: da
     return result, hints
 
 
+def _rounded(value: Decimal, per_year: Decimal) -> Decimal:
+    """Eine Schätzung ist nicht genauer als ihr Maß: ganze Einheiten ab zehn im Jahr, darunter eine oder zwei
+    Stellen."""
+    size = abs(per_year)
+    return value.quantize(Decimal(1) if size >= 10 else Decimal("0.1") if size >= 1 else Decimal("0.01"), ROUND_HALF_UP)
+
+
+def _years_between(start: date, end: date) -> Decimal:
+    """Zeit in Jahren; von Jahrestag zu Jahrestag eine ganze Zahl."""
+    if (start.month, start.day) == (end.month, end.day):
+        return Decimal(end.year - start.year)
+    return Decimal((end - start).days) / YEAR_DAYS
+
+
+def _guesses(line: Line, running: dict, by_meter: dict[int, list], years: list[int]) -> dict[int, Guess]:
+    """Schätzungen für die Jahre der Zeile ohne Stand zum Jahresende, dazu für das Jahr nach years.
+    running: Jahr -> der Zähler der Reihe, der zum Jahresende lief.
+
+    Zwischen zwei Ablesungen desselben Zählers steigt der Stand gleichmäßig: Der Stand zum Jahreswechsel liegt auf
+    der Geraden zwischen der Ablesung davor und der danach. Nach der jüngsten Ablesung wird er fortgeschrieben, mit
+    dem mittleren Verbrauch der letzten FORECAST_YEARS Jahre, für die sich einer ergibt, und höchstens FORECAST_DAYS
+    weit; steht die jüngste Ablesung als Stand eines Jahresendes in der Zeile, zählt sie ab dem Jahreswechsel (Stand
+    plus Mittel). Ein ausgebauter Zähler wird nicht fortgeschrieben.
+
+    Der Verbrauch eines Jahres ist der Unterschied der Stände an seinen Enden, sobald einer davon geschätzt ist und
+    beide vom selben Zähler stammen. Beim Fortschreiben über einen Zählerwechsel hinweg ist er das Mittel selbst.
+    Ein Jahr, in dem ein Stand des Wechsels fehlt (gaps), bleibt ohne Verbrauch: Dort hilft keine Schätzung, der
+    Stand ist nachzutragen."""
+    meter = line.meter
+    basis = [year for year in years if line.used[year] is not None][-FORECAST_YEARS:]
+    rate = sum((line.used[year] for year in basis), ZERO) / len(basis) if basis else None
+    forward = ""
+    if rate is not None:
+        span = f"{basis[0]}–{basis[-1]}" if basis[-1] - basis[0] == len(basis) - 1 else ", ".join(map(str, basis))
+        amount = f"{stand(_rounded(rate, rate))} {meter.unit}".strip()
+        forward = f"Ø {span}: {amount} im Jahr" if len(basis) > 1 else f"wie {span}: {amount}"
+    last = line.last
+    anchor = last if last is not None and last.meter_id == meter.id else None
+    since = anchor.read_on if anchor else None
+    for year in years:
+        if anchor is not None and line.states[year] is not None and line.states[year].id == anchor.id:
+            since = date(year + 1, 1, 1)
+    # gerechnet wird mit ungerundeten Werten (raw), gerundet erst für die Anzeige: nach dem Maß des Jahres (scale)
+    guesses: dict[int, Guess] = {}
+    raw: dict[int, Decimal] = {}
+    scale: dict[int, Decimal] = {}
+    every = [*years, years[-1] + 1]
+    for year in every:
+        if line.states.get(year) is not None:
+            continue
+        day = date(year + 1, 1, 1)
+        current = running.get(year, meter)
+        rows = by_meter[current.id]
+        before = next((row for row in reversed(rows) if row.read_on < day), None)
+        behind = next((row for row in rows if row.read_on >= day), None)
+        if before is not None and behind is not None:
+            if behind.value >= before.value:
+                slope = (behind.value - before.value) / (behind.read_on - before.read_on).days
+                raw[year], scale[year] = before.value + slope * (day - before.read_on).days, slope * YEAR_DAYS
+                guesses[year] = Guess(hint=f"zwischen den Ablesungen vom {fmt.day(before.read_on)} "
+                                           f"und {fmt.day(behind.read_on)}")
+            continue
+        # fortschreiben: Nach dem Jahresende gibt es in der ganzen Reihe keine Ablesung mehr
+        if (rate is None or last is None or last.read_on >= day or (day - last.read_on).days > FORECAST_DAYS
+                or (meter.removed_on is not None and meter.removed_on < day)):
+            continue
+        guesses[year], scale[year] = Guess(hint=forward, ahead=True), rate
+        if anchor is not None and current.id == meter.id:
+            raw[year] = anchor.value + rate * _years_between(since, day)
+    for year, value in raw.items():
+        guesses[year].state = _rounded(value, scale[year])
+    for year in every:
+        if line.used.get(year) is not None or year in line.gaps:
+            continue
+        guess, ends = guesses.get(year), []
+        for at in (year - 1, year):
+            state = line.states.get(at)
+            ends.append(state.value if state is not None else raw.get(at))
+        same = running.get(year, meter).id == running.get(year - 1, meter).id
+        if (year in raw or year - 1 in raw) and same and None not in ends and ends[1] >= ends[0]:
+            if guess is None:  # der Stand des Jahres ist gemessen, der des Vorjahrs geschätzt
+                guess = guesses[year] = Guess(hint=guesses[year - 1].hint, ahead=guesses[year - 1].ahead)
+            guess.used = _rounded(ends[1] - ends[0], scale.get(year, scale.get(year - 1)))
+        elif guess is not None and guess.ahead:
+            guess.used = _rounded(rate, rate)
+    return {year: guess for year, guess in guesses.items() if guess.state is not None or guess.used is not None}
+
+
 async def overview(conn: AsyncConnection, house_id: int, years: list[int]) -> list[Line]:
     """Je Zähler des Hauses (Reihenfolge wie listing): der Stand zum Ende jedes Jahres, also die Ablesung, die dem
     Jahreswechsel am nächsten liegt (± 45 Tage), der Verbrauch im Jahr (wie consumption, im Regelfall die Differenz
     zum Vorjahr) und die jüngste Ablesung.
 
     Eine Reihe aus Vorgängern und Nachfolger (Zählerwechsel) ist eine Zeile, die des aktuellen Zählers: Der Stand
-    zum Jahresende kommt von dem Zähler, der dann eingebaut war, der Verbrauch ist die Summe über die Reihe."""
+    zum Jahresende kommt von dem Zähler, der dann eingebaut war, der Verbrauch ist die Summe über die Reihe.
+
+    Wo ein Stand fehlt, steht in guess eine Schätzung (siehe _guesses), auch für das Jahr nach years. Sie gilt nur
+    der Übersicht: consumption und damit die Nebenkosten rechnen allein mit Ablesungen."""
     rows = await listing(conn, house_id)
     by_meter = await _by_meter(conn, [row.id for row in rows])
     lines = []
@@ -910,11 +1016,12 @@ async def overview(conn: AsyncConnection, house_id: int, years: list[int]) -> li
         line = Line(chain[0], {}, {}, next((by_meter[meter.id][-1] for meter in chain if by_meter[meter.id]), None),
                     chain[1:])
         swaps = _swaps(chain, by_meter)
+        running = {}
         for year in years:
             closing, after = date(year, 12, 31), date(year + 1, 1, 1)
             # der jüngste Zähler, der zum Jahresende schon lief (der älteste hat keinen Wechsel, mit dem er kam)
-            current = next((meter for meter in chain if swaps[meter.id][0] is None
-                            or swaps[meter.id][0].side(after, TOLERANCE_DAYS) == "new"), chain[-1])
+            current = running[year] = next((meter for meter in chain if swaps[meter.id][0] is None
+                                            or swaps[meter.id][0].side(after, TOLERANCE_DAYS) == "new"), chain[-1])
             line.states[year] = _nearest(by_meter[current.id], after, TOLERANCE_DAYS)
             parts = [usage for meter in reversed(chain)
                      if (usage := _usage(meter, by_meter[meter.id], date(year, 1, 1), closing, TOLERANCE_DAYS,
@@ -925,6 +1032,8 @@ async def overview(conn: AsyncConnection, house_id: int, years: list[int]) -> li
                 line.gaps[year] = ", ".join(usage.gap for usage in parts if usage.gap)
             if any(usage.hint for usage in parts):
                 line.hints[year] = "; ".join(usage.hint for usage in parts if usage.hint)
+        if years:
+            line.guess = _guesses(line, running, by_meter, years)
         lines.append(line)
     return lines
 

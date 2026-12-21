@@ -139,13 +139,15 @@
       {% for s in chart.series %}
       <g class="multi-series k{{ s.slot }}" data-key="{{ s.key }}" :class="{ 'is-on': cur === $el.dataset.key, 'is-off': cur !== null && cur !== $el.dataset.key }">
         {% for part in s.parts %}<path class="multi-fill" fill="url(#fill-{{ uid }}-{{ s.slot }})" d="{{ part.fill }}"/><path class="multi-line" d="{{ part.line }}"/>{% endfor %}
+        {# geschätzte Werte: gestrichelt, ohne Fläche #}
+        {% for part in s.soft %}<path class="multi-line multi-guess" d="{{ part.line }}"/>{% endfor %}
       </g>
       {% endfor %}
       {# die Trefferflächen über allen Linien: breiter als die Linie selbst #}
-      {% for s in chart.series %}{% for part in s.parts %}<path class="multi-hit" d="{{ part.line }}" data-key="{{ s.key }}" @mouseenter="on = $el.dataset.key" @mouseleave="on = null" @click="pin = pin === $el.dataset.key ? null : $el.dataset.key"/>{% endfor %}{% endfor %}
+      {% for s in chart.series %}{% for part in s.parts + s.soft %}<path class="multi-hit" d="{{ part.line }}" data-key="{{ s.key }}" @mouseenter="on = $el.dataset.key" @mouseleave="on = null" @click="pin = pin === $el.dataset.key ? null : $el.dataset.key"/>{% endfor %}{% endfor %}
     </svg>
     {% for s in chart.series %}
-    <div class="multi-dots k{{ s.slot }}" data-key="{{ s.key }}" x-show="cur === $el.dataset.key" x-cloak>{% for point in s.points %}<span class="mini-dot" style="left: {{ point.x }}%; bottom: {{ point.bottom }}%"></span>{% endfor %}</div>
+    <div class="multi-dots k{{ s.slot }}" data-key="{{ s.key }}" x-show="cur === $el.dataset.key" x-cloak>{% for point in s.points %}<span class="mini-dot" style="left: {{ point.x }}%; bottom: {{ point.bottom }}%"></span>{% endfor %}{% for point in s.guesses %}<span class="mini-dot mini-dot-guess" style="left: {{ point.x }}%; bottom: {{ point.bottom }}%"></span>{% endfor %}</div>
     {# der Endpunkt steht immer da: Dort liest man ab, wie weit die Reihe gekommen ist #}
     {% if s.points %}<span class="mini-dot mini-dot-end k{{ s.slot }}" data-key="{{ s.key }}" :class="{ 'is-off': cur !== null && cur !== $el.dataset.key }" style="left: {{ s.points[-1].x }}%; bottom: {{ s.points[-1].bottom }}%"></span>{% endif %}
     {% endfor %}

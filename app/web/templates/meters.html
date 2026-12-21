@@ -51,7 +51,7 @@
 {% else %}
 {% if trend %}
 <section class="card mt-5 p-6" x-data="icSeries">
-  <div class="flex flex-wrap items-baseline justify-between gap-3"><h2 class="heading text-lg">Zählerstände im Verlauf</h2><p class="text-sm text-muted">Stand zum Jahresende · {{ trend.first }} bis {{ trend.last }}</p></div>
+  <div class="flex flex-wrap items-baseline justify-between gap-3"><h2 class="heading text-lg">Zählerstände im Verlauf</h2><p class="text-sm text-muted">Stand zum Jahresende · {{ trend.first }} bis {{ trend.last }}{% if trend.ahead %} · Prognose {{ trend.ahead }}{% endif %}</p></div>
   {# eine Zeile: die Farben der Wohnungen, oder die Stände des gewählten Zählers #}
   <div class="mt-3 flex min-h-10 items-center text-sm text-muted">
     <div class="legend" x-show="cur === null">{% for slot, name in trend.places %}<span class="k{{ slot }} inline-flex items-center gap-1.5"><span class="key" style="background: currentColor"></span><span class="text-muted">{{ name }}</span></span>{% endfor %}</div>
@@ -79,7 +79,7 @@
       {% endfor %}
     </div>
     {% endfor %}
-    <p class="mt-2 text-xs text-muted">Ø: Zuwachs pro Jahr als Zahl und in Prozent des Stands.</p>
+    <p class="mt-2 text-xs text-muted">Ø: Zuwachs pro Jahr als Zahl und in Prozent des Stands.{% if trend.guessed %} Gestrichelt: geschätzt.{% endif %}</p>
   </div>
 </section>
 {% endif %}
@@ -88,27 +88,34 @@
   <div class="table-wrap">
     <table class="data-table">
       <caption class="sr-only">Stand zum Jahresende, darunter der Verbrauch im Jahr</caption>
-      <thead><tr><th>Zähler</th><th class="max-md:hidden">Nummer</th>{% for year in years %}<th class="num {{ 'max-md:hidden' if loop.revindex > 2 }}">{{ year }}</th>{% endfor %}<th class="num">Letzte Ablesung</th></tr></thead>
+      {# am Telefon stehen zwei Spalten mit Jahren da: die letzten beiden, mit Prognose das letzte und sie #}
+      {% set narrow = 1 if ahead else 2 %}
+      <thead><tr><th>Zähler</th><th class="max-md:hidden">Nummer</th>{% for year in years %}<th class="num {{ 'max-md:hidden' if loop.revindex > narrow }}">{{ year }}</th>{% endfor %}{% if ahead %}<th class="num">Prognose {{ ahead }}</th>{% endif %}<th class="num">Letzte Ablesung</th></tr></thead>
       <tbody>
         {% for line in lines %}
         {% set m = line.meter %}
         {% if loop.changed(m.unit_id) %}
-        <tr><td colspan="{{ years | length + 3 }}" class="font-heading font-semibold">{% if m.unit_id %}<a class="hover:underline" {{ place(m.house_id, m.unit_id) }}>{{ m.unit_label }}</a>{% else %}Haus{% endif %}</td></tr>
+        <tr><td colspan="{{ years | length + (4 if ahead else 3) }}" class="font-heading font-semibold">{% if m.unit_id %}<a class="hover:underline" {{ place(m.house_id, m.unit_id) }}>{{ m.unit_label }}</a>{% else %}Haus{% endif %}</td></tr>
         {% endif %}
         <tr class="{{ 'opacity-60' if m.removed_on }}">
           <td><a class="row-link" href="/zaehler/{{ m.id }}">{{ meter_title(m) }}</a><span class="block text-xs text-muted">{{ m.unit }}{% if m.number %}<span class="md:hidden"> · Nr. {{ m.number }}</span>{% endif %}{% if m.removed_on %} · ausgebaut {{ m.removed_on | day }}{% endif %}{% if line.note %} · {{ line.note }}{% endif %}{% for year, gap in line.gaps.items() if year not in years %} · <span class="text-warning" title="{{ line.hints[year] }}">{{ gap }}</span>{% endfor %}</span></td>
           <td class="max-md:hidden">{{ m.number }}</td>
           {% for year in years %}
           {% set state = line.states[year] %}
-          <td class="num {{ 'max-md:hidden' if loop.revindex > 2 }}" {% if state %}title="abgelesen am {{ state.read_on | day }}"{% endif %}>{{ state.value | stand if state else "–" }}{% if line.used[year] is not none %}<span class="block text-xs text-muted">{{ line.used[year] | stand }}</span>{% elif line.gaps.get(year) %}<span class="block text-xs text-warning" title="{{ line.hints[year] }}">{{ line.gaps[year] }}</span>{% endif %}</td>
+          {% set guess = line.guess.get(year) %}
+          <td class="num {{ 'max-md:hidden' if loop.revindex > narrow }}" {% if state %}title="abgelesen am {{ state.read_on | day }}"{% elif guess %}title="geschätzt · {{ guess.hint }}"{% endif %}>{% if state %}{{ state.value | stand }}{% elif guess and guess.state is not none %}<span class="text-muted">≈ {{ guess.state | stand }}</span>{% else %}–{% endif %}{% if line.used[year] is not none %}<span class="block text-xs text-muted">{{ line.used[year] | stand }}</span>{% elif guess and guess.used is not none %}<span class="block text-xs text-muted" title="geschätzt · {{ guess.hint }}">≈ {{ guess.used | stand }}</span>{% elif line.gaps.get(year) %}<span class="block text-xs text-warning" title="{{ line.hints[year] }}">{{ line.gaps[year] }}</span>{% endif %}</td>
           {% endfor %}
+          {% if ahead %}
+          {% set guess = line.guess.get(ahead) %}
+          <td class="num text-muted" {% if guess %}title="{{ guess.hint }}"{% endif %}>{% if guess %}{% if guess.state is not none %}≈ {{ guess.state | stand }}{% else %}–{% endif %}{% if guess.used is not none %}<span class="block text-xs">≈ {{ guess.used | stand }}</span>{% endif %}{% endif %}</td>
+          {% endif %}
           <td class="num">{% if line.last %}{{ line.last.value | stand }}<span class="block text-xs text-muted">{{ line.last.read_on | day }}</span>{% else %}–{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-  <p class="border-t border-line px-6 py-3 text-xs text-muted">Stand zum Jahresende, darunter der Verbrauch im Jahr.</p>
+  <p class="border-t border-line px-6 py-3 text-xs text-muted">Stand zum Jahresende, darunter der Verbrauch im Jahr.{% if guessed %} ≈ geschätzt: zwischen zwei Ablesungen, danach mit dem Mittel der letzten drei Jahre.{% endif %}</p>
   {% else %}
   <p class="empty p-6">Noch kein Zähler angelegt.</p>
   {% endif %}

@@ -1455,6 +1455,10 @@
     vector-effect: non-scaling-stroke;
     transition: opacity 0.12s;
   }
+  /* geschätzte Werte: gestrichelt (die Strichlänge zählt wie die Breite in Bildpunkten) */
+  .multi-guess {
+    stroke-dasharray: 1 6;
+  }
   /* die Füllung selbst (ein Verlauf) setzt die Vorlage als Attribut */
   .multi-fill {
     stroke: none;
@@ -1497,6 +1501,11 @@
     border-radius: 9999px;
     background: currentColor;
     box-shadow: 0 0 0 2px var(--ic-surface);
+  }
+  /* geschätzter Punkt: ein Ring statt einer Scheibe */
+  .mini-dot-guess {
+    background: var(--ic-surface);
+    box-shadow: inset 0 0 0 2px currentColor, 0 0 0 2px var(--ic-surface);
   }
   .mini-dot-end {
     pointer-events: none;

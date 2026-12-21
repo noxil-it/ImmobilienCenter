@@ -1,5 +1,20 @@
 # ImmobilienCenter – Änderungen
 
+## 0.12.0 (21.12.2026)
+
+- Zähler: Schätzung und Prognose in der Übersicht. Hinter den Jahren steht die Spalte „Prognose“ für das nächste
+  Jahresende: der erwartete Stand, darunter der erwartete Verbrauch. Fortgeschrieben wird ab der jüngsten Ablesung
+  mit dem mittleren Verbrauch der letzten drei Jahre, für die sich einer ergibt; eine Ablesung im laufenden Jahr
+  zählt mit, dann kommt nur der Rest des Jahres dazu. Ausgebaute Zähler und Zähler ohne gemessenen Verbrauch
+  bekommen keine Prognose, weiter als zwei Jahre über die letzte Ablesung reicht sie nicht
+- Fehlt in einem Jahr der Übersicht der Stand zum Jahresende, liegt aber eine Ablesung davor und eine danach, steht
+  dort der Stand auf der Geraden dazwischen, mit dem Verbrauch, der sich daraus ergibt. Geschätzte Werte tragen
+  ein „≈“ und sind blasser; der Zeiger nennt, woraus geschätzt ist. Fehlt nach einem Zählerwechsel der Ausbau- oder
+  Einbaustand, bleibt der Hinweis stehen: Dort ist der Stand nachzutragen
+- Im Diagramm „Zählerstände im Verlauf“ führen gestrichelte Linien zu den geschätzten Ständen und zur Prognose;
+  Durchschnitt und Zuwachs rechnen weiter nur mit gemessenen Ständen
+- Die Schätzung gilt nur der Übersicht: Nebenkosten und CSV-Export rechnen und nennen allein Ablesungen
+
 ## 0.11.2 (21.12.2026)
 
 Folge der Sicherheitsprüfung aus 0.11.1. An Aussehen und Bedienung ändert sich nichts.

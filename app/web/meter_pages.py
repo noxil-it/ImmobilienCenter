@@ -51,6 +51,12 @@ async def _table(conn, house_id: int, count: int, today: date) -> tuple[list[int
     return years, lines
 
 
+def _ahead(years: list[int], lines: list) -> int | None:
+    """Das Jahr der Prognose: das nach den Jahren der Übersicht, wenn sich für einen Zähler eine ergibt."""
+    year = years[-1] + 1 if years else None
+    return year if year and any(year in line.guess for line in lines) else None
+
+
 def _signed_amount(value: Decimal, unit: str) -> str:
     """Zuwachs als Zahl mit Vorzeichen und Einheit: +1,25 m³, −130 kWh. Je größer die Zahl, desto weniger Stellen."""
     size = abs(value)
@@ -109,41 +115,53 @@ ROW_TILES = 3  # so viele Diagramme stehen ungeteilt in einer Reihe
 PLACE_SLOTS = 8  # so viele Wohnungen bekommen eine eigene Farbe (--ic-s1 … --ic-s8), weitere sind grau wie das Haus
 
 
-def _stands(line, span: list[int]) -> tuple[list, set[int]]:
-    """Die Stände des Zählers zum Ende der Jahre und die Stellen, an denen die Reihe neu ansetzt: Dort passt der
-    Unterschied der Stände nicht zum Verbrauch des Jahres – der Zähler wurde gewechselt, der Stand beginnt neu."""
-    values = [line.states[year].value if line.states.get(year) else None for year in span]
+def _stands(line, span: list[int]) -> tuple[list, set[int], set[int]]:
+    """Die Stände des Zählers zum Ende der Jahre, die Stellen, an denen die Reihe neu ansetzt, und die Stellen, deren
+    Stand geschätzt ist (line.guess). Die Reihe setzt neu an, wo der Unterschied der Stände nicht zum Verbrauch des
+    Jahres passt – der Zähler wurde gewechselt, der Stand beginnt neu."""
+    values, guessed = [], set()
+    for index, year in enumerate(span):
+        state, guess = line.states.get(year), line.guess.get(year)
+        if state is None and guess is not None and guess.state is not None:
+            guessed.add(index)
+        values.append(state.value if state else guess.state if guess else None)
     breaks = set()
     for index in range(1, len(span)):
-        used = line.used[span[index]]
+        used, guess = line.used.get(span[index]), line.guess.get(span[index])
+        if used is None and guess is not None:
+            used = guess.used
         if values[index] is None or values[index - 1] is None or used is None:
             continue
         if abs((values[index] - values[index - 1]) - used) > max(abs(used) * RATE_TOLERANCE, Decimal(1)):
             breaks.add(index)
-    return values, breaks
+    return values, breaks, guessed
 
 
-def _trends(years: list[int], lines: list) -> dict | None:
+def _trends(years: list[int], lines: list, ahead: int | None = None) -> dict | None:
     """Die Zählerstände des Hauses im Verlauf über die Jahre der Übersicht – dieselben Zahlen wie in der Tabelle.
     Je Zählerart ein kleines Diagramm (tiles), die Zähler des Hauses getrennt von denen der Wohnungen: So teilen
     sich nur Zähler eine Achse, die sich vergleichen lassen – ein Hauptzähler drückt die Wohnungen nicht an den
     Boden, m³ und kWh stehen nie auf einer Achse. Die Farbe gehört zur Wohnung, in jedem Diagramm dieselbe; die
     Zähler des Hauses sind grau. rows: die Diagramme in Reihen, wie sie nebeneinander stehen.
-    Die Jahre beginnen ein Jahr vor dem ersten, in dem sich für irgendeinen Zähler ein Verbrauch ergibt."""
+    Die Jahre beginnen ein Jahr vor dem ersten, in dem sich für irgendeinen Zähler ein Verbrauch ergibt.
+    ahead: das Jahr der Prognose, es steht als letztes auf der Achse. Geschätzte Stände sind gestrichelt verbunden;
+    Durchschnitt und Zuwachs rechnen nur mit gemessenen."""
     known = [year for year in years if any(line.used[year] is not None for line in lines)]
     span = [year for year in years if known and year >= known[0] - 1]
     if len(span) < 2:
         return None
+    axis = [*span, ahead] if ahead else span
     # die Farbe hängt an der Wohnung, nicht daran, welche ihrer Zähler gerade einen Verlauf haben
     slots: dict[int, int] = {}
     for line in lines:
         if line.meter.unit_id is not None and line.meter.unit_id not in slots:
             slots[line.meter.unit_id] = len(slots) + 1 if len(slots) < PLACE_SLOTS else 0
-    series, groups, places = [], {}, {}
+    series, groups, places, marks = [], {}, {}, set()
     for line in lines:
-        values, breaks = _stands(line, span)
+        values, breaks, guessed = _stands(line, axis)
         if sum(value is not None for value in values) < 2:
             continue
+        marks |= guessed
         meter = line.meter
         grown = _growth(line, span)
         amount, rate = _average(line, *grown) if grown else ("", "")
@@ -154,23 +172,23 @@ def _trends(years: list[int], lines: list) -> dict | None:
                          or meters.KINDS[meter.kind][0],
                 "amount": amount, "rate": rate,
                 "total": f"{_signed_amount(grown[1][-1][1], meter.unit)} seit Ende {grown[0]}" if grown else "",
-                "states": [(year, meters.stand(value)) for year, value in zip(span, values, strict=True)]}
+                "states": [(year, ("≈ " if index in guessed else "") + meters.stand(value))
+                           for index, (year, value) in enumerate(zip(axis, values, strict=True))]}
         series.append(item)
-        groups.setdefault((meter.unit_id is not None, meter.kind, meter.unit), []).append((item, values, breaks))
+        groups.setdefault((meter.unit_id is not None, meter.kind, meter.unit), []).append((item, values, breaks, guessed))
         places.setdefault(meter.unit_label or "Haus", slot)
     if not series:
         return None
     order = list(meters.KINDS)
     tiles = []
     for (flats, kind, unit), rows in sorted(groups.items(), key=lambda pair: (pair[0][0], order.index(pair[0][1]))):
-        chart = charts.lines([str(year) for year in span], [(item["key"], values, breaks) for item, values, breaks in rows],
-                             zero=False)
-        by_id = {item["key"]: item for item, _, _ in rows}
+        chart = charts.lines([str(year) for year in axis], [(item["key"], *rest) for item, *rest in rows], zero=False)
+        by_id = {item["key"]: item for item, *_ in rows}
         for drawn in chart["series"]:
             drawn["slot"] = by_id[drawn["key"]]["slot"]
         chart["slots"] = sorted({drawn["slot"] for drawn in chart["series"]})
         tiles.append({"title": meters.KINDS[kind][0], "where": "Wohnungen" if flats else "Haus", "unit": unit,
-                      "chart": chart, "items": [item for item, _, _ in rows]})
+                      "chart": chart, "items": [item for item, *_ in rows]})
     # bis zu drei Diagramme stehen in einer Reihe; mehr teilen sich auf: oben das Haus, darunter die Wohnungen
     if len(tiles) <= ROW_TILES:
         rows = [tiles]
@@ -178,6 +196,7 @@ def _trends(years: list[int], lines: list) -> dict | None:
         rows = [row for row in ([tile for tile in tiles if tile["where"] == "Haus"],
                                 [tile for tile in tiles if tile["where"] != "Haus"]) if row]
     return {"rows": rows, "series": series, "first": span[0], "last": span[-1],
+            "ahead": ahead if ahead and len(axis) - 1 in marks else None, "guessed": bool(marks),
             "places": [(slot, place) for place, slot in places.items()]}
 
 
@@ -192,8 +211,10 @@ async def meter_overview(request: Request, session: Reader, haus: OptInt = None,
         if haus is not None and house is None:
             raise HTTPException(404, "Dieses Haus gibt es nicht.")
         years, lines = await _table(conn, haus, jahre or YEARS, today) if house else ([], [])
+    ahead = _ahead(years, lines)
     return await render(request, "meters.html", {
-        "houses": houses, "house": house, "years": years, "lines": lines, "trend": _trends(years, lines),
+        "houses": houses, "house": house, "years": years, "lines": lines, "trend": _trends(years, lines, ahead),
+        "ahead": ahead, "guessed": any(year in line.guess for line in lines for year in (*years, ahead)),
         "filters": {"haus": haus, "jahre": len(years) if len(years) != YEARS else None}},
         session=session, active="meters")
 
