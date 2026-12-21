@@ -21,6 +21,12 @@ MIN_TEXT = 24  # weniger Zeichen auf einer PDF-Seite: vermutlich ein Scan
 THUMB_WIDTH = 560
 OCR_SCALE = 2.0
 PAGE_CHARS = 200_000
+# Grenzen für die ganze Datei: Eine kleine Tabelle mit tausenden Blättern ergäbe sonst hunderte Megabyte Text.
+# Was darüber hinausgeht, bleibt ohne Text; die Zahl der Seiten stimmt weiter.
+TOTAL_CHARS = 10_000_000
+MAX_PAGES = 20_000
+# Pillow erkennt das Format am Inhalt, nicht an der Endung: nur die Formate lesen, die IMAGE_EXTS nennt
+IMAGE_FORMATS = ["JPEG", "PNG", "TIFF", "BMP", "GIF", "WEBP"]
 
 
 def clean(text: str) -> str:
@@ -94,7 +100,7 @@ def read_pdf(path: str, thumb: str, ocr: bool, langs: str, max_ocr_pages: int) -
 def read_image(path: str, thumb: str, ocr: bool, langs: str) -> dict:
     from PIL import Image, ImageOps
 
-    with Image.open(path) as image:
+    with Image.open(path, formats=IMAGE_FORMATS) as image:
         image = ImageOps.exif_transpose(image)
         save_thumb(image, thumb)
         text = clean(ocr_image(image, langs)) if ocr else ""
@@ -120,8 +126,10 @@ def read_xlsx(path: str) -> dict:
 
 
 def _xlsx_pages(book) -> dict:
-    pages = []
+    pages, total = [], 0
     for sheet in book.worksheets:
+        if total > TOTAL_CHARS or len(pages) >= MAX_PAGES:
+            break
         lines = [sheet.title]
         for row in sheet.iter_rows(values_only=True):
             cells = [str(cell) for cell in row if cell is not None and str(cell).strip()]
@@ -130,6 +138,7 @@ def _xlsx_pages(book) -> dict:
             if sum(len(line) for line in lines) > PAGE_CHARS:
                 break
         pages.append(clean("\n".join(lines)))
+        total += len(pages[-1])
     return {"pages": pages, "count": len(pages), "ocr": False, "skipped": ""}
 
 
@@ -164,8 +173,10 @@ def read_odf(path: str, ext: str) -> dict:
         root = ElementTree.fromstring(archive.read(info))  # noqa: S314 - eigener Prozess mit Zeitgrenze, expat ohne DTD-Abruf
     text_ns, table_ns = f"{{{_ODF['text']}}}", f"{{{_ODF['table']}}}"
     if ext == "ods":
-        pages = []
+        pages, total = [], 0
         for sheet in root.iter(f"{table_ns}table"):
+            if total > TOTAL_CHARS or len(pages) >= MAX_PAGES:
+                break
             lines, size = [sheet.get(f"{table_ns}name") or ""], 0
             for row in sheet.iter(f"{table_ns}table-row"):
                 cells = [" ".join(_odf_text(p) for p in cell.iter(f"{text_ns}p")).strip()
@@ -177,6 +188,7 @@ def read_odf(path: str, ext: str) -> dict:
                 if size > PAGE_CHARS:
                     break
             pages.append(clean("\n".join(lines)))
+            total += len(pages[-1])
         return {"pages": pages, "count": len(pages), "ocr": False, "skipped": ""}
     lines = [_odf_text(node) for node in root.iter() if node.tag in (f"{text_ns}p", f"{text_ns}h")]
     return {"pages": [clean("\n".join(line for line in lines if line.strip()))], "count": 1, "ocr": False, "skipped": ""}
@@ -210,14 +222,26 @@ def extract(path: str, ext: str, thumb: str, ocr: bool, langs: str, max_ocr_page
     return {"pages": [], "count": 0, "ocr": False, "skipped": "Dateityp ohne Text"}
 
 
+def bounded(pages: list[str]) -> list[str]:
+    """Die Seiten mit den Grenzen für die ganze Datei: höchstens MAX_PAGES, und Text nur, bis TOTAL_CHARS erreicht
+    sind. Die Seiten danach bleiben leer stehen, damit die Nummern der übrigen stimmen."""
+    kept, total = [], 0
+    for page in pages[:MAX_PAGES]:
+        page = page if total < TOTAL_CHARS else ""
+        total += len(page)
+        kept.append(page)
+    return kept
+
+
 def main(argv: list[str]) -> int:
     path, ext, result_path, thumb, ocr, langs, max_pages = argv
     try:
         result = extract(path, ext, thumb, ocr == "1", langs, int(max_pages))
+        result["pages"] = bounded(result.get("pages") or [])
     except Exception as exc:  # noqa: BLE001 - die Meldung steht danach am Dokument
         result = {"pages": [], "count": 0, "ocr": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
     with open(result_path, "w", encoding="utf-8") as handle:
-        json.dump(result, handle)
+        json.dump(result, handle, ensure_ascii=False)
     return 0
 
 

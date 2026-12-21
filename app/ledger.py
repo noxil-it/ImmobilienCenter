@@ -397,13 +397,14 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, scope: Scope, b
     return booking_id
 
 
-async def parts(conn: AsyncConnection, row) -> list:
-    """Die anderen Buchungen, die aus demselben Beleg aufgeteilt wurden."""
-    head = row.split_of or row.id
+async def parts(conn: AsyncConnection, row, *, scope: Scope) -> list:
+    """Die anderen Buchungen, die aus demselben Beleg aufgeteilt wurden, soweit sie zu den Häusern des Benutzers
+    gehören (ein Teil kann nachträglich in ein anderes Haus gewandert sein)."""
+    params: dict = {"head": row.split_of or row.id, "id": row.id}
     return (await conn.execute(text(
         "SELECT b.id, b.category, b.amount, b.label, b.document_page, c.name AS cost_type FROM bookings b "
         "LEFT JOIN cost_types c ON c.id = b.cost_type_id WHERE (b.split_of = :head OR b.id = :head) AND b.id <> :id "
-        "ORDER BY b.id"), {"head": head, "id": row.id})).all()
+        f"AND {scope.where('b.house_id', params)} ORDER BY b.id"), params)).all()
 
 
 async def documents(conn: AsyncConnection, booking_id: int, *, scope: Scope) -> list:

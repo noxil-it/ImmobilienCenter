@@ -9,7 +9,7 @@
   </div>
   {% if closed %}<span class="badge badge-ok">festgehalten {{ statement.finalized_at | day }}</span>{% endif %}
 </header>
-<form method="post" action="/nebenkosten/{{ statement.id }}/nacherfassen" class="card mt-6" x-data="{ join: {{ joined | tojson | forceescape }} }">
+<form method="post" action="/nebenkosten/{{ statement.id }}/nacherfassen" class="card mt-6" x-data="icJoin" data-config="{{ {'join': joined} | tojson | forceescape }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Ergebnis wie verschickt</h2></div>
   <div class="table-wrap">
@@ -20,8 +20,8 @@
       {% set tenant = s.lease_id is not none %}
       {# die Zeile eines Vormieters ruht, solange der Nachmieter „mit Vormieter“ abgerechnet wird #}
       {% set rests = [] %}{% for other in rows if other.previous and other.previous.lease_id == s.lease_id and tenant %}{% if rests.append(other.key) %}{% endif %}{% endfor %}
-      {% set off = (":disabled=\"join['" ~ rests[0] ~ "']\"") if rests and can else ("disabled" if not can else "") %}
-      <tbody class="border-b border-line last:border-0 max-sm:block max-sm:px-6 max-sm:py-4" {% if rests %}:class="join['{{ rests[0] }}'] && 'opacity-50'"{% endif %}>
+      {% set off = ':disabled="joined()"' if rests and can else ("disabled" if not can else "") %}
+      <tbody class="border-b border-line last:border-0 max-sm:block max-sm:px-6 max-sm:py-4" {% if rests %}data-rest="{{ rests[0] }}" :class="joined() && 'opacity-50'"{% endif %}>
         <tr class="!border-0 [&>td]:!border-b-0 max-sm:grid max-sm:grid-cols-2 max-sm:gap-x-3 max-sm:gap-y-2">
           <td class="!pb-1 max-sm:!px-0 max-sm:!py-0"><a class="row-link" {{ place(statement.house_id, s.unit_id, "?tab=nebenkosten") }}>{{ s.unit_label }}</a></td>
           <td class="!pb-1 max-sm:!px-0 max-sm:!py-0">{% if tenant %}{{ r.tenant if r and r.also_lease_id and names else s.tenant }}{% else %}<span class="text-muted">Leerstand</span>{% endif %}{% if s.days != (statement.period_end - statement.period_start).days + 1 %}<span class="block text-xs text-muted">{{ s.start | day }} – {{ s.end | day }}</span>{% endif %}</td>
@@ -39,7 +39,7 @@
               {% if tenant %}<label class="flex items-center gap-2 text-muted">Neue Vorauszahlung <input class="input-cell num w-24" name="new_{{ k }}" value="{{ r.advance_new | input_amount if r and r.advance_new }}" inputmode="decimal" aria-label="Neue Vorauszahlung je Monat, {{ s.tenant }}" {{ off | safe }}></label>{% endif %}
               {% if can and picking %}<select class="input-cell w-auto max-w-72 min-w-44" name="doc_{{ k }}" aria-label="Abrechnung, {{ s.tenant }}" {{ off | safe }}><option value="">kein Dokument</option>{% for d in documents if d.unit_id is none or d.unit_id == s.unit_id %}<option value="{{ d.id }}" {{ "selected" if r and r.document_id == d.id }}>{{ d.name }}</option>{% endfor %}</select>{% elif r and r.document_id in linked %}<a class="link" href="{{ doc_href(r.document_id, statement.house_id) }}" target="_blank" rel="noopener">{{ linked[r.document_id] }}</a>{% endif %}
               {% if tenant %}<label class="flex items-center gap-2"><input type="checkbox" name="open_{{ k }}" value="1" {{ "checked" if r and r.open }} {{ off | safe }}>Nachzahlung offen</label>{% endif %}
-              {% if row.previous %}<label class="flex items-center gap-2"><input type="checkbox" name="join_{{ k }}" value="1" x-model="join['{{ k }}']" {{ "disabled" if not can }}>ein Ergebnis mit {{ row.previous.tenant }}</label>{% endif %}
+              {% if row.previous %}<label class="flex items-center gap-2"><input type="checkbox" name="join_{{ k }}" value="1" data-key="{{ k }}" x-model="join[$el.dataset.key]" {{ "disabled" if not can }}>ein Ergebnis mit {{ row.previous.tenant }}</label>{% endif %}
             </div>
           </td>
         </tr>

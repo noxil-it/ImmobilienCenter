@@ -12,6 +12,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 CONNECT_TIMEOUT_S = 10
+# So lange wartet eine Anfrage auf die Antwort des Servers. Die Bibliothek wartet von sich aus ohne Frist: Ein Server,
+# der die Verbindung hält und nicht mehr antwortet, hielte sonst den Indexer und jede Anfrage dorthin für immer auf.
+READ_TIMEOUT_S = 60
+# SMB_ENCRYPT=true: nur verschlüsselte Verbindungen (SMB 3). App und Indexer setzen es beim Start aus den Einstellungen.
+# Ohne das ist die Übertragung signiert, aber nicht verschlüsselt, solange der Server es nicht selbst verlangt.
+REQUIRE_ENCRYPTION = False
 # andere Programme dürfen die Datei gleichzeitig offen haben, auch zum Schreiben (z. B. Office)
 SHARE_ACCESS = "rwd"
 
@@ -54,8 +60,9 @@ class SmbTarget:
 
     def _auth(self) -> dict:
         user = f"{self.domain}\\{self.username}" if self.domain and self.username else self.username
-        return {"username": user or None, "password": self.password or None, "port": self.port,
+        auth = {"username": user or None, "password": self.password or None, "port": self.port,
                 "connection_timeout": CONNECT_TIMEOUT_S}
+        return {**auth, "encrypt": True} if REQUIRE_ENCRYPTION else auth
 
 def safe_parts(relative: str) -> list[str]:
     """Relativer Pfad mit "/" in Bestandteile; nichts darf aus der Freigabe herausführen."""
@@ -79,6 +86,8 @@ def describe(exc: Exception) -> str:
         (("STATUS_ACCESS_DENIED", "Permission denied"), "Kein Zugriff: Dem Konto fehlt hier das Recht."),
         (("Failed to connect", "timed out", "Connection refused", "Name or service not known", "No route to host",
           "Temporary failure in name resolution"), "Der Server ist nicht erreichbar."),
+        (("Connection timeout of",), "Der Server antwortet nicht."),
+        (("encryption",), "Der Server bietet keine verschlüsselte Verbindung (SMB_ENCRYPT)."),
     ]
     for needles, message in checks:
         if any(n.lower() in text.lower() for n in needles):
@@ -89,7 +98,29 @@ def describe(exc: Exception) -> str:
 def _client():
     import smbclient
 
+    _limit_waiting()
     return smbclient
+
+
+def _limit_waiting() -> None:
+    """Jeder Anfrage an den Server eine Frist geben (READ_TIMEOUT_S). smbprotocol wartet ohne Angabe ohne Ende, und
+    smbclient reicht keine Frist durch; deshalb bekommt Connection.receive hier eine Vorgabe. Nach der Frist kommt
+    eine SMBException („Connection timeout of …“), die describe() übersetzt."""
+    import functools
+
+    from smbprotocol.connection import Connection
+
+    if getattr(Connection.receive, "ic_deadline", False):
+        return
+    original = Connection.receive
+
+    @functools.wraps(original)
+    def receive(self, request, wait=True, timeout=None, resolve_symlinks=True):
+        return original(self, request, wait=wait, timeout=READ_TIMEOUT_S if timeout is None else timeout,
+                        resolve_symlinks=resolve_symlinks)
+
+    receive.ic_deadline = True
+    Connection.receive = receive
 
 
 @dataclass(frozen=True)

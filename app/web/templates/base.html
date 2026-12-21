@@ -10,19 +10,18 @@
   <link rel="manifest" href="/static/manifest.webmanifest">
   <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-  {# Farbmodus vor dem ersten Zeichnen setzen: Wahl aus dem Benutzerprofil, sonst die im Browser gemerkte, sonst das System #}
-  <script>(function(){var p={{ theme_pref | tojson }},d=document.documentElement;try{if(p)localStorage.setItem("ic-theme",p);else p=localStorage.getItem("ic-theme")}catch(e){}if(p!=="light"&&p!=="dark")p="system";d.dataset.themePref=p;d.dataset.theme=p==="system"?(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):p})()</script>
-  {# Seitenleiste eingeklappt? Der Browser merkt es sich; gesetzt vor dem ersten Zeichnen, damit sie nicht erst breit aufblitzt #}
-  {% if user %}<script>try{if(localStorage.getItem("ic-side")==="schmal")document.documentElement.dataset.side="schmal"}catch(e){}</script>{% endif %}
-  <script src="/static/js/theme.js?v={{ v }}"></script>
+  {# Vor dem ersten Zeichnen (ohne defer): Farbmodus – Wahl aus dem Benutzerprofil, sonst die im Browser gemerkte,
+     sonst das System – und, wenn jemand angemeldet ist, die eingeklappte Seitenleiste. Die Content-Security-Policy
+     lässt kein Skript in der Seite zu: Die Angaben stehen als data-Attribute am Skript. #}
+  <script src="/static/js/theme.js?v={{ v }}" data-theme-pref="{{ theme_pref or '' }}"{% if user %} data-side{% endif %}></script>
   <link rel="stylesheet" href="/static/css/app.css?v={{ v }}">
   <script defer src="/static/js/app.js?v={{ v }}"></script>
-  <script defer src="/static/vendor/alpine-3.17.5.min.js"></script>
+  <script defer src="/static/vendor/alpine-csp-3.17.5.min.js"></script>
   {% block head %}{% endblock %}
 </head>
 <body class="font-sans antialiased">
   <a href="#inhalt" class="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-[60] focus:rounded focus:bg-surface focus:px-3 focus:py-2 focus:text-fg">Zum Inhalt springen</a>
-  <div class="flex min-h-screen flex-col md:flex-row" {% if user %}x-data="{ menu: false }" @keydown.escape.window="menu = false" x-effect="document.documentElement.classList.toggle('menu-open', menu)"{% endif %}>
+  <div class="flex min-h-screen flex-col md:flex-row" {% if user %}x-data="icShell" @keydown.escape.window="menu = false" x-effect="mark()"{% endif %}>
 
     {% if user %}
     {# Handybreite: schmale Leiste oben mit Suche und Hinweisen; das Menü öffnet „Mehr“ in der Leiste unten #}
@@ -83,10 +82,10 @@
         <div class="side-foot flex items-center justify-between gap-2">
           <div x-data="icTheme" role="radiogroup" aria-label="Farbmodus" class="side-theme flex rounded-lg border border-side-line p-0.5">
             {% for key, label in (("system", "wie das System"), ("light", "Hell"), ("dark", "Dunkel")) %}
-            <button type="button" role="radio" :aria-checked="(pref === '{{ key }}').toString()" @click="choose('{{ key }}')"
+            <button type="button" role="radio" data-pref="{{ key }}" :aria-checked="(pref === $el.dataset.pref).toString()" @click="choose($el.dataset.pref)"
                     title="Farbmodus: {{ label }}" aria-label="Farbmodus: {{ label }}"
                     class="flex h-8 w-9 items-center justify-center rounded-md text-side-muted hover:text-side-fg"
-                    :class="{ 'bg-side-hover !text-side-fg': pref === '{{ key }}' }">{{ icon("theme-" ~ key) }}</button>
+                    :class="{ 'bg-side-hover !text-side-fg': pref === $el.dataset.pref }">{{ icon("theme-" ~ key) }}</button>
             {% endfor %}
           </div>
           {% if version %}<p class="side-wide pr-2 text-xs text-side-muted" title="Version {{ version }}"><span class="sr-only">Version </span>v{{ version }}</p>{% endif %}
@@ -111,8 +110,7 @@
         </div>
         {% endif %}
       </div>
-      {# Rollt die Leiste, bleibt sie beim Seitenwechsel stehen (icNavScroll in theme.js): vor dem ersten Bild #}
-      <script>icNavScroll(document.currentScript.parentElement.querySelector("nav[data-hauptnavigation]"))</script>
+      {# Rollt die Leiste, bleibt sie beim Seitenwechsel stehen: theme.js (icNavScroll) stellt sie vor dem ersten Bild #}
     </aside>
 
     <main id="inhalt" class="min-w-0 flex-1 px-4 pt-6 pb-24 md:px-10 md:py-8">
@@ -128,7 +126,7 @@
           <button type="button" class="btn btn-quiet" data-print>{{ icon("printer", "h-4 w-4") }}Drucken</button>
           <a href="/fristen" class="icon-btn" title="Fristen und Hinweise" aria-label="Fristen und Hinweise">{{ icon("bell") }}</a>
           {% if user.edits("buchungen") or user.edits("instandhaltung") or user.edits("dokumente") or user.edits("nebenkosten") or user.edits("objekt") %}
-          <div class="relative" x-data="{ open: false }" @keydown.escape="open = false" @click.outside="open = false">
+          <div class="relative" x-data="icMenu" @keydown.escape="open = false" @click.outside="open = false">
             <button type="button" class="btn btn-primary" @click="open = !open" :aria-expanded="open.toString()" aria-expanded="false" aria-haspopup="true">{{ icon("plus", "h-4 w-4") }}Neu</button>
             <div class="menu pop" x-show="open" x-cloak>
               {% if user.edits("buchungen") %}<a class="menu-item" href="/buchungen/neu">{{ icon("bookings", "h-4 w-4") }}Buchung</a>{% endif %}

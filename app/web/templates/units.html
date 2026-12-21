@@ -11,9 +11,9 @@
 <form method="get" class="mt-6 flex flex-wrap items-end gap-3">
   <div class="min-w-56 flex-1"><label class="field-label" for="q">Suche</label><input class="input" id="q" name="q" value="{{ filters.q }}" placeholder="Mieter, Wohnung, Haus" type="search"></div>
   <div class="min-w-48"><label class="field-label" for="haus">Haus</label>
-    <select class="input" id="haus" name="haus" onchange="this.form.submit()"><option value="">Alle Häuser</option>{% for house in houses %}<option value="{{ house.id }}" {{ "selected" if filters.haus == house.id }}>{{ house.name }}</option>{% endfor %}</select></div>
+    <select class="input" id="haus" name="haus" data-auto="submit"><option value="">Alle Häuser</option>{% for house in houses %}<option value="{{ house.id }}" {{ "selected" if filters.haus == house.id }}>{{ house.name }}</option>{% endfor %}</select></div>
   <div class="min-w-40"><label class="field-label" for="stand">Stand</label>
-    <select class="input" id="stand" name="stand" onchange="this.form.submit()"><option value="">Alle</option><option value="vermietet" {{ "selected" if filters.stand == "vermietet" }}>Vermietet</option><option value="leer" {{ "selected" if filters.stand == "leer" }}>Leerstand</option></select></div>
+    <select class="input" id="stand" name="stand" data-auto="submit"><option value="">Alle</option><option value="vermietet" {{ "selected" if filters.stand == "vermietet" }}>Vermietet</option><option value="leer" {{ "selected" if filters.stand == "leer" }}>Leerstand</option></select></div>
   <button type="submit" class="btn btn-quiet">Suchen</button>
 </form>
 <section class="card mt-5">

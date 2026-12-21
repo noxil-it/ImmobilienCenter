@@ -28,7 +28,7 @@ from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app import access, estate, fmt
+from app import access, estate, fmt, meters
 from app.access import Scope
 
 ZERO = Decimal(0)
@@ -616,8 +616,10 @@ async def save_values(conn: AsyncConnection, statement_id: int, values: dict[tup
         await conn.execute(text("UPDATE nk_positions SET unit = :u WHERE id = :p AND statement_id = :s"),
                            {"u": unit.strip()[:12], "p": position_id, "s": statement_id})
     for position_id, kind in (meter_kinds or {}).items():
+        # nur bekannte Arten: Der Wert steht in der Seite in einem Attribut, das der Browser als Skript auswertet
         await conn.execute(text("UPDATE nk_positions SET meter_kind = :k WHERE id = :p AND statement_id = :s"),
-                           {"k": kind.strip()[:20], "p": position_id, "s": statement_id})
+                           {"k": kind.strip() if kind.strip() in meters.KINDS else "", "p": position_id,
+                            "s": statement_id})
     if only:
         all_units = {row.id for row in await conn.execute(text(
             "SELECT u.id FROM units u JOIN nk_statements s ON s.house_id = u.house_id WHERE s.id = :s"),

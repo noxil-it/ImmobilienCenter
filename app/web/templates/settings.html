@@ -53,9 +53,7 @@
   {# je Haus und Modul eine Stufe: ein Klick schaltet weiter (kein Recht, lesen, bearbeiten); Leser nur bis lesen #}
   {% set top = "r" if u.role == "leser" else "w" %}
   <form method="post" action="/einstellungen/benutzer/{{ u.id }}/haeuser" id="haeuser-{{ u.id }}" class="border-t border-line py-4"
-        x-data='{ all: {{ "true" if u.all_houses else "false" }}, top: "{{ top }}", names: {{ level_labels | tojson }}, r: {{ levels[u.id] | tojson }},
-                  step(h, m) { const v = this.r[h][m]; this.r[h][m] = v === "" ? "r" : (v === "r" && this.top === "w" ? "w" : ""); },
-                  row(h, v) { for (const m in this.r[h]) this.r[h][m] = v; } }'>
+        x-data="icRights" data-config="{{ {'all': true if u.all_houses else false, 'top': top, 'names': level_labels, 'r': levels[u.id]} | tojson | forceescape }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="flex flex-wrap items-center gap-x-5 gap-y-2 px-6">
       <span class="min-w-0 flex-1"><span class="block truncate font-medium">{{ u.display_name }}</span><span class="block truncate text-xs text-muted">{{ u.username }} · {{ role_labels[u.role] }}</span></span>
@@ -68,12 +66,12 @@
         <tbody>
           {% for h in houses %}
           {% set own = levels[u.id][h.id | string] %}
-          <tr>
+          <tr data-haus="{{ h.id }}">
             <td class="whitespace-nowrap font-medium">{{ h.name }}</td>
             {% for key, label in module_labels.items() %}
-            <td class="text-center"><input type="hidden" name="r_{{ h.id }}_{{ key }}" value="{{ own[key] }}" :value="r[{{ h.id }}].{{ key }}"><button type="button" class="chip min-w-28 justify-center !min-h-8 !px-3 !text-sm {{ 'chip-on' if own[key] }}" :class="{ 'chip-on': r[{{ h.id }}].{{ key }} !== '' }" @click="step({{ h.id }}, '{{ key }}')" x-text="names[r[{{ h.id }}].{{ key }}]" aria-label="{{ label }}, {{ h.name }}">{{ level_labels[own[key]] }}</button></td>
+            <td class="text-center" data-modul="{{ key }}"><input type="hidden" name="r_{{ h.id }}_{{ key }}" value="{{ own[key] }}" :value="level()"><button type="button" class="chip min-w-28 justify-center !min-h-8 !px-3 !text-sm {{ 'chip-on' if own[key] }}" :class="{ 'chip-on': level() !== '' }" @click="step()" x-text="names[level()]" aria-label="{{ label }}, {{ h.name }}">{{ level_labels[own[key]] }}</button></td>
             {% endfor %}
-            <td class="text-right whitespace-nowrap"><button type="button" class="link text-sm" @click="row({{ h.id }}, top)">alles</button> · <button type="button" class="link text-sm" @click="row({{ h.id }}, '')">nichts</button></td>
+            <td class="text-right whitespace-nowrap"><button type="button" class="link text-sm" @click="row(top)">alles</button> · <button type="button" class="link text-sm" @click="row('')">nichts</button></td>
           </tr>
           {% endfor %}
         </tbody>

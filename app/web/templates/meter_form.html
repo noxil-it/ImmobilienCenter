@@ -8,12 +8,12 @@
 </header>
 {% if error %}<p role="alert" class="notice notice-error mt-6">{{ error }}</p>{% endif %}
 {# Einheit: Vorschlag aus der Art, solange dort nichts Eigenes steht #}
-<form method="post" class="card mt-6 p-6" x-data='{ unit: {{ (f.unit or "") | tojson }}, units: {{ kind_units | tojson }} }'>
+<form method="post" class="card mt-6 p-6" x-data="icMeterForm" data-config="{{ {'unit': f.unit or '', 'units': kind_units} | tojson | forceescape }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <div class="form-grid">
     <div class="sm:col-span-2"><label class="field-label" for="target">Haus oder Wohnung</label>{{ target_select(houses, units_by_house, f.target | string, blank="Haus oder Wohnung wählen") }}</div>
     <div><label class="field-label" for="kind">Art</label>
-      <select class="input" id="kind" name="kind" @change="if (!unit || Object.values(units).includes(unit)) unit = units[$el.value]">
+      <select class="input" id="kind" name="kind" @change="suggest()">
         {% for key, entry in meter_kinds.items() %}<option value="{{ key }}" {{ "selected" if f.kind == key }}>{{ entry[0] }}</option>{% endfor %}
       </select></div>
     <div><label class="field-label" for="unit">Einheit</label><input class="input" id="unit" name="unit" value="{{ f.unit }}" x-model="unit" maxlength="20" placeholder="m³"></div>

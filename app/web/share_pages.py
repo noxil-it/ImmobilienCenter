@@ -52,6 +52,8 @@ async def test(request: Request, session: Admin):
     async with state.engine.connect() as conn:
         houses = [(row.id, row.name, row.street) for row in await estate.houses(conn, date.today(), scope=session.user.scope)]
         stored = await shares.get(conn, share_id) if share_id and not password else None
+    if shares.password_needed(stored, values["host"]):
+        return JSONResponse({"ok": False, "message": shares.NEW_HOST, "folders": []})
     try:
         if stored is not None:
             target = shares.target(stored, state.box)

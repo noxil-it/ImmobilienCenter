@@ -61,7 +61,7 @@
   {% for key, label in period.options %}
   {% if key == "gesamt" and period.years | length > 2 %}
   {# jedes Jahr seit dem ersten mit Daten; das <select> klappt die eigene Liste auf (app.js) #}
-  <select class="chip chip-select {{ 'chip-on' if period.year }}" aria-label="Jahr wählen" onchange="if (this.value) location.href = this.value">
+  <select class="chip chip-select {{ 'chip-on' if period.year }}" aria-label="Jahr wählen" data-auto="go">
     <option value="" hidden disabled {{ "selected" if not period.year }}>Jahr</option>
     {% for year in period.years %}<option value="{{ query(base, zeitraum=year) }}" {{ "selected" if period.year == year }}>{{ year }}</option>{% endfor %}
   </select>
@@ -125,24 +125,29 @@
 
 {# Auswahl „Objekt“: ein Haus als Ganzes oder eine seiner Wohnungen; Wert h:<Nummer> oder u:<Nummer> #}
 {# Viele Reihen in einem Diagramm (charts.lines), jede als Veränderung gegenüber ihrem ersten Wert. Die Reihe unter
-   dem Zeiger (oder die angeklickte) tritt hervor: Die umgebende Kachel führt dafür on und pin (Alpine) und zeigt
+   dem Zeiger (oder die angeklickte) tritt hervor: Die umgebende Kachel führt dafür on und pin (icSeries) und zeigt
    Erklärung und Werte; ohne Skript stehen alle Linien gleich da. Jede Reihe braucht id und slot (Farbe). #}
-{% macro multi_lines(chart) %}
-<div class="chart multi" aria-hidden="true">
+{# uid: eindeutig je Diagramm der Seite, für die Verläufe der Flächen #}
+{% macro multi_lines(chart, uid="m") %}
+<div class="chart multi{{ ' multi-many' if chart.series | length > 3 }}" aria-hidden="true">
   <div class="chart-axis">{% for tick in chart.ticks %}<span class="chart-tick" style="bottom: {{ tick.pos }}%">{{ tick.label }}</span>{% endfor %}</div>
   <div class="chart-plot">
     {% for tick in chart.ticks %}<span class="chart-line{{ ' chart-line-zero' if tick.zero }}" style="bottom: {{ tick.pos }}%"></span>{% endfor %}
     <svg class="mini-svg" viewBox="0 0 100 100" preserveAspectRatio="none" focusable="false">
+      {# Fläche unter der Linie: läuft nach unten aus. Die Farbe kommt aus der Klasse am Verlauf selbst #}
+      <defs>{% for slot in chart.slots %}<linearGradient id="fill-{{ uid }}-{{ slot }}" class="k{{ slot }}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity="0.34"/><stop offset="1" stop-color="currentColor" stop-opacity="0.02"/></linearGradient>{% endfor %}</defs>
       {% for s in chart.series %}
-      <g class="multi-series k{{ s.slot }}" :class="{ 'is-on': cur === {{ s.key }}, 'is-off': cur !== null && cur !== {{ s.key }} }">
-        {% for part in s.parts %}<path class="multi-fill" d="{{ part.fill }}"/><path class="multi-line" d="{{ part.line }}"/>{% endfor %}
+      <g class="multi-series k{{ s.slot }}" data-key="{{ s.key }}" :class="{ 'is-on': cur === $el.dataset.key, 'is-off': cur !== null && cur !== $el.dataset.key }">
+        {% for part in s.parts %}<path class="multi-fill" fill="url(#fill-{{ uid }}-{{ s.slot }})" d="{{ part.fill }}"/><path class="multi-line" d="{{ part.line }}"/>{% endfor %}
       </g>
       {% endfor %}
       {# die Trefferflächen über allen Linien: breiter als die Linie selbst #}
-      {% for s in chart.series %}{% for part in s.parts %}<path class="multi-hit" d="{{ part.line }}" @mouseenter="on = {{ s.key }}" @mouseleave="on = null" @click="pin = pin === {{ s.key }} ? null : {{ s.key }}"/>{% endfor %}{% endfor %}
+      {% for s in chart.series %}{% for part in s.parts %}<path class="multi-hit" d="{{ part.line }}" data-key="{{ s.key }}" @mouseenter="on = $el.dataset.key" @mouseleave="on = null" @click="pin = pin === $el.dataset.key ? null : $el.dataset.key"/>{% endfor %}{% endfor %}
     </svg>
     {% for s in chart.series %}
-    <div class="multi-dots k{{ s.slot }}" x-show="cur === {{ s.key }}" x-cloak>{% for point in s.points %}<span class="mini-dot" style="left: {{ point.x }}%; bottom: {{ point.bottom }}%"></span>{% endfor %}</div>
+    <div class="multi-dots k{{ s.slot }}" data-key="{{ s.key }}" x-show="cur === $el.dataset.key" x-cloak>{% for point in s.points %}<span class="mini-dot" style="left: {{ point.x }}%; bottom: {{ point.bottom }}%"></span>{% endfor %}</div>
+    {# der Endpunkt steht immer da: Dort liest man ab, wie weit die Reihe gekommen ist #}
+    {% if s.points %}<span class="mini-dot mini-dot-end k{{ s.slot }}" data-key="{{ s.key }}" :class="{ 'is-off': cur !== null && cur !== $el.dataset.key }" style="left: {{ s.points[-1].x }}%; bottom: {{ s.points[-1].bottom }}%"></span>{% endif %}
     {% endfor %}
   </div>
   <div class="multi-labels">{% for label in chart.labels %}<span class="{{ 'multi-label-' ~ label.edge if label.edge }}" style="left: {{ label.x }}%">{{ label.text }}</span>{% endfor %}</div>

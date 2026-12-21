@@ -54,7 +54,8 @@ async def documents(request: Request, session: Reader, q: str = "", haus: list[i
             nodes, below, rows, total = [], [], [], 0
             if root:
                 nodes, below, folder = docs.tree(await docs.folders(conn, root, scope=scope), folder)
-                rows, total = await docs.folder_files(conn, root, folder, scope=scope, offset=offset, limit=size)
+                rows, total = await docs.folder_files(conn, root, folder, scope=scope, offset=offset, limit=size,
+                                                      bookings=ledger_scope)
             parts = folder.split("/") if folder else []
             browse = {"roots": roots, "root": root, "folder": folder, "nodes": nodes, "below": below,
                       "root_name": next((entry["name"] for entry in roots if entry["key"] == root), ""),

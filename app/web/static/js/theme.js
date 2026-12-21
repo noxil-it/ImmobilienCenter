@@ -1,6 +1,33 @@
-// Farbmodus: System (Vorgabe), Hell oder Dunkel. Das kleine Skript im <head> (base.html) setzt ihn vor dem ersten
-// Zeichnen. Hier: dem System folgen, solange „System“ gewählt ist, und eine neue Wahl speichern, im Browser für
-// den schnellen Start und, wenn jemand angemeldet ist, im Benutzerprofil, damit sie auf jedem Gerät gilt.
+// Dieses Skript steht ohne defer im <head> (base.html) und läuft damit vor dem ersten Zeichnen. Die
+// Content-Security-Policy lässt kein Skript in der Seite selbst zu; was base.html ihm mitgibt, steht als
+// data-Attribut an seinem <script>.
+
+// Farbmodus: System (Vorgabe), Hell oder Dunkel. Zuerst, vor dem ersten Zeichnen: die Wahl aus dem Benutzerprofil
+// (data-theme-pref), sonst die im Browser gemerkte, sonst das System. Ebenso die eingeklappte Seitenleiste, wenn
+// jemand angemeldet ist (data-side): Der Browser merkt sie sich, und sie soll nicht erst breit aufblitzen.
+(function () {
+  var root = document.documentElement;
+  var given = document.currentScript ? document.currentScript.dataset : {};
+  var pref = given.themePref || "";
+  try {
+    if (pref) localStorage.setItem("ic-theme", pref);
+    else pref = localStorage.getItem("ic-theme");
+  } catch (e) {
+    /* privater Modus: es gilt das Profil, sonst das System */
+  }
+  if (pref !== "light" && pref !== "dark") pref = "system";
+  root.dataset.themePref = pref;
+  root.dataset.theme = pref === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : pref;
+  if (!("side" in given)) return;
+  try {
+    if (localStorage.getItem("ic-side") === "schmal") root.dataset.side = "schmal";
+  } catch (e) {
+    /* ohne Speicher steht die Leiste breit da */
+  }
+})();
+
+// Danach: dem System folgen, solange „System“ gewählt ist, und eine neue Wahl speichern, im Browser für den
+// schnellen Start und, wenn jemand angemeldet ist, im Benutzerprofil, damit sie auf jedem Gerät gilt.
 (function () {
   var KEY = "ic-theme";
   var root = document.documentElement;
@@ -57,10 +84,10 @@
   };
 })();
 
-// Seitenleiste, die rollt (niedriges Fenster, Verwaltung aufgeklappt; B-66): base.html ruft das gleich nach der
-// Leiste auf, also vor dem ersten Bild der Seite. Erst app.js wäre zu spät: Der Seitenwechsel misst die Markierung
-// beim ersten Bild; rollt die Leiste danach, fliegt die Markierung quer durch die Leiste und die Punkte rutschen
-// unter dem Zeiger weg.
+// Seitenleiste, die rollt (niedriges Fenster, Verwaltung aufgeklappt; B-66): Das läuft, sobald die Leiste ganz im
+// Dokument steht (siehe unten), also vor dem ersten Bild der Seite. Erst app.js wäre zu spät: Der Seitenwechsel
+// misst die Markierung beim ersten Bild; rollt die Leiste danach, fliegt die Markierung quer durch die Leiste und
+// die Punkte rutschen unter dem Zeiger weg.
 // - Die Leiste steht nach dem Wechsel dort, wo sie vorher stand; nur wenn der gewählte Punkt dann nicht in Sicht
 //   ist, rollt sie ihn herein.
 // - Liegt die Markierung nicht ganz im sichtbaren Teil der Leiste, nimmt sie am Seitenwechsel nicht teil. Sonst
@@ -101,3 +128,25 @@ window.icNavScroll = function (nav) {
     }
   });
 };
+
+// Aufruf, sobald der Browser die Leiste fertig gelesen hat: Ein MutationObserver meldet sich nach jedem Stück, das
+// der Parser einfügt, und noch bevor es gezeichnet wird. Fertig ist die Leiste, wenn nach ihrem <aside> etwas folgt.
+(function () {
+  var done = false;
+  function run() {
+    if (done) return;
+    var nav = document.querySelector("aside nav[data-hauptnavigation]");
+    var side = nav && nav.closest("aside");
+    if (!side || (!side.nextElementSibling && document.readyState === "loading")) return;
+    done = true;
+    if (seen) seen.disconnect();
+    window.icNavScroll(nav);
+  }
+  var seen = window.MutationObserver ? new MutationObserver(run) : null;
+  if (seen) seen.observe(document.documentElement, { childList: true, subtree: true });
+  // Seiten ohne Leiste (Anmeldung): nichts mehr zu beobachten
+  document.addEventListener("DOMContentLoaded", function () {
+    run();
+    if (seen) seen.disconnect();
+  });
+})();

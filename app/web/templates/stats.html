@@ -12,9 +12,9 @@
 </header>
 <form method="get" class="mt-6 flex flex-wrap items-end gap-3">
   <input type="hidden" name="zeitraum" value="{{ period.key }}">
-  <div class="min-w-52"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" onchange="this.form.submit()"><option value="">Alle Häuser</option>{% for h in houses %}<option value="{{ h.id }}" {{ "selected" if house and house.id == h.id }}>{{ h.name }}</option>{% endfor %}</select></div>
+  <div class="min-w-52"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" data-auto="submit"><option value="">Alle Häuser</option>{% for h in houses %}<option value="{{ h.id }}" {{ "selected" if house and house.id == h.id }}>{{ h.name }}</option>{% endfor %}</select></div>
   {% if house %}
-  <div class="min-w-52"><label class="field-label" for="wohnung">Wohnung</label><select class="input" id="wohnung" name="wohnung" onchange="this.form.submit()"><option value="">Alle Wohnungen</option>{% for u in units %}<option value="{{ u.id }}" {{ "selected" if unit and unit.id == u.id }}>{{ u.label }}{% if u.tenant %} · {{ u.tenant }}{% endif %}</option>{% endfor %}</select></div>
+  <div class="min-w-52"><label class="field-label" for="wohnung">Wohnung</label><select class="input" id="wohnung" name="wohnung" data-auto="submit"><option value="">Alle Wohnungen</option>{% for u in units %}<option value="{{ u.id }}" {{ "selected" if unit and unit.id == u.id }}>{{ u.label }}{% if u.tenant %} · {{ u.tenant }}{% endif %}</option>{% endfor %}</select></div>
   {% endif %}
   <span class="flex-1"></span>
   {{ period_switch(period, base) }}

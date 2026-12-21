@@ -204,6 +204,29 @@ lesbar macht (`indexer/extract.py`), setzt `RULES` in `indexer/service.py` eine 
 beim nächsten Start alle bekannten Dateien einmal neu ein, aus Pfad und gespeichertem Text, ohne sie erneut zu lesen.
 Von Hand Zugeordnetes bleibt unberührt.
 
+## Skripte und Content-Security-Policy
+
+Die Seiten tragen `script-src 'self'` (`CSP` in `app/main.py`): Der Browser führt nur Skripte aus Dateien der
+Anwendung aus. Ein `<script>` mit Inhalt, ein `on…`-Attribut und `eval` laufen nicht – auch nicht, wenn sie als
+eingeschleuster Text in eine Seite geraten. `tests/test_csp.py` hält die Regeln fest.
+
+- Kein Skript in einer Vorlage. Verhalten steht in `app/web/static/js/app.js` und hängt an `data-`Attributen
+  (`data-frage`, `data-auto="submit"` für Filter, die sofort gelten, `data-auto="go"` für eine Auswahl von Adressen)
+  oder an einer Komponente. Was vor dem ersten Zeichnen laufen muss, steht in `theme.js`; base.html gibt ihm seine
+  Angaben als `data-`Attribute am `<script>` mit.
+- Alpine ist der CSP-Build (`vendor/alpine-csp-…`). Er wertet Ausdrücke mit einem eigenen Parser aus: Vergleiche,
+  `!`, `&&`, `||`, `?:`, Zuweisungen, Aufrufe mit Argumenten, `$el`, `$event`, `$refs`. Er kennt keine
+  Pfeilfunktionen, keine Folgen mit `;`, kein `+=`, kein `??`, und weder `document` noch `window` oder `location`.
+  Was mehr braucht, wird eine Methode der Komponente.
+- `x-data` nennt nur den Namen einer Komponente, die `app.js` mit `Alpine.data` anmeldet (`x-data="icNk"`).
+- Angaben vom Server stehen nie in einem Alpine-Ausdruck (`x-…`, `@…`, `:…`), sondern in `data-`Attributen:
+  mehrere als JSON in `data-config="{{ {…} | tojson | forceescape }}"` am Element der Komponente (`withConfig` in
+  `app.js` liest es), einzelne am Element, das den Ausdruck trägt (`data-key="{{ s.key }}"` und im Ausdruck
+  `$el.dataset.key`; in einer Methode `this.$el.dataset…`). Werte aus `dataset` sind immer Text.
+- Stile: `style-src` erlaubt `'unsafe-inline'`, weil Diagramme und Balken ihre Lage als `style`-Attribut tragen.
+- Prüfen im Browser: Die Konsole zeigt jeden Verstoß („violates the following Content Security Policy directive“)
+  und jeden Ausdruck, den der CSP-Build nicht versteht („Alpine Expression Error“).
+
 ## Druck
 
 Jede Seite ist zugleich ihr Bericht; eigene Druckvorlagen gibt es nicht. Die Regeln stehen am Ende von
@@ -227,12 +250,17 @@ Gezeichnet wird ohne Diagramm-Bibliothek: `app/charts.py` rechnet Skala und Lage
   `sparse` beschriftet nur einzelne Säulen (Tage eines Monats).
 - `ledger.trend`: der Verlauf der Buchungsliste nach denselben Filtern wie die Liste (`ledger._filter`). Ein neuer
   Filter der Liste gehört in `_filter`, sonst zeigen Liste und Diagramm Verschiedenes.
-- `charts.lines` + `multi_lines`: viele Reihen verschiedener Einheit auf einer Achse, jede als Veränderung in Prozent
-  gegenüber ihrem ersten Wert (Zähler eines Hauses). Nie zwei Achsen in einem Diagramm. Die Kachel darum führt `on`
-  und `pin` (Alpine) für die hervorgehobene Reihe; ohne Skript stehen alle Linien gleich da.
+- `charts.lines` + `multi_lines`: mehrere Reihen derselben Einheit als Linien mit auslaufender Fläche auf einer
+  Achse. Die Zählerseite zeichnet damit die Stände zum Jahresende (`_trends` in `meter_pages.py`): je Zählerart
+  ein kleines Diagramm, Haus und Wohnungen getrennt – nie zwei Achsen oder zwei Einheiten in einem, und nichts auf
+  einer Achse, was um Größenordnungen auseinanderliegt. Mit `zero=False` beginnt die Achse nur dann bei null, wenn
+  die Werte nahe an null liegen; ein Stand von 12.449 steigt sonst unsichtbar. Wo Stand und Verbrauch nicht
+  zusammenpassen (Zählerwechsel), setzt die Linie neu an (`_stands`). Die Kachel darum führt `on` und `pin`
+  (`icSeries` in `app.js`) für die hervorgehobene Reihe; ohne Skript stehen alle Linien gleich da. Die Breite der
+  Reihen richtet sich nach der Kachel (`@container`), nicht nach dem Fenster.
 - Farben: `--ic-s1` … `--ic-s8` in fester Reihenfolge, je für Hell und Dunkel eigene Werte; die Reihenfolge ist
   auf Unterscheidbarkeit bei Farbfehlsichtigkeit geprüft und wird nicht umsortiert oder erweitert. Die Farbe hängt
-  an der Sache (Einnahmen/Ausgaben, Zählerart: `KIND_SLOTS` in `meter_pages.py`), nicht an der Reihenfolge der
+  an der Sache (Einnahmen/Ausgaben; bei den Zählern an der Wohnung, das Haus ist grau), nicht an der Reihenfolge der
   Daten. Text steht in den Textfarben, die Farbe trägt nur die Marke daneben.
 - Unsichtbare Hilfstabellen (`sr-only`) in einen Block setzen und den rollenden Kasten darum `relative` machen,
   sonst ragen sie aus der Seite.

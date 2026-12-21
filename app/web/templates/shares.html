@@ -46,7 +46,7 @@
 </section>
 
 <section class="mt-5 grid gap-5 xl:grid-cols-3" id="freigabe">
-  <form method="post" action="{{ '/speicherorte/' ~ editing.id if editing else '/speicherorte' }}" class="card p-6 xl:col-span-2" x-data="icShareTest('/speicherorte/test')" x-ref="form">
+  <form method="post" action="{{ '/speicherorte/' ~ editing.id if editing else '/speicherorte' }}" class="card p-6 xl:col-span-2" x-data="icShareTest" data-config="{{ {'url': '/speicherorte/test'} | tojson | forceescape }}" x-ref="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {% if editing %}<input type="hidden" name="id" value="{{ editing.id }}">{% endif %}
     <h2 class="heading text-lg">{{ "Freigabe bearbeiten" if editing else "Neue SMB-Freigabe einbinden" }}</h2>
@@ -108,7 +108,7 @@
           <td>
             <form method="post" action="/speicherorte/ordner/{{ folder.id }}" class="flex items-center gap-2">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <select class="input-cell" name="house_id" aria-label="Haus für {{ folder.folder }}" onchange="this.form.submit()"><option value="">Kein Haus</option>{% for house in houses %}<option value="{{ house.id }}" {{ "selected" if folder.house_id == house.id }}>{{ house.name }}</option>{% endfor %}</select>
+              <select class="input-cell" name="house_id" aria-label="Haus für {{ folder.folder }}" data-auto="submit"><option value="">Kein Haus</option>{% for house in houses %}<option value="{{ house.id }}" {{ "selected" if folder.house_id == house.id }}>{{ house.name }}</option>{% endfor %}</select>
               <span class="badge {{ 'badge-off' if folder.manual or not folder.house_id else 'badge-ok' }} whitespace-nowrap">{{ "von Hand" if folder.manual else ("erkannt" if folder.house_id else "offen") }}</span>
             </form>
           </td>

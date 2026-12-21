@@ -1,4 +1,6 @@
 // Verhalten der Oberfläche. Alpine wird danach geladen und findet die Komponenten über alpine:init.
+// Die Content-Security-Policy lässt nur Skripte aus Dateien zu (kein Skript in der Seite, kein on…-Attribut, kein
+// eval): Was eine Vorlage an Verhalten braucht, steht hier und hängt an data-Attributen oder an einer Komponente.
 
 // Seiten mit <meta name="ic-fresh"> (Startseite, Nachrichten): stellt der Browser sie beim Zurückgehen aus seinem
 // Speicher wieder her, neu laden, damit z. B. eben geöffnete Nachrichten nicht mehr als neu dastehen
@@ -1084,7 +1086,42 @@ document.addEventListener("DOMContentLoaded", () => {
     document.querySelectorAll(".tick:not(.tick-still)").forEach((el) => el.classList.add("tick-draw"));
   });
 })();
+
+// Filter, die sofort gelten: Ein Feld mit data-auto="submit" sendet sein Formular bei jeder Änderung ab (wie
+// form.submit(): ohne Rückfrage und Laufanzeige), eines mit data-auto="go" öffnet die Adresse, die sein Wert nennt.
+document.addEventListener("change", (event) => {
+  const field = event.target;
+  if (!(field instanceof Element) || !field.matches("[data-auto]")) return;
+  if (field.dataset.auto === "submit" && field.form) field.form.submit();
+  else if (field.dataset.auto === "go" && field.value) window.location.href = field.value;
+});
+
+// Komponenten für Alpine. Geladen wird dessen CSP-Build: Er wertet die Ausdrücke der Vorlagen mit einem eigenen
+// Parser aus, statt sie als Programmtext auszuführen, und kennt darum nur Vergleiche, Zuweisungen und Aufrufe auf
+// dem, was eine Komponente bereitstellt – keine Pfeilfunktionen, keine Anweisungsfolgen, kein document oder window.
+// Daraus folgt:
+// - x-data nennt in einer Vorlage nur den Namen einer Komponente von hier.
+// - Was der Server einer Komponente mitgibt, steht in data-Attributen an ihrem Element (mehrere Angaben als JSON
+//   in data-config) oder an dem Element, das den Ausdruck trägt ($el.dataset), nie als Text in einem Ausdruck.
+// - Alles, was mehr ist als ein Vergleich oder eine Zuweisung, ist hier eine Methode.
+// tests/test_csp.py hält die ersten beiden Regeln fest.
 document.addEventListener("alpine:init", () => {
+  // eine Komponente mit Angaben vom Server: make(config) bekommt das JSON aus data-config ihres Elements
+  const withConfig = (make) => function () {
+    return make(JSON.parse(this.$el.dataset.config || "{}"));
+  };
+
+  // Seite mit Seitenleiste: „Mehr“ in der Leiste unten öffnet sie am Telefon als Schublade
+  Alpine.data("icShell", () => ({
+    menu: false,
+    mark() {
+      document.documentElement.classList.toggle("menu-open", this.menu);
+    },
+  }));
+
+  // Aufklappmenü („Neu“ über der Seite)
+  Alpine.data("icMenu", () => ({ open: false }));
+
   Alpine.data("icTheme", () => ({
     pref: window.icTheme.pref(),
     choose(pref) {
@@ -1093,8 +1130,95 @@ document.addEventListener("alpine:init", () => {
     },
   }));
 
+  // Anmeldung: Hinweis, wenn die Seite ohne HTTPS aufgerufen ist, obwohl die Anwendung es verlangt
+  Alpine.data("icPlainHttp", () => ({ plain: window.location.protocol !== "https:" }));
+
+  // Buchung: Die Art bestimmt, welche Felder zu sehen sind; bei einer Miete trägt „Gesamtbetrag“ den Betrag ein
+  Alpine.data("icBooking", withConfig((config) => ({
+    category: config.category,
+    income: config.income,
+    mirror() {
+      document.getElementById("amount").value = this.$el.value;
+    },
+  })));
+
+  // Import von Buchungen: zählt die angehakten Zeilen für die Beschriftung des Knopfs
+  Alpine.data("icImport", function () {
+    return {
+      n: Number(this.$el.dataset.picked) || 0,
+      count() {
+        this.n += this.$el.checked ? 1 : -1;
+      },
+    };
+  });
+
+  // Zähler anlegen: Die Einheit folgt der Art, solange dort nichts Eigenes steht
+  Alpine.data("icMeterForm", withConfig((config) => ({
+    unit: config.unit,
+    units: config.units,
+    suggest() {
+      if (!this.unit || Object.values(this.units).includes(this.unit)) this.unit = this.units[this.$el.value];
+    },
+  })));
+
+  // Diagramm mit vielen Reihen (multi_lines in _macros.html): on ist die Reihe unter dem Zeiger, pin die
+  // angeklickte; jede Reihe nennt sich in data-key an den Elementen, die auf sie zeigen
+  Alpine.data("icSeries", () => ({
+    on: null,
+    pin: null,
+    get cur() {
+      return this.on ?? this.pin;
+    },
+  }));
+
+  // Mieten des Monats: Die Zeile „Zahlung“ einer Miete klappt auf, immer nur eine (data-row an Knopf und Zeile)
+  Alpine.data("icRents", () => ({ open: 0 }));
+
+  // Nebenkosten, Schritt „Werte je Wohnung“: Zählerart und Hochrechnung einer Position
+  Alpine.data("icNkMeter", function () {
+    return { kind: this.$el.dataset.kind || "", scale: this.$el.dataset.scale || "" };
+  });
+
+  // Abrechnung nacherfassen: „ein Ergebnis mit dem Vormieter“ (data-key am Haken). Die Zeile des Vormieters nennt
+  // in data-rest den Haken, mit dem sie im Ergebnis des Nachmieters aufgeht: Dann ist sie blass und gesperrt.
+  Alpine.data("icJoin", withConfig((config) => ({
+    join: config.join,
+    joined() {
+      return this.join[this.$el.closest("[data-rest]").dataset.rest];
+    },
+  })));
+
+  // Einstellungen, Zugriff auf Häuser: je Haus und Modul eine Stufe ("" kein Recht, r lesen, w bearbeiten). Die
+  // Zeile nennt ihr Haus in data-haus, die Zelle ihr Modul in data-modul.
+  Alpine.data("icRights", withConfig((config) => ({
+    all: config.all,
+    top: config.top,
+    names: config.names,
+    r: config.r,
+    house() {
+      return this.$el.closest("[data-haus]").dataset.haus;
+    },
+    module() {
+      return this.$el.closest("[data-modul]").dataset.modul;
+    },
+    level() {
+      return this.r[this.house()][this.module()];
+    },
+    // ein Klick schaltet weiter; Leser nur bis lesen
+    step() {
+      const h = this.house();
+      const m = this.module();
+      const v = this.r[h][m];
+      this.r[h][m] = v === "" ? "r" : (v === "r" && this.top === "w" ? "w" : "");
+    },
+    row(v) {
+      const h = this.house();
+      for (const m in this.r[h]) this.r[h][m] = v;
+    },
+  })));
+
   // Speicherorte: Verbindung mit den eingegebenen Werten prüfen, ohne zu speichern
-  Alpine.data("icShareTest", (url) => ({
+  Alpine.data("icShareTest", withConfig(({ url }) => ({
     busy: false,
     result: null,
     async run(form) {
@@ -1114,12 +1238,12 @@ document.addEventListener("alpine:init", () => {
         this.busy = false;
       }
     },
-  }));
+  })));
 
   // Arbeit eintragen: Eigen- oder Fremdleistung, dazu Rechnung, weitere Dokumente und Verzeichnisse. Was zur Wahl
   // steht, hängt am Haus des gewählten Objekts und wird bei jedem Wechsel neu geholt; gewählt wird aus Listen, kein
   // Pfad ist von Hand einzutragen. Die Wahl steht in versteckten Feldern und geht mit dem Formular ab.
-  Alpine.data("icWork", (config) => ({
+  Alpine.data("icWork", withConfig((config) => ({
     target: config.target,
     external: config.external,
     invoice: config.invoice,
@@ -1173,17 +1297,27 @@ document.addEventListener("alpine:init", () => {
       field.value = "";
       if (found && !this.folders.some((entry) => entry.root === found.root && entry.folder === found.folder)) this.folders.push(found);
     },
-  }));
+    dropDocument(doc) {
+      this.documents = this.documents.filter((other) => other.id !== doc.id);
+    },
+    dropFolder(folder) {
+      this.folders = this.folders.filter((other) => other.root !== folder.root || other.folder !== folder.folder);
+    },
+    folderHref(folder) {
+      return "/dokumente?ort=" + encodeURIComponent(folder.root) + "&pfad=" + encodeURIComponent(folder.folder);
+    },
+  })));
 
   // Nebenkostenabrechnung, Schritt „Kosten erfassen“: Die Positionen werden nach jeder Änderung gespeichert, die
   // Vorschau je Wohnung rechnet der Server dabei neu. Reihenfolge, Name, Schlüssel, Betrag und „umlagefähig“ sind
   // frei; eigene Positionen kommen unten dazu.
-  Alpine.data("icNk", (config) => ({
+  Alpine.data("icNk", withConfig((config) => ({
     items: config.items,
     catalog: config.catalog,
     preview: config.preview,
     missing: config.missing,
     state: "saved", // saved | dirty | saving | error
+    menu: false, // „Aus dem Katalog“ ist aufgeklappt
     timer: 0,
     serial: 0,
     picking: null,
@@ -1238,6 +1372,10 @@ document.addEventListener("alpine:init", () => {
         });
       }
     },
+    addFromCatalog(entry) {
+      this.add(entry);
+      this.menu = false;
+    },
     remove(index) {
       this.items.splice(index, 1);
     },
@@ -1280,7 +1418,16 @@ document.addEventListener("alpine:init", () => {
       }
       this.$refs.receipts.close();
     },
-  }));
+    // „Weiter zur Verteilung“: erst speichern, was noch offen ist, dann dem Verweis folgen
+    proceed(event) {
+      if (this.state === "saved") return;
+      event.preventDefault();
+      const href = this.$el.href;
+      this.save().then(() => {
+        window.location.href = href;
+      });
+    },
+  })));
 });
 
 // Schnellzugriff: Strg+K (am Mac ⌘K) oder ein Element mit data-quick-open öffnet das Fenster #ic-quick

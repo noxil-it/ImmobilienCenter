@@ -291,7 +291,7 @@ async def booking_edit(request: Request, session: Manager, booking_id: int, zuru
             raise HTTPException(404, "Diese Buchung gibt es nicht.")
         context = await _form_context(conn, session.user, date.today())
         document = await docs.get(conn, row.document_id, scope=scope) if row.document_id else None
-        context.update({"parts": await ledger.parts(conn, row),
+        context.update({"parts": await ledger.parts(conn, row, scope=scope),
                         "more": await ledger.documents(conn, booking_id, scope=scope),
                         "pick": await docs.pick_list(conn, row.house_id, scope=scope.documents, limit=150)})
     return await render(request, "booking_form.html", {**context, "booking": row, "f": _booking_form(row),
@@ -366,7 +366,7 @@ async def _booking_save(request: Request, session, booking_id: int | None):
             document_id = int(raw_document) if raw_document.isdigit() else None
             document = await docs.get(conn, document_id, scope=scope) if document_id else None
             if existing is not None:
-                context.update({"parts": await ledger.parts(conn, existing),
+                context.update({"parts": await ledger.parts(conn, existing, scope=scope),
                                 "more": await ledger.documents(conn, existing.id, scope=scope),
                                 "pick": await docs.pick_list(conn, existing.house_id, scope=scope.documents,
                                                              limit=150)})

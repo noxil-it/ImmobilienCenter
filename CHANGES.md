@@ -1,5 +1,67 @@
 # ImmobilienCenter – Änderungen
 
+## 0.11.2 (21.12.2026)
+
+Folge der Sicherheitsprüfung aus 0.11.1. An Aussehen und Bedienung ändert sich nichts.
+
+- Content-Security-Policy: Der Browser führt nur noch Skripte aus den Dateien der Anwendung aus
+  (`script-src 'self'`, ohne `'unsafe-inline'` und `'unsafe-eval'`). Text, der es als Skript in eine Seite schafft –
+  wie beim Fund in 0.11.1 –, wird damit nicht mehr ausgeführt: weder als `<script>`, noch als `on…`-Attribut, noch
+  über `eval`. Für Stile bleibt `'unsafe-inline'`, weil Diagramme und Balken ihre Lage als `style`-Attribut tragen
+- Alpine ist jetzt der CSP-Build (`@alpinejs/csp` 3.17.5, dieselbe Version wie bisher): Er wertet die Ausdrücke der
+  Vorlagen mit einem eigenen Parser aus statt als Programmtext. Jede Komponente steht mit Namen in `app.js`; was
+  der Server ihr mitgibt (Positionen einer Abrechnung, Rechte je Haus, die Auswahl einer Arbeit), kommt als
+  `data-`Attribut und nie mehr als Text in einem ausgewerteten Ausdruck
+- Die drei Skripte in der Seite selbst (Farbmodus und eingeklappte Seitenleiste vor dem ersten Zeichnen, Stand der
+  rollenden Seitenleiste) stehen in `theme.js`; Filter, die sofort gelten, hängen an `data-auto` statt an `onchange`
+- `tests/test_csp.py` prüft die Kopfzeile und hält fest, dass keine Vorlage ein Skript oder ein `on…`-Attribut
+  enthält, jedes `x-data` eine Komponente aus `app.js` nennt und kein Alpine-Ausdruck Text vom Server trägt. Die
+  Regeln für neue Vorlagen stehen in `docs/ENTWICKLUNG.md` („Skripte und Content-Security-Policy“)
+
+## 0.11.1 (21.12.2026)
+
+- Zähler: Über der Tabelle steht „Zählerstände im Verlauf“ – die Stände zum Jahresende, wie sie in der Tabelle
+  stehen, als Linien mit Fläche (bisher: die Veränderung des Jahresverbrauchs in Prozent, was bei sinkendem
+  Verbrauch fallende Linien ergab). Je Zählerart ein kleines Diagramm mit eigener Achse, die Zähler des Hauses
+  getrennt von denen der Wohnungen: Ein Hauptzähler drückt die Wohnungen nicht an den Boden, m³ und kWh teilen sich
+  keine Achse. Die Farbe gehört zur Wohnung, in jedem Diagramm dieselbe. Nach einem Zählerwechsel setzt die Linie
+  neu an. Unter jedem Diagramm der Durchschnitt pro Jahr je Zähler: der Zuwachs als Zahl und das Wachstum des
+  Stands in Prozent (nach einem Zählerwechsel nur die Zahl). Zeiger oder Klick heben einen Zähler hervor und
+  nennen seine Stände. Am Telefon stehen die Diagramme einer Reihe nebeneinander zum Wischen
+
+Ergebnis einer Sicherheitsprüfung. Für den Betrieb ändert sich nur, was unter „Betrieb“ steht.
+
+- Nebenkosten, Schritt „Werte je Wohnung“: Die Zählerart einer Position nimmt nur noch die bekannten Arten an und
+  steht nicht mehr als Text in einem Attribut, das der Browser als Skript auswertet. Ein Verwalter konnte dort Code
+  hinterlegen, der in der Sitzung jedes anderen lief, der die Abrechnung öffnet
+- CSV-Exporte (Buchungen, offene Posten, Tätigkeiten, Zähler, Statistik): Text, der wie eine Formel beginnt
+  (`=`, `+`, `-`, `@`), bekommt ein Hochkomma davor, wie bisher schon im Änderungsprotokoll; Zahlen bleiben Zahlen.
+  Der Import nimmt das Hochkomma wieder ab, ein Export lässt sich also weiter unverändert einlesen
+- Anmeldung: Namen über 64 und Kennwörter über 200 Zeichen werden nicht mehr geprüft, und die Sperre nach
+  Fehlversuchen merkt sich nur den Anfang des Namens. Vorher ließ sich ihr Speicher ohne Anmeldung füllen
+- Uploads: Anfragen mit Dateien über `REQUEST_MAX_MB` (20 MB) nimmt die Anwendung erst ab der Rolle Verwalter an.
+  Anhänge einer Arbeit werden einzeln gelesen statt alle zugleich in den Arbeitsspeicher
+- Indexer: Text je Datei ist begrenzt (10 Mio. Zeichen, 20.000 Seiten; der Rest bleibt ohne Text). Ein Dokument,
+  bei dem das Lesen dreimal abbricht, wird mit Fehler übersprungen, statt nach jedem Neustart wieder als Erstes
+  dranzukommen. Nach der Frist endet auch eine laufende Texterkennung; der Leseprozess bekommt die Zugangsdaten zur
+  Datenbank und `SETTINGS_KEY` nicht mehr mit; Dateien von einer Freigabe werden beim Kopieren mitgezählt
+  (`INDEX_MAX_MB`); Bilder nur in den Formaten ihrer Endungen
+- Rechte je Modul, vier Stellen, an denen ein Modul Angaben eines anderen desselben Hauses zeigte: gebuchter Betrag
+  in der Ordneransicht der Dokumente (jetzt nur mit Buchungen), „mit Miete verrechnet“ im Hinweis zur Kaution (nur
+  mit Buchungen), Name des Mieters als Schuldner einer Forderung (nur mit Objekt), Teile einer aufgeteilten Buchung
+  aus einem anderen Haus
+- Speicherorte: Das gespeicherte Kennwort gilt nur für den Server, für den es eingegeben wurde; wer den Server
+  ändert, gibt es neu ein (auch bei „Verbindung prüfen“). Jede Anfrage an einen Dateiserver hat eine Frist von
+  60 Sekunden
+- Seiten der Anwendung tragen `Cache-Control: no-store`: Browser und Proxys heben sie nicht auf, „Zurück“ nach dem
+  Abmelden zeigt nichts mehr. Die Umleitung von HTTP auf HTTPS ebenso
+
+Betrieb:
+
+- `compose.yml`: Der Dienst `app` hat ein Speicherlimit (`APP_MEM_LIMIT`, Vorgabe 2g), wie Datenbank und Indexer
+- Neu in `.env`: `SMB_ENCRYPT=true` lässt nur verschlüsselte Verbindungen zu den Speicherorten zu (SMB 3). Vorgabe
+  `false`, weil ein Dateiserver ohne Verschlüsselung sonst nicht mehr erreichbar wäre
+
 ## 0.11.0 (21.12.2026)
 
 - Buchungen: Unter der Suche steht der Verlauf der gefilterten Auswahl als Diagramm (Einnahmen und Ausgaben, wie sie

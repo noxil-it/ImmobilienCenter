@@ -38,7 +38,7 @@
 <section class="card mt-5" id="haus">
   <div class="flex flex-wrap items-center justify-between gap-3 px-6 pt-6 pb-4">
     <h2 class="heading text-lg">Schlüssel je Haus</h2>
-    <form method="get" action="/nebenkosten/kostenarten#haus"><select class="input !w-auto min-w-56" name="haus" aria-label="Haus" onchange="this.form.submit()"><option value="">Haus wählen</option>{% for h in houses %}<option value="{{ h.id }}" {{ "selected" if house and house.id == h.id }}>{{ h.name }}</option>{% endfor %}</select></form>
+    <form method="get" action="/nebenkosten/kostenarten#haus"><select class="input !w-auto min-w-56" name="haus" aria-label="Haus" data-auto="submit"><option value="">Haus wählen</option>{% for h in houses %}<option value="{{ h.id }}" {{ "selected" if house and house.id == h.id }}>{{ h.name }}</option>{% endfor %}</select></form>
   </div>
   {% if house %}
   <form method="post" action="/nebenkosten/kostenarten/haus/{{ house.id }}">

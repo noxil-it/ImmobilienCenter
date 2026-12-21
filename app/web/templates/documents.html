@@ -37,7 +37,7 @@
   {% if filters.ohne %}<input type="hidden" name="ohne" value="1">{% endif %}
   {% if filters.offen %}<input type="hidden" name="offen" value="1">{% endif %}
   {% if filters.wohnung %}<input type="hidden" name="wohnung" value="{{ filters.wohnung }}">{% endif %}
-  {% if not browse %}<select class="input !w-auto min-w-40" name="sort" aria-label="Sortierung" onchange="this.form.submit()">{% for key, label in sorts.items() %}<option value="{{ key }}" {{ "selected" if (filters.sort or "relevanz") == key }}>{{ label }}</option>{% endfor %}</select>{% endif %}
+  {% if not browse %}<select class="input !w-auto min-w-40" name="sort" aria-label="Sortierung" data-auto="submit">{% for key, label in sorts.items() %}<option value="{{ key }}" {{ "selected" if (filters.sort or "relevanz") == key }}>{{ label }}</option>{% endfor %}</select>{% endif %}
   <button type="submit" class="btn btn-primary">Suchen</button>
 </form>
 {% if filters.haus or filters.art or filters.jahr or filters.ohne or filters.offen or filters.wohnung %}

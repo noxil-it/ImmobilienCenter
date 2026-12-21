@@ -7,7 +7,7 @@
   <h1 class="page-title mt-2">{{ "Buchung ändern" if booking else "Buchung erfassen" }}</h1>
 </header>
 {% if error %}<p role="alert" class="notice notice-error mt-6">{{ error }}</p>{% endif %}
-<form method="post" class="card mt-6 p-6" x-data='{ category: {{ (f.category or "instandhaltung") | tojson }}, income: {{ income_categories | tojson }} }'>
+<form method="post" class="card mt-6 p-6" x-data="icBooking" data-config="{{ {'category': f.category or 'instandhaltung', 'income': income_categories} | tojson | forceescape }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="back" value="{{ back }}">
   <div class="form-grid">
@@ -23,7 +23,7 @@
     <div x-show="category === 'miete'" x-cloak><label class="field-label" for="rent_nk">Nebenkosten in €</label><input class="input" id="rent_nk" name="rent_nk" value="{{ f.rent_nk }}" inputmode="decimal"></div>
     <div x-show="category === 'miete'" x-cloak><label class="field-label" for="rent_heat">Heizung in €</label><input class="input" id="rent_heat" name="rent_heat" value="{{ f.rent_heat }}" inputmode="decimal"></div>
     <div x-show="category === 'miete'" x-cloak><label class="field-label" for="rent_month">Für Monat</label><input class="input" id="rent_month" name="rent_month" value="{{ f.rent_month }}" placeholder="MM.JJJJ" inputmode="numeric" maxlength="7"></div>
-    <div x-show="category === 'miete'" x-cloak><label class="field-label" for="amount_rent">oder Gesamtbetrag in €</label><input class="input" id="amount_rent" value="{{ f.amount if f.category == 'miete' }}" inputmode="decimal" @input="document.getElementById('amount').value = $el.value"></div>
+    <div x-show="category === 'miete'" x-cloak><label class="field-label" for="amount_rent">oder Gesamtbetrag in €</label><input class="input" id="amount_rent" value="{{ f.amount if f.category == 'miete' }}" inputmode="decimal" @input="mirror()"></div>
     <div x-show="category === 'betriebskosten'" x-cloak><label class="field-label" for="cost_type_id">Kostenart</label><select class="input" id="cost_type_id" name="cost_type_id"><option value="">Keine</option>{% for c in cost_types %}<option value="{{ c.id }}" {{ "selected" if f.cost_type_id | string == c.id | string }}>{{ c.name }}</option>{% endfor %}</select></div>
     <div x-show="category === 'betriebskosten'" x-cloak><label class="field-label" for="cost_year">Abrechnungsjahr</label><input class="input" id="cost_year" name="cost_year" value="{{ f.cost_year }}" inputmode="numeric" maxlength="4" placeholder="wie Datum"></div>
     <div x-show="category !== 'miete'" class="flex items-end"><label class="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" name="credit" value="1" {{ "checked" if f.credit }}> <span x-text="income.includes(category) ? 'Rückzahlung' : 'Gutschrift'">Gutschrift</span></label></div>

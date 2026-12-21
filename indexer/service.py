@@ -12,7 +12,9 @@ Start: python -m indexer.service
 import asyncio
 import json
 import logging
+import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -33,6 +35,16 @@ log = logging.getLogger("ic.indexer")
 EXCLUDED_DIRS = frozenset({"$RECYCLE.BIN", "System Volume Information", "#recycle", "@eaDir", "lost+found"})
 SKIP_NAMES = {"thumbs.db", "desktop.ini"}
 HEARTBEAT_KEY = "indexer_seen"
+# So oft wird ein Dokument begonnen. Bricht der Dienst beim Lesen ab (zu wenig Arbeitsspeicher, Absturz), steht es
+# danach wieder an erster Stelle: ohne Grenze hielte eine einzige Datei das Lesen aller anderen für immer auf.
+MAX_TRIES = 3
+RESULT_MAX_BYTES = 128 << 20  # größer wird das Ergebnis von extract.py nicht (TOTAL_CHARS); sonst nicht einlesen
+# Zugangsdaten, die der Leseprozess nicht braucht. Er verarbeitet fremde Dateien.
+SECRET_ENV = ("DATABASE_URL", "TEST_DATABASE_URL", "SETTINGS_KEY", "ADMIN_USERNAME", "ADMIN_PASSWORD")
+
+
+class TooLarge(Exception):
+    """Die Datei auf der Freigabe ist inzwischen größer als INDEX_MAX_MB."""
 
 
 def accept(name: str) -> bool:
@@ -190,14 +202,27 @@ async def scan_due(engine: AsyncEngine, box: SecretBox) -> bool:
 def run_extract(source: Path, ext: str, work: Path, ocr: bool, settings: Settings) -> tuple[dict, bytes | None]:
     """extract.py als eigenen Prozess mit Frist starten; liefert sein Ergebnis und das Vorschaubild."""
     result_path, thumb_path = work / "ergebnis.json", work / "vorschau.jpg"
+    env = {name: value for name, value in os.environ.items()
+           if name not in SECRET_ENV and not name.startswith("POSTGRES_")}
+    # eigene Prozessgruppe: Nach der Frist endet mit dem Leser auch eine laufende Texterkennung (tesseract)
+    process = subprocess.Popen(  # noqa: S603
+        [sys.executable, "-m", "indexer.extract", str(source), ext, str(result_path), str(thumb_path),
+         "1" if ocr else "0", settings.ocr_langs, str(settings.ocr_max_pages)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+        start_new_session=True)
     try:
-        subprocess.run([sys.executable, "-m", "indexer.extract", str(source), ext, str(result_path), str(thumb_path),  # noqa: S603
-                        "1" if ocr else "0", settings.ocr_langs, str(settings.ocr_max_pages)],
-                       timeout=settings.parse_timeout_s, check=False, capture_output=True)
+        process.wait(timeout=settings.parse_timeout_s)
     except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            process.kill()
+        process.wait()
         return {"error": f"Lesen abgebrochen nach {settings.parse_timeout_s} Sekunden"}, None
     if not result_path.exists():
         return {"error": "Lesen fehlgeschlagen"}, None
+    if result_path.stat().st_size > RESULT_MAX_BYTES:
+        return {"error": "Lesen fehlgeschlagen (zu viel Text)"}, None
     result = json.loads(result_path.read_text(encoding="utf-8"))
     return result, thumb_path.read_bytes() if thumb_path.exists() else None
 
@@ -208,8 +233,13 @@ def fetch(document, share, box: SecretBox, settings: Settings, work: Path) -> Pa
         return Path(settings.upload_dir) / Path(document.path).name
     ext = document.ext.lower()
     local = work / (f"datei.{ext}" if re.fullmatch(r"[a-z0-9]{1,8}", ext) else "datei")  # manche Leser prüfen die Endung
+    # die Größe aus dem Abgleich kann überholt sein: beim Kopieren mitzählen
+    limit, written = settings.index_max_mb << 20, 0
     with local.open("wb") as handle:
         for chunk in smb.iter_chunks(shares.target(share, box), document.path):
+            written += len(chunk)
+            if written > limit:
+                raise TooLarge
             handle.write(chunk)
     return local
 
@@ -232,6 +262,8 @@ async def index_document(engine: AsyncEngine, box: SecretBox, settings: Settings
                 outcome, thumb = await asyncio.to_thread(run_extract, source, ext, work, ocr, settings)
             except FileNotFoundError:
                 outcome = {"error": "Datei nicht gefunden"}
+            except TooLarge:
+                outcome = {"skipped": f"größer als {settings.index_max_mb} MB"}
             except Exception as exc:  # noqa: BLE001 - steht danach am Dokument
                 outcome = {"error": str(exc) if isinstance(exc, smb.SmbError) else smb.describe(exc)}
     pages = [page for page in outcome.get("pages", [])]
@@ -239,7 +271,7 @@ async def index_document(engine: AsyncEngine, box: SecretBox, settings: Settings
         await conn.execute(text("DELETE FROM document_pages WHERE document_id = :id"), {"id": document.id})
         if outcome.get("error"):
             await conn.execute(text(
-                "UPDATE documents SET state = 'error', error = :e, tries = tries + 1, indexed_at = now() WHERE id = :id"),
+                "UPDATE documents SET state = 'error', error = :e, indexed_at = now() WHERE id = :id"),
                 {"e": outcome["error"][:300], "id": document.id})
             return
         rows = [{"id": document.id, "page": number, "body": body} for number, body in enumerate(pages, start=1) if body]
@@ -274,7 +306,7 @@ async def index_document(engine: AsyncEngine, box: SecretBox, settings: Settings
             values["c"] = match.classify(document.path if document.share_id else document.name, ext, pages[0] if pages else "")
         await conn.execute(text(
             "UPDATE documents SET state = :state, error = :error, pages = :pages, house_id = :h, unit_id = :u, "
-            "assigned = :assigned, category = :c, indexed_at = now() WHERE id = :id"), values)
+            "assigned = :assigned, category = :c, tries = 0, indexed_at = now() WHERE id = :id"), values)
 
 
 async def process_pending(engine: AsyncEngine, box: SecretBox, settings: Settings) -> bool:
@@ -289,13 +321,22 @@ async def process_pending(engine: AsyncEngine, box: SecretBox, settings: Setting
         houses, units, tenants = await catalog(conn)
     for document in pending:
         share = share_rows.get(document.share_id)
+        # den Versuch vor dem Lesen festhalten: Endet der Dienst mittendrin, zählt er trotzdem
+        async with engine.begin() as conn:
+            if document.tries >= MAX_TRIES:
+                log.warning("Dokument %s nach %s Versuchen aufgegeben", document.id, document.tries)
+                await conn.execute(text(
+                    "UPDATE documents SET state = 'error', error = :e, indexed_at = now() WHERE id = :id"),
+                    {"id": document.id, "e": f"Lesen {document.tries}-mal abgebrochen; die Datei wird übersprungen"})
+                continue
+            await conn.execute(text("UPDATE documents SET tries = tries + 1 WHERE id = :id"), {"id": document.id})
         try:
             await index_document(engine, box, settings, document, share, houses, units, tenants)
         except Exception:
             log.exception("Dokument %s nicht gelesen", document.id)
             async with engine.begin() as conn:
                 await conn.execute(text(
-                    "UPDATE documents SET state = 'error', error = 'Unerwarteter Fehler beim Lesen', tries = tries + 1 "
+                    "UPDATE documents SET state = 'error', error = 'Unerwarteter Fehler beim Lesen' "
                     "WHERE id = :id"), {"id": document.id})
     return True
 
@@ -370,6 +411,7 @@ async def run() -> None:
     setup_logging(settings.log_level)
     engine = create_async_engine(settings.database_url, pool_pre_ping=True)
     box = SecretBox(settings.settings_key)
+    smb.REQUIRE_ENCRYPTION = settings.smb_encrypt
     log.info("Indexer gestartet")
     try:
         await apply_rules(engine)

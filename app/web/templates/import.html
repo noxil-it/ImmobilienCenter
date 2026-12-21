@@ -28,7 +28,7 @@
   <p class="mt-4 text-sm text-muted">Liste mit den Spalten des Exports (Pflicht: Datum, Haus, Art, Betrag) oder Kontoauszug der Bank. Gebucht wird erst nach der Vorschau.</p>
 </form>
 {% else %}
-<form method="post" action="/buchungen/import" class="card mt-6" x-data="{ n: {{ picked }} }">
+<form method="post" action="/buchungen/import" class="card mt-6" x-data="icImport" data-picked="{{ picked }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="kind" value="{{ kind }}">
   <input type="hidden" name="name" value="{{ name }}">
@@ -40,7 +40,7 @@
         {% set p = "r" ~ loop.index0 %}
         <tr>
           <td class="w-px">
-            <input type="checkbox" name="{{ p }}_pick" value="1" aria-label="Zeile {{ row.line }} übernehmen" {{ "checked" if row.pick }} @change="n += $el.checked ? 1 : -1">
+            <input type="checkbox" name="{{ p }}_pick" value="1" aria-label="Zeile {{ row.line }} übernehmen" {{ "checked" if row.pick }} @change="count()">
             <input type="hidden" name="{{ p }}_line" value="{{ row.line }}">
             <input type="hidden" name="{{ p }}_date" value="{{ row.booked_on | iso }}">
             <input type="hidden" name="{{ p }}_amount" value="{{ row.amount | input_amount }}">

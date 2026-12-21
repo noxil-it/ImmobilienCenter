@@ -31,6 +31,9 @@ LAST_ADMIN_SQL = ("(u.role = 'admin' AND u.active AND NOT EXISTS (SELECT 1 FROM 
                   "AND o.active AND o.id <> u.id))")
 LAST_ADMIN_MESSAGE = "Es muss immer mindestens einen aktiven Administrator geben."
 
+USERNAME_MAX = 64
+PASSWORD_MAX = 200
+
 _hasher = PasswordHasher()
 # Gleicher Aufwand, wenn es den Benutzer nicht gibt: sonst verrät die Antwortzeit gültige Namen
 _DUMMY_HASH = _hasher.hash("kein-benutzer")
@@ -109,8 +112,8 @@ def verify_password(password_hash: str | None, password: str) -> bool:
 def password_problem(password: str, settings: Settings) -> str | None:
     if len(password) < settings.password_min_length:
         return f"Das Kennwort braucht mindestens {settings.password_min_length} Zeichen."
-    if len(password) > 200:
-        return "Das Kennwort ist zu lang (höchstens 200 Zeichen)."
+    if len(password) > PASSWORD_MAX:
+        return f"Das Kennwort ist zu lang (höchstens {PASSWORD_MAX} Zeichen)."
     return None
 
 
@@ -270,8 +273,8 @@ async def delete_user_sessions(conn: AsyncConnection, user_id: int, keep: str | 
 
 
 def username_problem(username: str) -> str | None:
-    if not 2 <= len(username) <= 64:
-        return "Der Benutzername braucht 2 bis 64 Zeichen."
+    if not 2 <= len(username) <= USERNAME_MAX:
+        return f"Der Benutzername braucht 2 bis {USERNAME_MAX} Zeichen."
     if not all(ch.isalnum() or ch in "._-@" for ch in username):
         return "Im Benutzernamen sind nur Buchstaben, Ziffern und . _ - @ erlaubt."
     return None

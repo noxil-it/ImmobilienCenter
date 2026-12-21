@@ -12,7 +12,7 @@
 </header>
 <form method="get" class="mt-6 flex flex-wrap items-end gap-3">
   <div class="min-w-56 flex-1"><label class="field-label" for="q">Suche</label><input class="input" id="q" name="q" value="{{ filters.q }}" placeholder="Vorgang, Pfad, Einzelheiten" type="search"></div>
-  <div class="min-w-44"><label class="field-label" for="benutzer">Benutzer</label><select class="input" id="benutzer" name="benutzer" onchange="this.form.submit()"><option value="">Alle Benutzer</option>{% for name in names %}<option value="{{ name.id }}" {{ "selected" if filters.benutzer == name.id }}>{{ name.username }}</option>{% endfor %}</select></div>
+  <div class="min-w-44"><label class="field-label" for="benutzer">Benutzer</label><select class="input" id="benutzer" name="benutzer" data-auto="submit"><option value="">Alle Benutzer</option>{% for name in names %}<option value="{{ name.id }}" {{ "selected" if filters.benutzer == name.id }}>{{ name.username }}</option>{% endfor %}</select></div>
   <div class="min-w-40"><label class="field-label" for="von">Von</label><input type="date" class="input" id="von" name="von" value="{{ filters.von }}"></div>
   <div class="min-w-40"><label class="field-label" for="bis">Bis</label><input type="date" class="input" id="bis" name="bis" value="{{ filters.bis }}"></div>
   <button type="submit" class="btn btn-quiet">Suchen</button>

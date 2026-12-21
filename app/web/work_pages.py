@@ -233,8 +233,10 @@ async def _save(request: Request, session, work_id: int | None):
             if book and (amount is None or amount <= 0):
                 raise Invalid("Zum Buchen bitte den Rechnungsbetrag angeben.")
             limit = state.settings.upload_max_mb
-            invoice_data = await _read(invoice_file, limit) if invoice_file else b""
-            more = [(item.filename, await _read(item, limit)) for item in files]
+            # nur die Größe prüfen; gelesen wird jede Datei erst beim Ablegen, nicht alle zugleich in den Speicher
+            for item in ([invoice_file] if invoice_file else []) + files:
+                if (item.size or 0) > limit << 20:
+                    raise Invalid(f"„{item.filename}“ ist größer als {limit} MB.")
             # alles oder nichts: scheitert ein Teil, bleibt auch der Eintrag, wie er war
             async with conn.begin_nested():
                 saved = await works.save(
@@ -247,14 +249,21 @@ async def _save(request: Request, session, work_id: int | None):
                     invoice_id=invoice_id, document_ids=document_ids, folders=folders, user_id=session.user.id)
                 row = await works.get(conn, saved, scope=scope)
                 # ab hier scheitert nichts mehr an der Eingabe: Dateien in die Ablage, zum Haus des Eintrags
+                invoice_data = await _read(invoice_file, limit) if invoice_file else b""
                 if invoice_data:
                     await works.set_invoice(conn, saved, await docs.store(
                         conn, state.settings.upload_dir, scope=scope, name=invoice_file.filename, data=invoice_data,
                         house_id=row.house_id, unit_id=row.unit_id, category="rechnung", user_id=session.user.id),
                         scope=scope, linked=True)
-                uploaded = [await docs.store(conn, state.settings.upload_dir, scope=scope, name=name, data=data,
-                                             house_id=row.house_id, unit_id=row.unit_id, category=None,
-                                             user_id=session.user.id) for name, data in more if data]
+                del invoice_data
+                uploaded = []
+                for item in files:
+                    data = await _read(item, limit)
+                    if data:
+                        uploaded.append(await docs.store(
+                            conn, state.settings.upload_dir, scope=scope, name=item.filename, data=data,
+                            house_id=row.house_id, unit_id=row.unit_id, category=None, user_id=session.user.id))
+                    del data
                 if uploaded:
                     await works.add_documents(conn, saved, uploaded, scope=scope, linked=True)
                 if book:  # eine Buchung anlegen: Modul Buchungen mit „bearbeiten“ an diesem Haus, sonst 404

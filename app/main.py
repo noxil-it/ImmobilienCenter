@@ -37,6 +37,7 @@ from app.web.overview_pages import router as overview_router
 from app.web.settings_pages import router as settings_router
 from app.web.share_pages import router as share_router
 from app.web.work_pages import router as work_router
+from shared import smb
 from shared.secretbox import SecretBox
 
 mimetypes.add_type("font/woff2", ".woff2")  # fehlt in der Typliste von Python 3.12
@@ -78,8 +79,12 @@ async def _book_rents(engine) -> None:
         await asyncio.sleep(3600)
 
 
+# Skripte nur aus eigenen Dateien: kein Skript in der Seite, kein on…-Attribut, kein eval. Eingeschleuster Text wird
+# so auch dann nicht ausgeführt, wenn eine Vorlage ihn einmal ungeschützt ausgibt. Dafür lädt base.html den CSP-Build
+# von Alpine, und die Vorlagen halten sich an die Regeln über den Komponenten in app.js (tests/test_csp.py).
+# style-src behält 'unsafe-inline': Diagramme und Balken setzen ihre Lage als style-Attribut.
 CSP = "; ".join((
-    "default-src 'self'", "script-src 'self' 'unsafe-inline' 'unsafe-eval'", "style-src 'self' 'unsafe-inline'",
+    "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:", "font-src 'self' data:", "connect-src 'self'", "frame-src 'self'", "object-src 'none'",
     "base-uri 'self'", "form-action 'self'",
 ))
@@ -129,6 +134,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="ImmobilienCenter", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings
     app.state.box = SecretBox(settings.settings_key)
+    smb.REQUIRE_ENCRYPTION = settings.smb_encrypt
     app.state.version = read_version()
     app.state.engine = None
     app.state.has_users = True
@@ -196,13 +202,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def security_headers(request: Request, call_next):
         if settings.https and _forwarded_http(request):
             # Der Proxy hat den Aufruf über HTTP angenommen: auf dieselbe Adresse über HTTPS umleiten
-            response = RedirectResponse(_https_url(request), status_code=308)
+            # nicht speichern: Der Name im Ziel kann aus einer Kopfzeile des Aufrufers stammen (X-Forwarded-Host);
+            # ein Zwischenspeicher vor der Anwendung gäbe die Umleitung sonst an andere weiter
+            response = RedirectResponse(_https_url(request), status_code=308, headers={"Cache-Control": "no-store"})
         else:
             response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "same-origin")
-        if settings.csp_enabled and response.headers.get("content-type", "").startswith("text/html"):
+        html = response.headers.get("content-type", "").startswith("text/html")
+        if html:
+            # Seiten mit Daten der Häuser und Mieter: weder der Browser noch ein Proxy hebt sie auf. Nach dem Abmelden
+            # zeigt „Zurück“ sie nicht mehr an.
+            response.headers.setdefault("Cache-Control", "no-store")
+        if settings.csp_enabled and html:
             framed = "'self'" if response.headers["X-Frame-Options"].upper() == "SAMEORIGIN" else "'none'"
             response.headers.setdefault("Content-Security-Policy", f"{CSP}; frame-ancestors {framed}")
         if settings.https:

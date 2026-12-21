@@ -23,13 +23,13 @@
 {% endif %}
 <form method="get" class="mt-5 flex flex-wrap items-end gap-3">
   <div class="min-w-56 flex-1"><label class="field-label" for="q">Suche</label><input class="input" id="q" name="q" value="{{ filters.q }}" placeholder="Arbeit, Notiz, Firma" type="search"></div>
-  <div class="min-w-44"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" onchange="this.form.submit()"><option value="">Alle Häuser</option>{% for house in houses %}<option value="{{ house.id }}" {{ "selected" if filters.haus == house.id }}>{{ house.name }}</option>{% endfor %}</select></div>
+  <div class="min-w-44"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" data-auto="submit"><option value="">Alle Häuser</option>{% for house in houses %}<option value="{{ house.id }}" {{ "selected" if filters.haus == house.id }}>{{ house.name }}</option>{% endfor %}</select></div>
   {% if maintenance %}
-  <div class="min-w-44"><label class="field-label" for="art">Art</label><select class="input" id="art" name="art" onchange="this.form.submit()"><option value="">Alle Arten</option>{% for key in building %}<option value="{{ key }}" {{ "selected" if filters.art == key }}>{{ work_kinds[key] }}</option>{% endfor %}</select></div>
+  <div class="min-w-44"><label class="field-label" for="art">Art</label><select class="input" id="art" name="art" data-auto="submit"><option value="">Alle Arten</option>{% for key in building %}<option value="{{ key }}" {{ "selected" if filters.art == key }}>{{ work_kinds[key] }}</option>{% endfor %}</select></div>
   {% else %}
-  <div class="min-w-44"><label class="field-label" for="leistung">Leistung</label><select class="input" id="leistung" name="leistung" onchange="this.form.submit()"><option value="">Alle</option><option value="eigen" {{ "selected" if filters.leistung == "eigen" }}>Eigenleistung</option><option value="fremd" {{ "selected" if filters.leistung == "fremd" }}>Fremdleistung</option></select></div>
+  <div class="min-w-44"><label class="field-label" for="leistung">Leistung</label><select class="input" id="leistung" name="leistung" data-auto="submit"><option value="">Alle</option><option value="eigen" {{ "selected" if filters.leistung == "eigen" }}>Eigenleistung</option><option value="fremd" {{ "selected" if filters.leistung == "fremd" }}>Fremdleistung</option></select></div>
   {% endif %}
-  <div class="min-w-32"><label class="field-label" for="jahr">Jahr</label><select class="input" id="jahr" name="jahr" onchange="this.form.submit()"><option value="">Alle</option>{% for year in years %}<option value="{{ year }}" {{ "selected" if filters.jahr == year }}>{{ year }}</option>{% endfor %}</select></div>
+  <div class="min-w-32"><label class="field-label" for="jahr">Jahr</label><select class="input" id="jahr" name="jahr" data-auto="submit"><option value="">Alle</option>{% for year in years %}<option value="{{ year }}" {{ "selected" if filters.jahr == year }}>{{ year }}</option>{% endfor %}</select></div>
   {% if filters.wohnung %}<input type="hidden" name="wohnung" value="{{ filters.wohnung }}">{% endif %}
   <button type="submit" class="btn btn-quiet">Suchen</button>
 </form>

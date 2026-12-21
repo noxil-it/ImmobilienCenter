@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     login_lock_minutes: int = 5
     login_address_failures: int = 20  # Fehlversuche je Minute und Adresse; 0: nicht zählen
 
+    # Speicherorte: nur verschlüsselte Verbindungen zu den Dateiservern (SMB 3). Ohne das signiert, nicht verschlüsselt
+    smb_encrypt: bool = False
+
     # Änderungsprotokoll
     audit_keep_days: int = 730  # ältere Zeilen werden gelöscht; 0: nie löschen
 

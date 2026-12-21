@@ -54,6 +54,15 @@ async def get(conn: AsyncConnection, share_id: int):
     return (await conn.execute(text("SELECT * FROM shares WHERE id = :id"), {"id": share_id})).one_or_none()
 
 
+NEW_HOST = "Der Server hat sich geändert: Bitte das Kennwort neu eingeben."
+
+
+def password_needed(stored, host: str) -> bool:
+    """Das gespeicherte Kennwort gilt nur für den Server, für den es eingegeben wurde. Sonst ginge die Anmeldung
+    damit an jeden Server, den jemand in das Formular schreibt."""
+    return stored is not None and bool(stored.password_enc) and stored.host.strip().lower() != host.strip().lower()
+
+
 def parse_form(form: dict) -> dict:
     """Angaben aus dem Formular prüfen. Der Server darf als „\\\\server\\freigabe“ im Feld Server stehen."""
     host = str(form.get("host") or "").strip()
@@ -89,7 +98,10 @@ def parse_form(form: dict) -> dict:
 
 
 async def save(conn: AsyncConnection, box: SecretBox, share_id: int | None, values: dict, password: str) -> int:
-    """Freigabe anlegen oder ändern. Ein leeres Kennwort lässt beim Ändern das gespeicherte stehen."""
+    """Freigabe anlegen oder ändern. Ein leeres Kennwort lässt beim Ändern das gespeicherte stehen, solange der
+    Server derselbe bleibt (password_needed)."""
+    if share_id is not None and not password and password_needed(await get(conn, share_id), values["host"]):
+        raise Invalid(NEW_HOST)
     if password and not box.enabled:
         raise Invalid(f"Das Kennwort lässt sich nicht speichern: {box.problem}")
     encrypted = box.encrypt(password) if password else None

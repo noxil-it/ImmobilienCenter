@@ -6,6 +6,8 @@ Uploads legt sie zuerst als temporäre Datei ab, und das, bevor die Anmeldung ge
 - Wer nicht angemeldet ist, schickt höchstens ANON_BYTES (reicht für die Anmeldung).
 - Anfragen ohne Datei (Formular, JSON): bis REQUEST_MAX_MB.
 - Anfragen mit Dateien (multipart): zusammen bis UPLOAD_REQUEST_MAX_MB; die einzelne Datei begrenzt UPLOAD_MAX_MB.
+  Das gilt ab der Rolle Verwalter: Wer nur liest, lädt nichts hoch und bleibt bei REQUEST_MAX_MB. Die Rolle einer
+  Route wird erst nach dem Lesen des Formulars geprüft (CSRF-Token), deshalb zählt hier die des Kontos.
 
 Gezählt wird, was wirklich ankommt, nicht nur die Angabe Content-Length. Abgelehnt wird mit 413.
 """
@@ -48,6 +50,7 @@ class BodyLimit:
             return
         request = Request(scope)
         limit = limit_for(request.headers.get("content-type", ""), request.app.state.settings)
+        small = request.app.state.settings.request_max_mb << 20
         declared = request.headers.get("content-length", "")
         received = int(declared) if declared.isdigit() else 0  # die Angabe gilt schon vor dem ersten Byte
         role: str | None = None
@@ -61,6 +64,8 @@ class BodyLimit:
                     role = await role_of(request)
                 if not role:
                     raise HTTPException(413, TOO_LARGE)
+                if role == "leser" and received > small:
+                    raise HTTPException(413, f"Die Anfrage ist größer als {small >> 20} MB")
 
         counted = 0
 

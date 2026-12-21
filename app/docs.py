@@ -227,15 +227,17 @@ def tree(direct: dict[str, int], current: str) -> tuple[list[dict], list[dict], 
 
 
 async def folder_files(conn: AsyncConnection, root: str, folder: str, *, scope: Scope, offset: int = 0,
-                       limit: int = FOLDER_PAGE) -> tuple[list, int]:
-    """Die Dateien, die direkt in einem Ordner liegen, nach Namen."""
+                       limit: int = FOLDER_PAGE, bookings: Scope | None = None) -> tuple[list, int]:
+    """Die Dateien, die direkt in einem Ordner liegen, nach Namen. bookings: die Häuser, an denen der Benutzer das
+    Modul Buchungen hat (ohne Angabe: dieselben wie scope); nur dort steht der gebuchte Betrag dabei."""
     params: dict = {"dir": folder}
+    bookings = scope if bookings is None else bookings
     source = (f"FROM documents d LEFT JOIN houses h ON h.id = d.house_id LEFT JOIN units u ON u.id = d.unit_id "
               f"WHERE {_root(root, params)} AND {DIR} = :dir AND {scope.where('d.house_id', params)}")
     rows = (await conn.execute(text(
         "SELECT d.id, d.name, d.ext, d.pages, d.state, d.category, d.doc_date, d.mtime, d.house_id, d.unit_id, d.no_booking, "
         "NULL::int AS hit_page, NULL::text AS snippet, h.name AS house_name, u.label AS unit_label, "
-        f"(SELECT b.amount FROM bookings b WHERE b.document_id = d.id AND {scope.where('b.house_id', params)} "
+        f"(SELECT b.amount FROM bookings b WHERE b.document_id = d.id AND {bookings.where('b.house_id', params)} "
         "ORDER BY b.id LIMIT 1) AS booking_amount "
         f"{source} ORDER BY lower(d.name), d.id LIMIT :limit OFFSET :offset"),
         {**params, "limit": limit, "offset": offset})).all()

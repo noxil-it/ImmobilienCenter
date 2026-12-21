@@ -187,8 +187,12 @@ def decode(data: bytes) -> str:
 
 
 def clean(value, limit: int = 200) -> str:
-    """Eine Zelle: ohne Steuerzeichen und Zeilenumbrüche, auf eine sinnvolle Länge gekürzt."""
-    return " ".join("".join(ch for ch in str(value or "") if ch >= " " or ch in "\t\n\r").split())[:limit].strip()
+    """Eine Zelle: ohne Steuerzeichen und Zeilenumbrüche, auf eine sinnvolle Länge gekürzt. Das Hochkomma, das der
+    Export vor Text setzt, der wie eine Formel beginnt (app.web.common.csv_text), fällt wieder weg."""
+    cell = " ".join("".join(ch for ch in str(value or "") if ch >= " " or ch in "\t\n\r").split())
+    if cell[:1] == "'" and cell[1:2] in ("=", "+", "-", "@"):
+        cell = cell[1:]
+    return cell[:limit].strip()
 
 
 def _plain(value: str) -> str:

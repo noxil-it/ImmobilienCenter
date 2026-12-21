@@ -164,9 +164,11 @@ async def items(conn: AsyncConnection, today: date, *, scope: Scope, of=None, li
                           f"({fmt.day(row.min_term_until)})", f"/wohnungen/{row.unit_id}?tab=vertrag", row.min_term_until))
     where, params = own("objekt", "u.house_id", today=today)
     params["from"] = today - timedelta(days=3 * 365)
+    # was mit der Miete verrechnet wurde, steht in den Buchungen: nur mit diesem Modul am Haus
+    used = modules("buchungen").only("u.house_id", "(SELECT sum(b.rent_deposit) FROM bookings b "
+                                     "WHERE b.category = 'miete' AND b.lease_id = l.id)", params)
     for row in await conn.execute(text(
-            "SELECT l.tenant, l.end_on, l.deposit, u.id AS unit_id, u.label, h.name, (SELECT sum(b.rent_deposit) "
-            "FROM bookings b WHERE b.category = 'miete' AND b.lease_id = l.id) AS used FROM leases l "
+            f"SELECT l.tenant, l.end_on, l.deposit, u.id AS unit_id, u.label, h.name, {used} AS used FROM leases l "
             "JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id "
             "WHERE l.end_on < :today AND l.end_on >= :from AND l.deposit > 0 AND l.deposit_returned_on IS NULL "
             f"AND NOT l.start_unknown AND {where} ORDER BY l.end_on, l.id"), params):

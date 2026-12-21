@@ -111,48 +111,90 @@ async def test_buchungen_zeigen_den_verlauf_der_gefilterten_auswahl(engine, tmp_
         assert "Verlauf</h2>" not in (await client.get("/buchungen?q=gibt+es+nicht")).text
 
 
-def test_viele_reihen_stehen_als_veraenderung_zum_ersten_wert_auf_einer_achse():
+def test_viele_reihen_als_linien_auf_einer_achse_ab_null():
     chart = charts.lines(["2023", "2024", "2025"], [
-        ("wasser", [D(40), D(50), D(44)]),         # +25 %, +10 %
-        ("strom", [D(4000), D(3600), D(3000)]),    # −10 %, −25 %: andere Einheit, andere Größe, dieselbe Achse
-        ("spaet", [None, D(10), D(12)]),           # beginnt später: sein erster Wert liegt auf der Nulllinie
+        ("haus", [D(0), D(200), D(360)]),
+        ("wohnung", [D(0), D(40), D(90)]),
+        ("spaet", [None, D(0), D(30)]),            # beginnt später
         ("einzeln", [None, None, D(5)]),           # ein Wert ist kein Verlauf
-        ("null", [D(0), D(3), D(4)]),              # ohne ersten Wert über null keine Veränderung
-        ("luecke", [D(10), None, D(11)])])
-    assert [item["key"] for item in chart["series"]] == ["wasser", "strom", "spaet", "luecke"]
-    assert [tick["label"] for tick in chart["ticks"]] == ["−40\xa0%", "−20\xa0%", "0\xa0%", "+20\xa0%", "+40\xa0%"]
-    assert [tick["zero"] for tick in chart["ticks"]] == [False, False, True, False, False]
-    water, power, late, gap = chart["series"]
-    assert water["change"] == "+10\xa0%" and power["change"] == "−25\xa0%" and late["change"] == "+20\xa0%"
-    # die Punkte: links das erste Jahr auf der Nulllinie (Mitte der Fläche), +25 % darüber
-    assert [(point["x"], point["bottom"]) for point in water["points"]] == [(0.0, 50.0), (50.0, 81.25), (100.0, 62.5)]
-    assert late["points"][0] == {"x": 50.0, "bottom": 50.0, "text": "0\xa0%"}
-    assert water["parts"][0]["line"].startswith("M0.00,50.00C") and water["parts"][0]["fill"].endswith("L100.00,50.00L0.00,50.00Z")
+        ("luecke", [D(0), None, D(11)])])
+    assert [item["key"] for item in chart["series"]] == ["haus", "wohnung", "spaet", "luecke"]
+    assert [tick["label"] for tick in chart["ticks"]] == ["0", "100", "200", "300", "400"]
+    assert [tick["zero"] for tick in chart["ticks"]] == [True, False, False, False, False]
+    house_line, flat, late, gap = chart["series"]
+    # die Punkte: links das erste Jahr auf der Nulllinie, 360 von 400 ganz oben
+    assert [(point["x"], point["bottom"]) for point in house_line["points"]] == [(0.0, 0.0), (50.0, 50.0), (100.0, 90.0)]
+    assert late["points"][0] == {"x": 50.0, "bottom": 0.0}
+    assert house_line["parts"][0]["line"].startswith("M0.00,100.00C")
+    assert house_line["parts"][0]["fill"].endswith("L100.00,100.00L0.00,100.00Z")
     # eine Lücke trennt die Linie: Zwei einzelne Punkte ergeben kein Stück
     assert gap["parts"] == [] and len(gap["points"]) == 2
-    # die Kurve schwingt nicht über ihre Werte hinaus
-    heights = [float(number) for number in re.findall(r",(-?[0-9.]+)", water["parts"][0]["line"])]
-    assert min(heights) >= 18.75 and max(heights) <= 50.0
+    # die Kurve schwingt nicht über ihre Werte hinaus: Sie steigt nur
+    heights = [float(number) for number in re.findall(r",(-?[0-9.]+)", flat["parts"][0]["line"])]
+    assert min(heights) >= 77.5 and max(heights) <= 100.0
     assert [(label["x"], label["edge"]) for label in chart["labels"]] == [(0.0, "first"), (50.0, ""), (100.0, "last")]
     assert charts.lines(["2024", "2025"], [("a", [None, D(3)])])["empty"]
-    # alle gleich: Die Achse hat trotzdem eine Spanne
-    assert [tick["label"] for tick in charts.lines(["1", "2"], [("a", [D(3), D(3)])])["ticks"]] == ["−5\xa0%", "0\xa0%", "+5\xa0%"]
+    # kleine Werte bekommen Nachkommastellen, lauter Nullen trotzdem eine Spanne
+    assert [tick["label"] for tick in charts.lines(["1", "2"], [("a", [D(0), D("0.8")])])["ticks"]] == [
+        "0,0", "0,2", "0,4", "0,6", "0,8"]
+    assert [tick["label"] for tick in charts.lines(["1", "2"], [("a", [D(0), D(0)])])["ticks"]] == ["0", "1"]
+    # ohne zero: Hohe Stände bekommen eine Achse um ihre Werte, damit man sie steigen sieht; die Fläche reicht dann
+    # bis zum unteren Rand. Nahe an null bleibt die Achse bei null
+    high = charts.lines(["1", "2", "3"], [("a", [D(12449), D(12475), D(12495)])], zero=False)
+    assert [tick["label"] for tick in high["ticks"]] == ["12.440", "12.460", "12.480", "12.500"]
+    assert not any(tick["zero"] for tick in high["ticks"])
+    assert high["series"][0]["points"][0] == {"x": 0.0, "bottom": 15.0}
+    assert high["series"][0]["parts"][0]["fill"].endswith("L100.00,100.00L0.00,100.00Z")
+    near = charts.lines(["1", "2"], [("a", [D(104), D(786)]), ("b", [D(512), D(698)])], zero=False)
+    assert [tick["label"] for tick in near["ticks"]] == ["0", "200", "400", "600", "800"]
+    assert [tick["label"] for tick in charts.lines(["1", "2"], [("a", [D(500), D(500)])], zero=False)["ticks"]] == [
+        "400", "600"]
+    # eine Stelle, vor der die Linie neu ansetzt (Zählerwechsel): zwei Stücke, alle Punkte bleiben
+    jump = charts.lines(["1", "2", "3", "4"], [("a", [D(900), D(950), D(20), D(70)], {2})])["series"][0]
+    assert len(jump["parts"]) == 2 and len(jump["points"]) == 4
+    assert jump["parts"][0]["line"].startswith("M0.00,") and jump["parts"][1]["line"].startswith("M66.67,")
 
 
-def test_durchschnitt_pro_jahr_als_rate_und_als_zahl():
-    from app.web.meter_pages import _average, _signed_amount
+def test_zuwachs_und_durchschnitt_eines_zaehlers():
+    from types import SimpleNamespace as N
 
-    used = {2021: None, 2022: D(100), 2023: D(90), 2024: None, 2025: D(133.1)}
-    # von 100 auf 133,1 in drei Jahren: 10 % je Jahr, 11,03 je Jahr; Lücken und Zwischenwerte zählen nicht
-    assert _average(used, [2021, 2022, 2023, 2024, 2025], "kWh") == ("+10,0\xa0%", "+11 kWh")
-    assert _average({1: D(40), 2: D(36)}, [1, 2], "m³") == ("−10,0\xa0%", "−4 m³")
-    assert _average({1: D(40), 2: D(40)}, [1, 2], "m³") == ("0,0\xa0%", "0 m³")
-    assert _average({1: D(5000), 2: D(0)}, [1, 2], "kWh") == ("−100,0\xa0%", "−5.000 kWh")
+    from app.web.meter_pages import _average, _growth, _signed_amount, _stands
+
+    def line(used, states, unit="m³"):
+        return N(used=used, states={year: N(value=value) if value is not None else None for year, value in states.items()},
+                 meter=N(unit=unit))
+
+    span = [2021, 2022, 2023, 2024, 2025]
+    # wie die Tabelle: Stand zum Jahresende, darunter der Verbrauch. Der Zuwachs zählt ab dem Ende des ersten Jahres
+    plain = line({2021: D(79), 2022: D(76), 2023: D(76), 2024: D(80), 2025: D(77)},
+                 {2021: D(1519), 2022: D(1595), 2023: D(1671), 2024: D(1751), 2025: D(1828)})
+    assert _growth(plain, span) == (2021, [(2022, D(76)), (2023, D(152)), (2024, D(232)), (2025, D(309))])
+    # im Schnitt 77,25 m³ je Jahr; der Stand wächst von 1.519 auf 1.828 in vier Jahren um 4,7 % je Jahr
+    assert _average(plain, *_growth(plain, span)) == ("+77,3 m³", "+4,7\xa0%")
+    # das Jahr vor dem ersten Verbrauch ist die Nulllinie, wenn es in der Übersicht steht
+    late = line({2021: None, 2022: None, 2023: D(40), 2024: D(50), 2025: D(60)},
+                {2021: None, 2022: D(500), 2023: D(540), 2024: D(590), 2025: D(650)})
+    assert _growth(late, span) == (2022, [(2023, D(40)), (2024, D(90)), (2025, D(150))])
+    assert _average(late, *_growth(late, span)) == ("+50 m³", "+9,1\xa0%")
+    # eine Lücke: Es zählt die letzte lückenlose Folge
+    broken = line({2021: D(10), 2022: None, 2023: None, 2024: D(7), 2025: D(9)}, dict.fromkeys(span))
+    assert _growth(broken, span) == (2023, [(2024, D(7)), (2025, D(16))])
+    assert _average(broken, *_growth(broken, span)) == ("+8 m³", "")  # ohne Stände keine Prozentzahl
+    # Zählerwechsel: Der Stand beginnt neu, der Zuwachs läuft weiter; eine Prozentzahl gibt es dann nicht
+    swapped = line({2021: D(224), 2022: D(213), 2023: D(167)}, {2021: D(9000), 2022: D(100), 2023: D(267)})
+    assert _growth(swapped, [2021, 2022, 2023]) == (2021, [(2022, D(213)), (2023, D(380))])
+    assert _average(swapped, *_growth(swapped, [2021, 2022, 2023])) == ("+190 m³", "")
+    # die Stände, wie sie in der Tabelle stehen; wo sie nicht zum Verbrauch passen, setzt die Linie neu an
+    assert _stands(swapped, [2021, 2022, 2023]) == ([D(9000), D(100), D(267)], {1})
+    assert _stands(plain, span) == ([D(1519), D(1595), D(1671), D(1751), D(1828)], set())
+    assert _stands(late, span) == ([None, D(500), D(540), D(590), D(650)], set())
+    assert _growth(line({2021: None, 2022: None}, {}), [2021, 2022]) is None
+    assert _growth(line({2021: D(5), 2022: None}, {}), [2021, 2022]) is None  # nur das Ausgangsjahr: kein Zuwachs
     assert _signed_amount(D("0.456"), "m³") == "+0,46 m³" and _signed_amount(D("12.34"), "") == "+12,3"
-    assert _signed_amount(D("-0.001"), "m³") == "0 m³"
+    assert _signed_amount(D("-0.001"), "m³") == "0 m³" and _signed_amount(D(5200), "kWh") == "+5.200 kWh"
 
 
-async def test_zaehler_zeigen_den_verbrauch_jedes_zaehlers_im_verlauf(engine, tmp_path):
+async def test_zaehler_zeigen_den_zuwachs_aller_zaehler_im_verlauf(engine, tmp_path):
     from tests.test_zaehler import meter, read
 
     year = date.today().year - 1  # das letzte Jahr der Übersicht
@@ -169,22 +211,37 @@ async def test_zaehler_zeigen_den_verbrauch_jedes_zaehlers_im_verlauf(engine, tm
     async with make_client(engine, tmp_path) as client:
         await client.login("leserin")
         page = (await client.get(f"/zaehler?haus={house_id}")).text
-        # ein Diagramm für das Haus: die Jahre beginnen mit dem ersten, in dem sich ein Verbrauch ergibt
-        assert "Verbrauch im Verlauf</h2>" in page and f"Veränderung zu {year - 2} · je Jahr bis {year}" in page
-        assert page.count('class="chart multi"') == 1 and page.count('class="multi-series') == 1
-        # nur der Wasserzähler hat einen Verlauf (20, 50, 25,5 m³): +28 % zum ersten Jahr, in der Farbe seiner Art
-        assert f'class="multi-series k1" :class="{{ \'is-on\': cur === {water},' in page
-        assert f"· {year - 2}: <span" in page and "25,5 m³</span>" in page and f"+28\xa0% seit {year - 2}" in page
-        # Durchschnitt pro Jahr: von 20 auf 25,5 m³ in zwei Jahren sind +12,9 % und +2,75 m³ je Jahr
-        assert "Ø +12,9\xa0% · +2,75 m³ pro Jahr" in page and "Ø pro Jahr: <span" in page
-        assert '<span class="text-muted">Kaltwasser</span>' in page and "Allgemeinstrom</span><span" not in page
-        assert f'@click="pin = pin === {water} ? null : {water}"' in page
-        assert page.index("Verbrauch im Verlauf") < page.index("Stand zum Jahresende")  # über der Tabelle
-    # ein einziges Jahr mit Verbrauch ist kein Verlauf: kein Diagramm
+        # die Jahre beginnen ein Jahr vor dem ersten Verbrauch: mit dem Stand, von dem aus er zählt
+        assert "Zählerstände im Verlauf</h2>" in page and f"Stand zum Jahresende · {year - 3} bis {year}" in page
+        # je Zählerart ein Diagramm, Haus und Wohnungen getrennt; die Farbe gehört zur Wohnung, das Haus ist grau
+        assert page.count('class="chart multi"') == 2 and page.count('class="multi-series') == 2
+        assert page.count('class="meter-tiles meter-tiles-2"') == 1  # zwei Diagramme: eine Reihe
+        assert f'class="multi-series k1" data-key="{water}" :class="{{ \'is-on\': cur === $el.dataset.key,' in page
+        assert f'class="multi-series k0" data-key="{power}" :class="{{ \'is-on\': cur === $el.dataset.key,' in page
+        assert 'Strom<span class="font-normal text-muted"> · Haus</span>' in page
+        assert 'Kaltwasser<span class="font-normal text-muted"> · Wohnungen</span>' in page
+        assert page.index("· Haus</span>") < page.index("· Wohnungen</span>")  # erst die Zähler des Hauses
+        # die Fläche unter jeder Linie: ein Verlauf je Diagramm und Farbe, eindeutig auf der Seite
+        assert '<linearGradient id="fill-1-0" class="k0"' in page and 'fill="url(#fill-2-1)"' in page
+        # die Achsen zeigen die Stände: Wasser 100 … 195,5 ab null, Strom 4.000 … 5.200 um seine Werte
+        assert ">200</span>" in page and ">4.000</span>" in page and ">5.200</span>" in page
+        # Wasser: von 100 auf 195,5 in drei Jahren, im Schnitt +31,8 m³ und +25,0 % je Jahr; die Stände stehen dabei
+        assert ">Ø +31,8 m³ · +25,0\xa0%</span>" in page and f"+95,5 m³ seit Ende {year - 3}" in page
+        assert f'· {year}: <span class="text-fg tabular-nums">195,5</span>' in page
+        assert ">WE 1 · Küche</span>" in page and ">Allgemeinstrom</span>" in page
+        # Strom: zwei Stände genügen
+        assert ">Ø +1.200 kWh · +30,0\xa0%</span>" in page and f"+1.200 kWh seit Ende {year - 1}" in page
+        # die Farben erklärt eine Zeile: Haus und Wohnung
+        assert '<span class="k0 inline-flex items-center gap-1.5">' in page and '<span class="text-muted">Haus</span>' in page
+        assert '<span class="text-muted">WE 1</span>' in page
+        assert f'data-key="{water}" @mouseenter="on = $el.dataset.key"' in page
+        assert '@click="pin = pin === $el.dataset.key ? null : $el.dataset.key"' in page
+        assert page.index("Zählerstände im Verlauf") < page.index("Stand zum Jahresende")  # über der Tabelle
+    # ein Zähler mit einer einzigen Ablesung hat keinen Verlauf: kein Diagramm
     async with engine.begin() as conn:
         lonely = await house(conn, "Einzelweg 3")
         only = await meter(conn, lonely, None, label="Keller")
-        await read(conn, only, (f"{year - 1}-12-31", "10"), (f"{year}-12-31", "15"))
+        await read(conn, only, (f"{year}-12-31", "15"))
     async with make_client(engine, tmp_path) as client:
         await client.login("leserin")
-        assert "Verbrauch im Verlauf" not in (await client.get(f"/zaehler?haus={lonely}")).text
+        assert "Zählerstände im Verlauf" not in (await client.get(f"/zaehler?haus={lonely}")).text

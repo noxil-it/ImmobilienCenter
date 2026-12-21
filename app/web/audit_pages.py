@@ -18,11 +18,6 @@ def _day(raw: str) -> date | None:
         return None
 
 
-def _csv_text(value: str) -> str:
-    """Excel rechnet Zellen aus, die wie eine Formel beginnen; die Felder kommen aus Eingaben."""
-    return "'" + value if value[:1] in ("=", "+", "-", "@") else value
-
-
 @router.get("/einstellungen/protokoll")
 async def audit_page(request: Request, session: Admin, benutzer: OptInt = None, von: str = "", bis: str = "",
                      q: str = "", seite: int = 1, druck: str = ""):
@@ -47,5 +42,5 @@ async def audit_export(request: Request, session: Admin, benutzer: OptInt = None
                                       limit=50000)
     return csv_response(
         "Aenderungsprotokoll.csv", ["Zeitpunkt", "Benutzer", "Vorgang", "Pfad", "Status", "Adresse", "Einzelheiten"],
-        [[f"{row.at.astimezone():%d.%m.%Y %H:%M:%S}", _csv_text(row.username), row.action, row.path, row.status,
-          row.client, _csv_text(row.details)] for row in rows])
+        [[f"{row.at.astimezone():%d.%m.%Y %H:%M:%S}", row.username, row.action, row.path, row.status,
+          row.client, row.details] for row in rows])

@@ -91,48 +91,59 @@ def signed_percent(value: float, digits: int = 0) -> str:
     return ("+" if round(value, digits) > 0 else "") + fmt.percent(Decimal(str(round(value, digits + 2))), digits)
 
 
-def lines(labels: list[str], rows: list[tuple[object, list]]) -> dict:
-    """Viele Reihen verschiedener Einheit und Größe in einem Diagramm mit einer Achse: jede als Veränderung in
-    Prozent gegenüber ihrem ersten Wert (der liegt auf der Nulllinie). labels: die Beschriftung je Stelle der
-    Rechtsachse; rows: [(Schlüssel, [Wert oder None je Stelle])]. Eine Reihe braucht zwei Werte und einen ersten
-    Wert über null, sonst fehlt sie im Ergebnis. None ist eine Lücke: Die Linie setzt dort aus.
+def _piece(run: list[tuple[float, float]], floor: float) -> list[dict]:
+    """Ein zusammenhängendes Stück einer Linie mit der Fläche darunter bis floor; ein einzelner Punkt ist keins."""
+    line = _smooth(run)
+    if not line:
+        return []
+    return [{"line": line, "fill": f"{line}L{run[-1][0]:.2f},{floor:.2f}L{run[0][0]:.2f},{floor:.2f}Z"}]
+
+
+NEAR_ZERO = 0.35  # liegt der kleinste Wert unter diesem Teil des größten, beginnt die Achse der Linien bei null
+
+
+def lines(labels: list[str], rows: list[tuple], zero: bool = True) -> dict:
+    """Viele Reihen derselben Einheit als Linien in einem Diagramm mit einer Achse. labels: die Beschriftung je
+    Stelle der Rechtsachse; rows: [(Schlüssel, [Wert oder None je Stelle])] oder mit drittem Element: die Stellen,
+    vor denen die Linie neu ansetzt (die Reihe springt dort, etwa nach einem Zählerwechsel). Eine Reihe braucht zwei
+    Werte, sonst fehlt sie im Ergebnis. None ist eine Lücke: Die Linie setzt dort aus.
+    zero: Die Achse beginnt bei null. Ohne zero nur, wenn die Werte nahe an null liegen (NEAR_ZERO) – sonst reicht
+    sie von einem runden Wert unter dem kleinsten bis über den größten, damit man hohe Stände noch steigen sieht.
     Gezeichnet wird in einer Fläche 100 × 100 (SVG, y nach unten); die Punkte tragen ihre Lage in Prozent."""
-    drawn = []
-    for key, values in rows:
-        base = next((float(value) for value in values if value is not None), None)
-        if base is None or base <= 0 or sum(value is not None for value in values) < 2:
-            continue
-        drawn.append((key, [None if value is None else float(value) / base * 100 - 100 for value in values]))
-    changes = [value for _, row in drawn for value in row if value is not None]
-    high, low = max([0.0, *changes]), min([0.0, *changes])
-    step = _step(high - low) if high > low else 5.0
-    top = math.ceil(high / step) * step or step
-    bottom = math.floor(low / step) * step or -step
+    drawn = [(row[0], [None if value is None else float(value) for value in row[1]], set(row[2]) if len(row) > 2 else set())
+             for row in rows if sum(value is not None for value in row[1]) >= 2]
+    numbers = [value for _, row, _ in drawn for value in row if value is not None]
+    high, low = max(numbers, default=0.0), min(numbers, default=0.0)
+    if zero or low <= high * NEAR_ZERO:
+        high, low = max(high, 0.0), min(low, 0.0)
+    step = _step(high - low) if high > low else _step(abs(high)) if high else 1.0
+    bottom = math.floor(low / step + 1e-9) * step
+    top = math.ceil(high / step - 1e-9) * step
+    if top <= bottom:
+        top = bottom + step
     span = top - bottom
-    digits = 0 if step >= 1 else 1
+    digits = 0 if step >= 1 else 1 if step >= 0.1 else 2
     ticks, current = [], bottom
     while current <= top + step / 1000:
-        ticks.append({"pos": round((current - bottom) / span * 100, 2), "label": signed_percent(current, digits),
-                      "zero": abs(current) < step / 1000})
+        ticks.append({"pos": round((current - bottom) / span * 100, 2), "zero": abs(current) < step / 1000,
+                      "label": fmt.number(Decimal(str(round(current, 6))), digits)})
         current += step
-    zero = round((top - 0) / span * 100, 2)  # Lage der Nulllinie von oben
+    # die Fläche unter der Linie reicht bis zur Nulllinie, ohne sie bis zum unteren Rand
+    floor = min(max(round(top / span * 100, 2), 0.0), 100.0) if bottom <= 0 <= top else 100.0
     last = max(len(labels) - 1, 1)
     series = []
-    for key, row in drawn:
+    for key, row, breaks in drawn:
         points, parts, run = [], [], []
         for index, value in enumerate(row):
             x = round(index / last * 100, 2)
+            if run and (value is None or index in breaks):
+                parts += _piece(run, floor)
+                run = []
             if value is not None:
                 y = round((top - value) / span * 100, 2)
-                points.append({"x": x, "bottom": round(100 - y, 2), "text": signed_percent(value)})
+                points.append({"x": x, "bottom": round(100 - y, 2)})
                 run.append((x, y))
-            if run and (value is None or index == len(row) - 1):
-                line = _smooth(run)
-                if line:
-                    parts.append({"line": line, "fill": f"{line}L{run[-1][0]:.2f},{zero:.2f}L{run[0][0]:.2f},{zero:.2f}Z"})
-                run = []
-        series.append({"key": key, "parts": parts, "points": points,
-                       "change": signed_percent(next(value for value in reversed(row) if value is not None))})
+        series.append({"key": key, "parts": parts + _piece(run, floor), "points": points})
     return {"ticks": ticks, "series": series, "empty": not series,
             "labels": [{"x": round(index / last * 100, 2), "text": label,
                         "edge": "first" if index == 0 else "last" if index == len(labels) - 1 else ""}

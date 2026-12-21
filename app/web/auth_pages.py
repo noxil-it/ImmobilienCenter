@@ -11,6 +11,8 @@ from sqlalchemy import text
 
 from app.auth.deps import SESSION_COOKIE, csrf_protect, current_session
 from app.auth.service import (
+    PASSWORD_MAX,
+    USERNAME_MAX,
     Session,
     authenticate,
     create_session,
@@ -73,6 +75,10 @@ async def login(request: Request, username: str = Form(""), password: str = Form
     state = request.app.state
     target = local_target(weiter)
     name = username.strip().lower()
+    # Längere Namen und Kennwörter gibt es nicht. Sie werden gar nicht erst geprüft, und die Sperre merkt sich nur
+    # den Anfang: Sonst ließe sich ihr Speicher ohne Anmeldung mit beliebig langen Namen füllen.
+    possible = len(name) <= USERNAME_MAX and len(password) <= PASSWORD_MAX
+    name, username = name[:USERNAME_MAX], username.strip()[:USERNAME_MAX]
     if not _same_token(request.cookies.get(LOGIN_CSRF_COOKIE), login_token):
         return await _login_page(request, target=target, username=username, status_code=400,
                                  error="Die Anmeldeseite war abgelaufen. Bitte noch einmal versuchen.")
@@ -80,10 +86,10 @@ async def login(request: Request, username: str = Form(""), password: str = Form
     if state.throttle.locked(name) or state.throttle.address_locked(address, name):
         return await _login_page(request, target=target, error=LOCKED, username=username, status_code=429)
     async with state.engine.begin() as conn:
-        user = await authenticate(conn, name, password)
+        user = await authenticate(conn, name, password) if possible else None
         if user is None:
             state.throttle.failed(name, address)
-            log.warning("Anmeldung fehlgeschlagen", extra={"username": name[:64], "client": address})
+            log.warning("Anmeldung fehlgeschlagen", extra={"username": name, "client": address})
             return await _login_page(request, target=target, error=WRONG, username=username, status_code=401)
         state.throttle.succeeded(name)
         token = await create_session(conn, user.id, state.settings.session_hours)

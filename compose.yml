@@ -47,6 +47,7 @@ services:
       LOGIN_MAX_FAILURES: ${LOGIN_MAX_FAILURES:-5}
       LOGIN_LOCK_MINUTES: ${LOGIN_LOCK_MINUTES:-5}
       LOGIN_ADDRESS_FAILURES: ${LOGIN_ADDRESS_FAILURES:-20}
+      SMB_ENCRYPT: ${SMB_ENCRYPT:-false}
       UPLOAD_MAX_MB: ${UPLOAD_MAX_MB:-100}
       AUDIT_KEEP_DAYS: ${AUDIT_KEEP_DAYS:-730}
       UPLOAD_REQUEST_MAX_MB: ${UPLOAD_REQUEST_MAX_MB:-512}
@@ -61,6 +62,7 @@ services:
       - ${UPLOAD_DIR:-./data/uploads}:/data/uploads
     ports:
       - "${APP_BIND:-0.0.0.0}:${APP_PORT:-8000}:8000"
+    mem_limit: ${APP_MEM_LIMIT:-2g}
     depends_on:
       db:
         condition: service_healthy

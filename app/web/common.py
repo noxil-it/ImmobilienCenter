@@ -1,6 +1,7 @@
 """Gemeinsames für die serverseitig gerenderten Seiten: Vorlagen, Filter, Meldungen, Weiterleitungen."""
 
 import json
+import re
 import time
 from datetime import date
 from decimal import Decimal
@@ -219,8 +220,20 @@ def redirect(url: str, *, ok: str | None = None, error: str | None = None) -> Re
     return response
 
 
+_CSV_NUMBER = re.compile(r"[+-]?\d[\d.]*(,\d+)?")
+
+
+def csv_text(value):
+    """Eine Zelle für den Export. Excel und LibreOffice rechnen Zellen aus, die wie eine Formel beginnen; die Texte
+    kommen aus Eingaben, Importen und Dateinamen. Ein Hochkomma davor macht daraus Text (app.importer.clean nimmt
+    es beim Einlesen wieder ab). Zahlen mit Vorzeichen bleiben, wie sie sind."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r") and not _CSV_NUMBER.fullmatch(value):
+        return "'" + value
+    return value
+
+
 def csv_response(name: str, header: list[str], rows: list[list]):
-    """Tabelle als CSV für Excel: Semikolon, deutsche Zahlen, UTF-8 mit Kennung."""
+    """Tabelle als CSV für Excel: Semikolon, deutsche Zahlen, UTF-8 mit Kennung. Jede Zelle geht durch csv_text."""
     import csv
     import io
 
@@ -230,6 +243,6 @@ def csv_response(name: str, header: list[str], rows: list[list]):
     writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
     writer.writerow(header)
     for row in rows:
-        writer.writerow(["" if cell is None else cell for cell in row])
+        writer.writerow(["" if cell is None else csv_text(cell) for cell in row])
     return Response("\ufeff" + buffer.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})

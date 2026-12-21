@@ -25,9 +25,9 @@
 {% if house and houses | length > 1 or lines %}
 <form method="get" class="mt-6 flex flex-wrap items-end gap-3">
   {% if houses | length > 1 %}
-  <div class="min-w-44"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" onchange="this.form.submit()">{% for row in houses %}<option value="{{ row.id }}" {{ "selected" if house.id == row.id }}>{{ row.name }}</option>{% endfor %}</select></div>
+  <div class="min-w-44"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" data-auto="submit">{% for row in houses %}<option value="{{ row.id }}" {{ "selected" if house.id == row.id }}>{{ row.name }}</option>{% endfor %}</select></div>
   {% else %}<input type="hidden" name="haus" value="{{ house.id }}">{% endif %}
-  <div class="min-w-32"><label class="field-label" for="jahre">Jahre</label><select class="input" id="jahre" name="jahre" onchange="this.form.submit()">{% for n in ([3, 5, 10, years | length]) | unique | sort %}<option value="{{ n }}" {{ "selected" if years | length == n }}>{{ n }} Jahre</option>{% endfor %}</select></div>
+  <div class="min-w-32"><label class="field-label" for="jahre">Jahre</label><select class="input" id="jahre" name="jahre" data-auto="submit">{% for n in ([3, 5, 10, years | length]) | unique | sort %}<option value="{{ n }}" {{ "selected" if years | length == n }}>{{ n }} Jahre</option>{% endfor %}</select></div>
   <noscript><button type="submit" class="btn btn-quiet">Anzeigen</button></noscript>
 </form>
 {% endif %}
@@ -50,22 +50,37 @@
 </section>
 {% else %}
 {% if trend %}
-<section class="card mt-5 p-6" x-data="{ on: null, pin: null, get cur() { return this.on ?? this.pin } }">
-  <div class="flex flex-wrap items-baseline justify-between gap-3"><h2 class="heading text-lg">Verbrauch im Verlauf</h2><p class="text-sm text-muted">Veränderung zu {{ trend.first }} · je Jahr bis {{ trend.last }}</p></div>
-  {# eine Zeile: die Farben der Arten, oder die Werte des gewählten Zählers #}
+<section class="card mt-5 p-6" x-data="icSeries">
+  <div class="flex flex-wrap items-baseline justify-between gap-3"><h2 class="heading text-lg">Zählerstände im Verlauf</h2><p class="text-sm text-muted">Stand zum Jahresende · {{ trend.first }} bis {{ trend.last }}</p></div>
+  {# eine Zeile: die Farben der Wohnungen, oder die Stände des gewählten Zählers #}
   <div class="mt-3 flex min-h-10 items-center text-sm text-muted">
-    <div class="legend" x-show="cur === null">{% for slot, name in trend.kinds %}<span class="k{{ slot }} inline-flex items-center gap-1.5"><span class="key" style="background: currentColor"></span><span class="text-muted">{{ name }}</span></span>{% endfor %}</div>
+    <div class="legend" x-show="cur === null">{% for slot, name in trend.places %}<span class="k{{ slot }} inline-flex items-center gap-1.5"><span class="key" style="background: currentColor"></span><span class="text-muted">{{ name }}</span></span>{% endfor %}</div>
     {% for s in trend.series %}
-    <p x-show="cur === {{ s.key }}" x-cloak><span class="font-medium text-fg">{{ s.name }}</span>{% for year, value in s["values"] %} <span class="whitespace-nowrap">· {{ year }}: <span class="text-fg tabular-nums">{{ value }}</span></span>{% endfor %} <span class="whitespace-nowrap">· Ø pro Jahr: <span class="text-fg tabular-nums">{{ s.rate }}</span>, <span class="text-fg tabular-nums">{{ s.growth }}</span></span></p>
+    <p data-key="{{ s.key }}" x-show="cur === $el.dataset.key" x-cloak><span class="font-medium text-fg">{{ s.name }}</span>{% for year, value in s.states %} <span class="whitespace-nowrap">· {{ year }}: <span class="text-fg tabular-nums">{{ value }}</span></span>{% endfor %} {% if s.amount %}<span class="whitespace-nowrap">· Ø pro Jahr: <span class="text-fg tabular-nums">{{ s.amount }}</span>{% if s.rate %}, <span class="text-fg tabular-nums">{{ s.rate }}</span>{% endif %}</span>{% endif %}</p>
     {% endfor %}
   </div>
-  <div class="mt-2">{{ multi_lines(trend) }}</div>
-  {# am Telefon rollt die Liste in ihrem Kasten, damit die Tabelle nicht erst nach allen Zählern kommt #}
-  <ul class="mt-4 grid grid-cols-1 gap-x-4 gap-y-1 max-sm:max-h-56 max-sm:overflow-y-auto sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" data-print-open>
-    {% for s in trend.series %}
-    <li class="min-w-0"><button type="button" class="multi-key k{{ s.slot }}" :class="{ 'is-on': cur === {{ s.key }}, 'is-off': cur !== null && cur !== {{ s.key }} }" @mouseenter="on = {{ s.key }}" @mouseleave="on = null" @focus="on = {{ s.key }}" @blur="on = null" @click="pin = pin === {{ s.key }} ? null : {{ s.key }}" :aria-pressed="pin === {{ s.key }}" title="{{ s.name }}: {{ s.change }} seit {{ trend.first }}"><span class="key"></span><span class="min-w-0 flex-1"><span class="block truncate text-fg {{ 'opacity-60' if s.meter.removed_on }}">{{ s.name }}</span><span class="block truncate text-xs text-muted tabular-nums">Ø {{ s.rate }} · {{ s.growth }} pro Jahr</span></span></button></li>
+  {# je Zählerart ein Diagramm, Haus und Wohnungen getrennt: Nur was sich vergleichen lässt, teilt sich eine Achse.
+     Am Telefon steht jede Reihe nebeneinander zum Wischen, damit die Tabelle nicht erst nach allen kommt #}
+  <div class="meter-tiles-box mt-2">
+    {% set shown = namespace(count=0) %}
+    {% for row in trend.rows %}
+    <div class="meter-tiles meter-tiles-{{ [row | length, 4] | min }}" data-print-open>
+      {% for tile in row %}
+      {% set shown.count = shown.count + 1 %}
+      <div class="meter-tile">
+        <p class="mb-3 flex items-baseline justify-between gap-3 text-sm"><span class="truncate font-medium text-fg">{{ tile.title }}<span class="font-normal text-muted"> · {{ tile.where }}</span></span><span class="shrink-0 text-xs text-muted">{{ tile.unit }}</span></p>
+        {{ multi_lines(tile.chart, shown.count) }}
+        <ul class="mt-2">
+          {% for s in tile["items"] %}
+          <li><button type="button" class="multi-key k{{ s.slot }}" data-key="{{ s.key }}" :class="{ 'is-on': cur === $el.dataset.key, 'is-off': cur !== null && cur !== $el.dataset.key }" @mouseenter="on = $el.dataset.key" @mouseleave="on = null" @focus="on = $el.dataset.key" @blur="on = null" @click="pin = pin === $el.dataset.key ? null : $el.dataset.key" :aria-pressed="pin === $el.dataset.key" title="{{ s.name }}{{ ': ' ~ s.total if s.total }}"><span class="key"></span><span class="min-w-0 flex-1 truncate text-fg {{ 'opacity-60' if s.meter.removed_on }}">{{ s.short }}</span>{% if s.amount %}<span class="shrink-0 text-xs text-muted tabular-nums">Ø {{ s.amount }}{% if s.rate %} · {{ s.rate }}{% endif %}</span>{% endif %}</button></li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endfor %}
+    </div>
     {% endfor %}
-  </ul>
+    <p class="mt-2 text-xs text-muted">Ø: Zuwachs pro Jahr als Zahl und in Prozent des Stands.</p>
+  </div>
 </section>
 {% endif %}
 <section class="card mt-5">

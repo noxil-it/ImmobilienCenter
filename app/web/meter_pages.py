@@ -51,12 +51,6 @@ async def _table(conn, house_id: int, count: int, today: date) -> tuple[list[int
     return years, lines
 
 
-# Farbe der Linie je Zählerart: feste Plätze der Diagrammfarben (--ic-s1 … --ic-s8), 0 ist grau. Die Farbe hängt an
-# der Art, nicht an der Reihenfolge – ein Haus ohne Warmwasser färbt die übrigen Arten nicht um.
-KIND_SLOTS = {"wasser_kalt": 1, "wasser_warm": 2, "waerme": 3, "strom": 4, "gas": 5, "heizkosten": 6, "einspeisung": 7,
-              "heizoel": 8, "sonstiges": 0}
-
-
 def _signed_amount(value: Decimal, unit: str) -> str:
     """Zuwachs als Zahl mit Vorzeichen und Einheit: +1,25 m³, −130 kWh. Je größer die Zahl, desto weniger Stellen."""
     size = abs(value)
@@ -68,44 +62,123 @@ def _signed_amount(value: Decimal, unit: str) -> str:
     return f"{plus}{text} {unit}".strip()
 
 
-def _average(used: dict, span: list[int], unit: str) -> tuple[str, str]:
-    """Der Durchschnitt je Jahr vom ersten zum letzten Jahr mit Verbrauch: (Veränderung in Prozent, Zuwachs als
-    Zahl). Die Prozentzahl ist die gleichmäßige jährliche Rate, die vom ersten auf den letzten Wert führt (nicht
-    das Mittel der einzelnen Jahressprünge); der Zuwachs ist der Unterschied geteilt durch die Jahre dazwischen."""
-    known = [year for year in span if used[year] is not None]
-    first, last = used[known[0]], used[known[-1]]
-    gap = known[-1] - known[0]
-    rate = (float(last / first) ** (1 / gap) - 1) * 100 if last >= 0 else None
-    return ("–" if rate is None else charts.signed_percent(rate, 1)), _signed_amount((last - first) / gap, unit)
+RATE_TOLERANCE = Decimal("0.02")  # so weit dürfen Zuwachs und Unterschied der Stände auseinanderliegen
+
+
+def _growth(line, span: list[int]) -> tuple[int, list[tuple[int, Decimal]]] | None:
+    """Wie der Zähler seit einem Ausgangsjahr gestiegen ist: (Ausgangsjahr, [(Jahr, Zuwachs seit dessen Ende)]).
+    Der Zuwachs ist die Summe der Jahresverbräuche – so stimmt er auch über einen Zählerwechsel hinweg, bei dem der
+    Stand neu beginnt. Ausgangsjahr ist das Jahr vor der letzten lückenlosen Folge von Jahren mit Verbrauch; liegt es
+    vor den Jahren der Übersicht, ist es deren erstes Jahr (dessen eigener Verbrauch zählt dann nicht mit)."""
+    known = [year for year in span if line.used[year] is not None]
+    if not known:
+        return None
+    run = [known[-1]]
+    for year in reversed(known[:-1]):
+        if year != run[0] - 1:
+            break
+        run.insert(0, year)
+    base = run[0] - 1
+    if base not in span:
+        base, run = run[0], run[1:]
+    total, steps = Decimal(0), []
+    for year in run:
+        total += line.used[year]
+        steps.append((year, total))
+    return (base, steps) if steps else None
+
+
+def _average(line, base: int, steps: list[tuple[int, Decimal]]) -> tuple[str, str]:
+    """Der Durchschnitt je Jahr seit dem Ausgangsjahr: (Zuwachs als Zahl, Zuwachs des Stands in Prozent).
+    Die Zahl ist der Zuwachs geteilt durch die Jahre – der mittlere Jahresverbrauch. Die Prozentzahl ist die
+    gleichmäßige jährliche Rate vom ersten zum letzten Stand; sie hängt davon ab, wo der Zähler steht (ein neuer
+    Zähler wächst in Prozent schneller), und entfällt, wenn die Stände nicht zum Zuwachs passen – nach einem
+    Zählerwechsel beginnt der Stand neu."""
+    last, total = steps[-1]
+    years = last - base
+    amount = _signed_amount(total / years, line.meter.unit)
+    first_state, last_state = line.states.get(base), line.states.get(last)
+    if not first_state or not last_state or first_state.value <= 0 or last_state.value <= 0:
+        return amount, ""
+    if abs((last_state.value - first_state.value) - total) > max(abs(total) * RATE_TOLERANCE, Decimal(1)):
+        return amount, ""
+    return amount, charts.signed_percent((float(last_state.value / first_state.value) ** (1 / years) - 1) * 100, 1)
+
+
+ROW_TILES = 3  # so viele Diagramme stehen ungeteilt in einer Reihe
+PLACE_SLOTS = 8  # so viele Wohnungen bekommen eine eigene Farbe (--ic-s1 … --ic-s8), weitere sind grau wie das Haus
+
+
+def _stands(line, span: list[int]) -> tuple[list, set[int]]:
+    """Die Stände des Zählers zum Ende der Jahre und die Stellen, an denen die Reihe neu ansetzt: Dort passt der
+    Unterschied der Stände nicht zum Verbrauch des Jahres – der Zähler wurde gewechselt, der Stand beginnt neu."""
+    values = [line.states[year].value if line.states.get(year) else None for year in span]
+    breaks = set()
+    for index in range(1, len(span)):
+        used = line.used[span[index]]
+        if values[index] is None or values[index - 1] is None or used is None:
+            continue
+        if abs((values[index] - values[index - 1]) - used) > max(abs(used) * RATE_TOLERANCE, Decimal(1)):
+            breaks.add(index)
+    return values, breaks
 
 
 def _trends(years: list[int], lines: list) -> dict | None:
-    """Der Verbrauch aller Zähler des Hauses über die Jahre der Übersicht in einem Diagramm. Die Einheiten und
-    Größen sind verschieden (m³, kWh; Hauptzähler und Wohnung), deshalb steht jede Linie als Veränderung gegenüber
-    ihrem ersten Jahr da; die Werte selbst nennt die Zeile über dem Diagramm für den gewählten Zähler.
-    Jahre vor dem ersten, in dem sich für irgendeinen Zähler ein Verbrauch ergibt, fallen weg."""
+    """Die Zählerstände des Hauses im Verlauf über die Jahre der Übersicht – dieselben Zahlen wie in der Tabelle.
+    Je Zählerart ein kleines Diagramm (tiles), die Zähler des Hauses getrennt von denen der Wohnungen: So teilen
+    sich nur Zähler eine Achse, die sich vergleichen lassen – ein Hauptzähler drückt die Wohnungen nicht an den
+    Boden, m³ und kWh stehen nie auf einer Achse. Die Farbe gehört zur Wohnung, in jedem Diagramm dieselbe; die
+    Zähler des Hauses sind grau. rows: die Diagramme in Reihen, wie sie nebeneinander stehen.
+    Die Jahre beginnen ein Jahr vor dem ersten, in dem sich für irgendeinen Zähler ein Verbrauch ergibt."""
     known = [year for year in years if any(line.used[year] is not None for line in lines)]
-    span = [year for year in years if known and year >= known[0]]
+    span = [year for year in years if known and year >= known[0] - 1]
     if len(span) < 2:
         return None
-    by_id = {line.meter.id: line for line in lines}
-    chart = charts.lines([str(year) for year in span], [(line.meter.id, [line.used[year] for year in span])
-                                                        for line in lines])
-    if chart["empty"]:
+    # die Farbe hängt an der Wohnung, nicht daran, welche ihrer Zähler gerade einen Verlauf haben
+    slots: dict[int, int] = {}
+    for line in lines:
+        if line.meter.unit_id is not None and line.meter.unit_id not in slots:
+            slots[line.meter.unit_id] = len(slots) + 1 if len(slots) < PLACE_SLOTS else 0
+    series, groups, places = [], {}, {}
+    for line in lines:
+        values, breaks = _stands(line, span)
+        if sum(value is not None for value in values) < 2:
+            continue
+        meter = line.meter
+        grown = _growth(line, span)
+        amount, rate = _average(line, *grown) if grown else ("", "")
+        slot = slots.get(meter.unit_id, 0)
+        item = {"key": meter.id, "meter": meter, "slot": slot, "name": meters.name(meter),
+                # im Diagramm seiner Art nennt sich der Zähler nach dem Ort: „WE 2 · Küche“, im Haus „Hauptzähler“
+                "short": " · ".join(part for part in ((meter.unit_label or ""), meter.label.strip()) if part)
+                         or meters.KINDS[meter.kind][0],
+                "amount": amount, "rate": rate,
+                "total": f"{_signed_amount(grown[1][-1][1], meter.unit)} seit Ende {grown[0]}" if grown else "",
+                "states": [(year, meters.stand(value)) for year, value in zip(span, values, strict=True)]}
+        series.append(item)
+        groups.setdefault((meter.unit_id is not None, meter.kind, meter.unit), []).append((item, values, breaks))
+        places.setdefault(meter.unit_label or "Haus", slot)
+    if not series:
         return None
-    kinds: dict[str, int] = {}
-    for item in chart["series"]:
-        line = by_id[item["key"]]
-        meter, unit = line.meter, line.meter.unit
-        rate, growth = _average(line.used, span, unit)
-        item.update(meter=meter, slot=KIND_SLOTS.get(meter.kind, 0), name=meters.name(meter), rate=rate, growth=growth,
-                    values=[(year, f"{meters.stand(line.used[year])} {unit}".strip() if line.used[year] is not None
-                             else "–") for year in span])
-        kinds.setdefault(meter.kind, item["slot"])
-    # die Arten in der Reihenfolge ihrer Farben, für die Erklärung über dem Diagramm
-    chart["kinds"] = [(slot, meters.KINDS[kind][0]) for kind, slot in sorted(kinds.items(), key=lambda pair: pair[1] or 99)]
-    chart["first"], chart["last"] = span[0], span[-1]
-    return chart
+    order = list(meters.KINDS)
+    tiles = []
+    for (flats, kind, unit), rows in sorted(groups.items(), key=lambda pair: (pair[0][0], order.index(pair[0][1]))):
+        chart = charts.lines([str(year) for year in span], [(item["key"], values, breaks) for item, values, breaks in rows],
+                             zero=False)
+        by_id = {item["key"]: item for item, _, _ in rows}
+        for drawn in chart["series"]:
+            drawn["slot"] = by_id[drawn["key"]]["slot"]
+        chart["slots"] = sorted({drawn["slot"] for drawn in chart["series"]})
+        tiles.append({"title": meters.KINDS[kind][0], "where": "Wohnungen" if flats else "Haus", "unit": unit,
+                      "chart": chart, "items": [item for item, _, _ in rows]})
+    # bis zu drei Diagramme stehen in einer Reihe; mehr teilen sich auf: oben das Haus, darunter die Wohnungen
+    if len(tiles) <= ROW_TILES:
+        rows = [tiles]
+    else:
+        rows = [row for row in ([tile for tile in tiles if tile["where"] == "Haus"],
+                                [tile for tile in tiles if tile["where"] != "Haus"]) if row]
+    return {"rows": rows, "series": series, "first": span[0], "last": span[-1],
+            "places": [(slot, place) for place, slot in places.items()]}
 
 
 @router.get("/zaehler")

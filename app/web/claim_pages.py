@@ -81,9 +81,10 @@ async def claim_save(request: Request, session: Manager):
             estate_scope = session.user.scope_of("objekt")
             if lease_id is not None and (existing is None or lease_id != existing.lease_id):
                 await access.require(conn, estate_scope, "lease", lease_id)
-            if (lease_id is None and existing is not None and existing.lease_id is not None
-                    and not await access.visible(conn, estate_scope, "lease", existing.lease_id)):
-                lease_id = existing.lease_id
+            kept = existing.lease_id if existing is not None else None
+            # auch wenn das Formular dieselbe Nummer nennt: Der Name des Mieters füllt den Schuldner dann nicht auf
+            if kept is not None and lease_id in (None, kept) and not await access.visible(conn, estate_scope, "lease", kept):
+                lease_id = kept
                 if not str(form.get("debtor") or "").strip():
                     raise Invalid("Bitte den Schuldner angeben.")
             await claims.save(

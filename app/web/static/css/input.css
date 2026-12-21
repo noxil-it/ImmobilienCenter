@@ -1407,9 +1407,9 @@
     padding: 0;
     white-space: nowrap;
   }
-  /* viele Reihen in einem Diagramm (Verbrauch aller Zähler): Linien in der Farbe ihrer Art, eine tritt hervor */
+  /* mehrere Reihen als Linien mit auslaufender Fläche (Zähler einer Art): eine tritt hervor */
   .multi {
-    --chart-h: 15rem;
+    --chart-h: 10.5rem;
   }
   .mini-svg {
     position: absolute;
@@ -1418,8 +1418,9 @@
     height: 100%;
     overflow: visible;
   }
+  /* 0: ohne eigene Farbe (Zähler des Hauses) – ein ruhiges Grau zwischen Text und Fläche */
   .k0 {
-    color: var(--ic-muted);
+    color: color-mix(in srgb, var(--ic-fg) 62%, var(--ic-surface));
   }
   .k1 {
     color: var(--ic-s1);
@@ -1454,10 +1455,14 @@
     vector-effect: non-scaling-stroke;
     transition: opacity 0.12s;
   }
+  /* die Füllung selbst (ein Verlauf) setzt die Vorlage als Attribut */
   .multi-fill {
-    display: none;
-    fill: currentColor;
-    opacity: 0.14;
+    stroke: none;
+    pointer-events: none;
+    transition: opacity 0.12s;
+  }
+  .multi-many .multi-fill {
+    opacity: 0.45;
   }
   .multi-hit {
     fill: none;
@@ -1473,8 +1478,11 @@
   .multi-series.is-on .multi-line {
     stroke-width: 3;
   }
+  .multi-series.is-off .multi-fill {
+    opacity: 0.08;
+  }
   .multi-series.is-on .multi-fill {
-    display: inline;
+    opacity: 1;
   }
   .multi-dots {
     position: absolute;
@@ -1489,6 +1497,13 @@
     border-radius: 9999px;
     background: currentColor;
     box-shadow: 0 0 0 2px var(--ic-surface);
+  }
+  .mini-dot-end {
+    pointer-events: none;
+    transition: opacity 0.12s;
+  }
+  .mini-dot-end.is-off {
+    opacity: 0.16;
   }
   .multi-labels {
     position: relative;
@@ -1508,8 +1523,13 @@
   }
   /* Zeile der Legende: ein Knopf je Reihe; die Farbe trägt der Punkt, der Text bleibt in den Textfarben */
   .multi-key {
-    @apply flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm;
+    @apply flex min-h-9 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm;
     transition: opacity 0.12s;
+  }
+  @media (pointer: coarse) {
+    .multi-key {
+      min-height: 2.75rem;
+    }
   }
   .multi-key .key {
     background: currentColor;
@@ -1521,6 +1541,53 @@
   }
   .multi-key.is-off {
     opacity: 0.5;
+  }
+  /* kleine Diagramme nebeneinander (Zähler je Art), in Reihen: in schmaler Kachel jede Reihe zum Wischen, sonst
+     füllen die Diagramme einer Reihe die Breite. Maß ist die Breite der Kachel, nicht des Fensters – daneben
+     steht je nach Schirm die Seitenleiste */
+  .meter-tiles-box {
+    container-type: inline-size;
+  }
+  .meter-tiles {
+    display: flex;
+    gap: 1.5rem;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    padding-bottom: 0.25rem;
+  }
+  .meter-tiles + .meter-tiles {
+    margin-top: 1.75rem;
+  }
+  .meter-tile {
+    flex: 0 0 88%;
+    min-width: 0;
+    scroll-snap-align: start;
+  }
+  .meter-tile:only-child {
+    flex-basis: 100%;
+  }
+  @container (min-width: 36rem) {
+    .meter-tiles {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1.75rem 2.5rem;
+      overflow: visible;
+      padding-bottom: 0;
+    }
+    .meter-tiles-1 {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @container (min-width: 56rem) {
+    .meter-tiles-3,
+    .meter-tiles-4 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  @container (min-width: 80rem) {
+    .meter-tiles-4 {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
   }
   /* niedriger, wo das Diagramm über einer Liste steht */
   .chart-low .chart {
@@ -1788,6 +1855,14 @@
   [data-print-open] {
     max-height: none;
     overflow: visible;
+  }
+  .meter-tiles {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.25rem 2rem;
+  }
+  .meter-tile {
+    break-inside: avoid;
   }
   .data-table :is(th, td) {
     padding: 0.4rem 0.6rem;
