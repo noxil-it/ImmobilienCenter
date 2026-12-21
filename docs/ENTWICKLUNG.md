@@ -216,3 +216,23 @@ Jede Seite ist zugleich ihr Bericht; eigene Druckvorlagen gibt es nicht. Die Reg
 - Eine Liste, die blättert, nimmt `druck: str = ""` entgegen und rechnet mit `page_window(seite, PAGE, druck)` aus
   `app/web/common.py`; der Knopf lädt die Seite dann mit `?druck=1` und druckt sie sofort.
 - Prüfen: Druckvorschau des Browsers, oder mit Playwright `page.pdf(prefer_css_page_size=True)`.
+
+## Diagramme
+
+Gezeichnet wird ohne Diagramm-Bibliothek: `app/charts.py` rechnet Skala und Lage in Prozent, die Makros in
+`app/web/templates/_macros.html` setzen sie als HTML und SVG, das Aussehen steht in `input.css`.
+
+- `charts.bars` + `bar_chart`: Säulen von einer Nulllinie, höchstens drei Reihen. Eine Gruppe mit Adresse (viertes
+  Element) ist ein Verweis – so öffnen Übersicht, Statistik und Buchungen die Buchungen eines Monats oder Jahres.
+  `sparse` beschriftet nur einzelne Säulen (Tage eines Monats).
+- `ledger.trend`: der Verlauf der Buchungsliste nach denselben Filtern wie die Liste (`ledger._filter`). Ein neuer
+  Filter der Liste gehört in `_filter`, sonst zeigen Liste und Diagramm Verschiedenes.
+- `charts.lines` + `multi_lines`: viele Reihen verschiedener Einheit auf einer Achse, jede als Veränderung in Prozent
+  gegenüber ihrem ersten Wert (Zähler eines Hauses). Nie zwei Achsen in einem Diagramm. Die Kachel darum führt `on`
+  und `pin` (Alpine) für die hervorgehobene Reihe; ohne Skript stehen alle Linien gleich da.
+- Farben: `--ic-s1` … `--ic-s8` in fester Reihenfolge, je für Hell und Dunkel eigene Werte; die Reihenfolge ist
+  auf Unterscheidbarkeit bei Farbfehlsichtigkeit geprüft und wird nicht umsortiert oder erweitert. Die Farbe hängt
+  an der Sache (Einnahmen/Ausgaben, Zählerart: `KIND_SLOTS` in `meter_pages.py`), nicht an der Reihenfolge der
+  Daten. Text steht in den Textfarben, die Farbe trägt nur die Marke daneben.
+- Unsichtbare Hilfstabellen (`sr-only`) in einen Block setzen und den rollenden Kasten darum `relative` machen,
+  sonst ragen sie aus der Seite.

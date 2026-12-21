@@ -197,11 +197,9 @@ def _list_from(scope: Scope, params: dict) -> str:
             f"LEFT JOIN documents d ON d.id = b.document_id AND {scope.where('d.house_id', params)}")
 
 
-async def listing(conn: AsyncConnection, *, scope: Scope, house_id: int | None = None, unit_id: int | None = None,
-                  category: str = "", year: int | None = None, query: str = "", limit: int = 100,
-                  offset: int = 0, since: date | None = None, until: date | None = None) -> tuple[list, int, Decimal]:
-    """Buchungen nach Filter, neueste zuerst; dazu ihre Zahl und Summe über alle Seiten."""
-    params: dict = {"limit": limit, "offset": offset}
+def _filter(scope: Scope, house_id: int | None, unit_id: int | None, category: str, year: int | None, query: str,
+            since: date | None, until: date | None, params: dict) -> str:
+    """Die Bedingung der Buchungsliste; Liste, Summe und Verlauf fragen damit dieselbe Auswahl ab."""
     where = "true" + _scope(scope, house_id, unit_id, params)
     if category in CATEGORIES:
         where += " AND b.category = :category"
@@ -219,6 +217,51 @@ async def listing(conn: AsyncConnection, *, scope: Scope, house_id: int | None =
     if query.strip():
         where += " AND (b.label ILIKE :q OR b.party ILIKE :q)"
         params["q"] = f"%{query.strip()}%"
+    return where
+
+
+TREND_MONTHS = 24  # bis zu so vielen Monaten zeigt der Verlauf Monate, darüber Jahre
+
+
+async def trend(conn: AsyncConnection, *, scope: Scope, house_id: int | None = None, unit_id: int | None = None,
+                category: str = "", year: int | None = None, query: str = "", since: date | None = None,
+                until: date | None = None) -> tuple[str, list[tuple[date, Decimal, Decimal]]]:
+    """Verlauf der Buchungen nach denselben Filtern wie die Liste: (Abschnitt, [(Beginn, Einnahmen, Ausgaben)]).
+    Je Tag, wenn ein Monat gewählt ist; je Monat für ein Jahr oder bis zu zwei Jahre; sonst je Jahr. Lückenlos vom
+    ersten bis zum letzten Abschnitt. Einnahmen sind hier die positiven, Ausgaben die negativen Beträge – wie sie in
+    der Liste stehen."""
+    params: dict = {}
+    where = _filter(scope, house_id, unit_id, category, year, query, since, until, params)
+    if since and until:
+        step, start, end = "day", since, until
+    elif year:
+        step, start, end = "month", date(year, 1, 1), date(year, 12, 31)
+    else:
+        start, end = (await conn.execute(text(
+            f"SELECT min(b.booked_on), max(b.booked_on) FROM bookings b WHERE {where}"), params)).one()
+        if start is None:
+            return "month", []
+        step = "month" if len(fmt.months_in(start, end)) <= TREND_MONTHS else "year"
+    found = {row.part: (fmt.dec(row.income), fmt.dec(row.expenses)) for row in await conn.execute(text(
+        f"SELECT date_trunc('{step}', b.booked_on)::date AS part, "
+        "coalesce(sum(b.amount) FILTER (WHERE b.amount > 0), 0) AS income, "
+        "coalesce(-sum(b.amount) FILTER (WHERE b.amount < 0), 0) AS expenses "
+        f"FROM bookings b WHERE {where} GROUP BY 1"), params)}
+    if step == "day":
+        parts = [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
+    elif step == "month":
+        parts = fmt.months_in(start, end)
+    else:
+        parts = [date(number, 1, 1) for number in range(start.year, end.year + 1)]
+    return step, [(part, *found.get(part, (ZERO, ZERO))) for part in parts]
+
+
+async def listing(conn: AsyncConnection, *, scope: Scope, house_id: int | None = None, unit_id: int | None = None,
+                  category: str = "", year: int | None = None, query: str = "", limit: int = 100,
+                  offset: int = 0, since: date | None = None, until: date | None = None) -> tuple[list, int, Decimal]:
+    """Buchungen nach Filter, neueste zuerst; dazu ihre Zahl und Summe über alle Seiten."""
+    params: dict = {"limit": limit, "offset": offset}
+    where = _filter(scope, house_id, unit_id, category, year, query, since, until, params)
     rows = (await conn.execute(text(
         f"SELECT {LIST_COLUMNS} {_list_from(scope, params)} WHERE {where} ORDER BY b.booked_on DESC, b.id DESC "
         "LIMIT :limit OFFSET :offset"), params)).all()

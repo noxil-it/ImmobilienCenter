@@ -1,5 +1,16 @@
 # ImmobilienCenter – Änderungen
 
+## 0.11.0 (21.12.2026)
+
+- Buchungen: Unter der Suche steht der Verlauf der gefilterten Auswahl als Diagramm (Einnahmen und Ausgaben, wie sie
+  in der Liste stehen): je Tag, wenn ein Monat gewählt ist, je Monat für ein Jahr oder bis zu zwei Jahre, sonst je
+  Jahr. Ein Klick auf einen Monat oder ein Jahr grenzt die Liste darauf ein, die übrigen Filter bleiben
+- Zähler: Über der Tabelle eines Hauses steht „Verbrauch im Verlauf“, ein Diagramm mit allen Zählern des Hauses.
+  Weil Einheiten und Größen verschieden sind (m³, kWh; Hauptzähler und Wohnung), steht jede Linie als Veränderung
+  in Prozent gegenüber ihrem ersten Jahr da, in der Farbe ihrer Zählerart. Die Liste darunter nennt je Zähler den
+  Durchschnitt pro Jahr als Prozent und als Zahl (vom ersten zum letzten Jahr mit Verbrauch); Zeiger oder Klick
+  heben einen Zähler hervor und zeigen seinen Verbrauch je Jahr
+
 ## 0.10.0 (20.12.2026)
 
 - Instandhaltung und Tätigkeiten: Jede Arbeit hat eine eigene Seite mit Rechnung, Dokumenten (ein Klick öffnet die

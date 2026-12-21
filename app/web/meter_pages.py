@@ -3,10 +3,11 @@ Stammdaten und Wechsel eines Zählers, Vorgänger nachträglich zuweisen."""
 
 import re
 from datetime import date
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from app import access, docs, estate, fmt, importer, meters
+from app import access, charts, docs, estate, fmt, importer, meters
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
 from app.web.common import Manager, OptInt, Reader, csv_response, env, redirect, render
@@ -50,6 +51,63 @@ async def _table(conn, house_id: int, count: int, today: date) -> tuple[list[int
     return years, lines
 
 
+# Farbe der Linie je Zählerart: feste Plätze der Diagrammfarben (--ic-s1 … --ic-s8), 0 ist grau. Die Farbe hängt an
+# der Art, nicht an der Reihenfolge – ein Haus ohne Warmwasser färbt die übrigen Arten nicht um.
+KIND_SLOTS = {"wasser_kalt": 1, "wasser_warm": 2, "waerme": 3, "strom": 4, "gas": 5, "heizkosten": 6, "einspeisung": 7,
+              "heizoel": 8, "sonstiges": 0}
+
+
+def _signed_amount(value: Decimal, unit: str) -> str:
+    """Zuwachs als Zahl mit Vorzeichen und Einheit: +1,25 m³, −130 kWh. Je größer die Zahl, desto weniger Stellen."""
+    size = abs(value)
+    digits = 0 if size >= 100 else 1 if size >= 10 else 2
+    text = fmt.number(value, digits)
+    if digits and "," in text:
+        text = text.rstrip("0").rstrip(",")
+    plus = "+" if value > 0 and text.strip("0,") else ""
+    return f"{plus}{text} {unit}".strip()
+
+
+def _average(used: dict, span: list[int], unit: str) -> tuple[str, str]:
+    """Der Durchschnitt je Jahr vom ersten zum letzten Jahr mit Verbrauch: (Veränderung in Prozent, Zuwachs als
+    Zahl). Die Prozentzahl ist die gleichmäßige jährliche Rate, die vom ersten auf den letzten Wert führt (nicht
+    das Mittel der einzelnen Jahressprünge); der Zuwachs ist der Unterschied geteilt durch die Jahre dazwischen."""
+    known = [year for year in span if used[year] is not None]
+    first, last = used[known[0]], used[known[-1]]
+    gap = known[-1] - known[0]
+    rate = (float(last / first) ** (1 / gap) - 1) * 100 if last >= 0 else None
+    return ("–" if rate is None else charts.signed_percent(rate, 1)), _signed_amount((last - first) / gap, unit)
+
+
+def _trends(years: list[int], lines: list) -> dict | None:
+    """Der Verbrauch aller Zähler des Hauses über die Jahre der Übersicht in einem Diagramm. Die Einheiten und
+    Größen sind verschieden (m³, kWh; Hauptzähler und Wohnung), deshalb steht jede Linie als Veränderung gegenüber
+    ihrem ersten Jahr da; die Werte selbst nennt die Zeile über dem Diagramm für den gewählten Zähler.
+    Jahre vor dem ersten, in dem sich für irgendeinen Zähler ein Verbrauch ergibt, fallen weg."""
+    known = [year for year in years if any(line.used[year] is not None for line in lines)]
+    span = [year for year in years if known and year >= known[0]]
+    if len(span) < 2:
+        return None
+    by_id = {line.meter.id: line for line in lines}
+    chart = charts.lines([str(year) for year in span], [(line.meter.id, [line.used[year] for year in span])
+                                                        for line in lines])
+    if chart["empty"]:
+        return None
+    kinds: dict[str, int] = {}
+    for item in chart["series"]:
+        line = by_id[item["key"]]
+        meter, unit = line.meter, line.meter.unit
+        rate, growth = _average(line.used, span, unit)
+        item.update(meter=meter, slot=KIND_SLOTS.get(meter.kind, 0), name=meters.name(meter), rate=rate, growth=growth,
+                    values=[(year, f"{meters.stand(line.used[year])} {unit}".strip() if line.used[year] is not None
+                             else "–") for year in span])
+        kinds.setdefault(meter.kind, item["slot"])
+    # die Arten in der Reihenfolge ihrer Farben, für die Erklärung über dem Diagramm
+    chart["kinds"] = [(slot, meters.KINDS[kind][0]) for kind, slot in sorted(kinds.items(), key=lambda pair: pair[1] or 99)]
+    chart["first"], chart["last"] = span[0], span[-1]
+    return chart
+
+
 @router.get("/zaehler")
 async def meter_overview(request: Request, session: Reader, haus: OptInt = None, jahre: OptInt = None):
     today = date.today()
@@ -62,7 +120,7 @@ async def meter_overview(request: Request, session: Reader, haus: OptInt = None,
             raise HTTPException(404, "Dieses Haus gibt es nicht.")
         years, lines = await _table(conn, haus, jahre or YEARS, today) if house else ([], [])
     return await render(request, "meters.html", {
-        "houses": houses, "house": house, "years": years, "lines": lines,
+        "houses": houses, "house": house, "years": years, "lines": lines, "trend": _trends(years, lines),
         "filters": {"haus": haus, "jahre": len(years) if len(years) != YEARS else None}},
         session=session, active="meters")
 

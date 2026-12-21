@@ -49,6 +49,11 @@
   --ic-s1: #257de0;
   --ic-s2: #f47230;
   --ic-s3: #00b894;
+  --ic-s4: #f2a600;
+  --ic-s5: #ee7fac;
+  --ic-s6: #008a17;
+  --ic-s7: #6a4ce2;
+  --ic-s8: #ec4647;
   --ic-font: "Inter", ui-sans-serif, system-ui, sans-serif;
   --ic-font-heading: "Space Grotesk", "Inter", ui-sans-serif, system-ui, sans-serif;
   color-scheme: light;
@@ -79,6 +84,11 @@
     --ic-s1: #338ced;
     --ic-s2: #e76624;
     --ic-s3: #00a888;
+    --ic-s4: #d28e05;
+    --ic-s5: #e24d8b;
+    --ic-s6: #0aac23;
+    --ic-s7: #9887ef;
+    --ic-s8: #eb6263;
     color-scheme: dark;
   }
 }
@@ -1389,6 +1399,133 @@
   .chart-labels > span {
     @apply min-w-0 flex-1 truncate px-0.5 text-center text-xs text-muted;
   }
+  /* nur jede fünfte Säule beschriftet (Tage eines Monats): Die Zahl darf über ihre Säule hinausragen */
+  .chart-labels-sparse > span {
+    display: flex;
+    justify-content: center;
+    overflow: visible;
+    padding: 0;
+    white-space: nowrap;
+  }
+  /* viele Reihen in einem Diagramm (Verbrauch aller Zähler): Linien in der Farbe ihrer Art, eine tritt hervor */
+  .multi {
+    --chart-h: 15rem;
+  }
+  .mini-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+  .k0 {
+    color: var(--ic-muted);
+  }
+  .k1 {
+    color: var(--ic-s1);
+  }
+  .k2 {
+    color: var(--ic-s2);
+  }
+  .k3 {
+    color: var(--ic-s3);
+  }
+  .k4 {
+    color: var(--ic-s4);
+  }
+  .k5 {
+    color: var(--ic-s5);
+  }
+  .k6 {
+    color: var(--ic-s6);
+  }
+  .k7 {
+    color: var(--ic-s7);
+  }
+  .k8 {
+    color: var(--ic-s8);
+  }
+  .multi-line {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+    transition: opacity 0.12s;
+  }
+  .multi-fill {
+    display: none;
+    fill: currentColor;
+    opacity: 0.14;
+  }
+  .multi-hit {
+    fill: none;
+    stroke: transparent;
+    stroke-width: 14;
+    vector-effect: non-scaling-stroke;
+    pointer-events: stroke;
+    cursor: pointer;
+  }
+  .multi-series.is-off .multi-line {
+    opacity: 0.16;
+  }
+  .multi-series.is-on .multi-line {
+    stroke-width: 3;
+  }
+  .multi-series.is-on .multi-fill {
+    display: inline;
+  }
+  .multi-dots {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .mini-dot {
+    position: absolute;
+    width: 8px;
+    height: 8px;
+    margin: 0 0 -4px -4px;
+    border-radius: 9999px;
+    background: currentColor;
+    box-shadow: 0 0 0 2px var(--ic-surface);
+  }
+  .multi-labels {
+    position: relative;
+    grid-column: 2;
+    height: 1.25rem;
+    margin-top: 0.5rem;
+  }
+  .multi-labels > span {
+    @apply absolute text-xs whitespace-nowrap text-muted;
+    transform: translateX(-50%);
+  }
+  .multi-labels > .multi-label-first {
+    transform: none;
+  }
+  .multi-labels > .multi-label-last {
+    transform: translateX(-100%);
+  }
+  /* Zeile der Legende: ein Knopf je Reihe; die Farbe trägt der Punkt, der Text bleibt in den Textfarben */
+  .multi-key {
+    @apply flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm;
+    transition: opacity 0.12s;
+  }
+  .multi-key .key {
+    background: currentColor;
+  }
+  .multi-key:hover,
+  .multi-key:focus-visible,
+  .multi-key.is-on {
+    background: var(--ic-accent-surface);
+  }
+  .multi-key.is-off {
+    opacity: 0.5;
+  }
+  /* niedriger, wo das Diagramm über einer Liste steht */
+  .chart-low .chart {
+    --chart-h: 11rem;
+  }
   .legend {
     @apply flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted;
   }
@@ -1647,7 +1784,9 @@
   :is(h1, h2, h3, .heading, .page-head) {
     break-after: avoid;
   }
-  .table-wrap {
+  .table-wrap,
+  [data-print-open] {
+    max-height: none;
     overflow: visible;
   }
   .data-table :is(th, td) {

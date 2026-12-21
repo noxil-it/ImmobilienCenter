@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, money, pager %}
+{% from "_macros.html" import bar_chart, icon, money, pager %}
 {% block title %}Buchungen{% endblock %}
 {% block content %}
 <header class="page-head">
@@ -24,6 +24,12 @@
   {% if filters.wohnung %}<input type="hidden" name="wohnung" value="{{ filters.wohnung }}">{% endif %}
   <button type="submit" class="btn btn-quiet">Suchen</button>
 </form>
+{% if trend %}
+<section class="card mt-5 p-6">
+  <div class="flex flex-wrap items-baseline justify-between gap-3"><h2 class="heading text-lg">Verlauf</h2><p class="text-sm text-muted">je {{ trend.unit }}</p></div>
+  <div class="chart-low mt-4">{{ bar_chart(trend, "Einnahmen und Ausgaben je " ~ trend.unit, trend.unit) }}</div>
+</section>
+{% endif %}
 <section class="card mt-5">
   {% if rows %}
   <div class="table-wrap">

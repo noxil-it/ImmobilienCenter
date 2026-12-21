@@ -113,7 +113,7 @@
     </div>
   </div>
   {# viele Säulen auf schmalem Schirm: nur der Anfangsbuchstabe, die ganze Angabe steht im Hinweis #}
-  <div class="chart-labels">{% for group in chart.groups %}<span title="{{ group.title }}">{% if chart.groups | length > 8 %}<span class="sm:hidden">{{ group.label[:1] }}</span><span class="max-sm:hidden">{{ group.label }}</span>{% else %}{{ group.label }}{% endif %}</span>{% endfor %}</div>
+  <div class="chart-labels{{ ' chart-labels-sparse' if chart.sparse }}">{% for group in chart.groups %}<span title="{{ group.title }}">{% if chart.sparse %}{{ group.label }}{% elif chart.groups | length > 8 %}<span class="sm:hidden">{{ group.label[:1] }}</span><span class="max-sm:hidden">{{ group.label }}</span>{% else %}{{ group.label }}{% endif %}</span>{% endfor %}</div>
 </div>
 <table class="sr-only">
   <caption>{{ caption }}</caption>
@@ -124,6 +124,32 @@
 {% endmacro %}
 
 {# Auswahl „Objekt“: ein Haus als Ganzes oder eine seiner Wohnungen; Wert h:<Nummer> oder u:<Nummer> #}
+{# Viele Reihen in einem Diagramm (charts.lines), jede als Veränderung gegenüber ihrem ersten Wert. Die Reihe unter
+   dem Zeiger (oder die angeklickte) tritt hervor: Die umgebende Kachel führt dafür on und pin (Alpine) und zeigt
+   Erklärung und Werte; ohne Skript stehen alle Linien gleich da. Jede Reihe braucht id und slot (Farbe). #}
+{% macro multi_lines(chart) %}
+<div class="chart multi" aria-hidden="true">
+  <div class="chart-axis">{% for tick in chart.ticks %}<span class="chart-tick" style="bottom: {{ tick.pos }}%">{{ tick.label }}</span>{% endfor %}</div>
+  <div class="chart-plot">
+    {% for tick in chart.ticks %}<span class="chart-line{{ ' chart-line-zero' if tick.zero }}" style="bottom: {{ tick.pos }}%"></span>{% endfor %}
+    <svg class="mini-svg" viewBox="0 0 100 100" preserveAspectRatio="none" focusable="false">
+      {% for s in chart.series %}
+      <g class="multi-series k{{ s.slot }}" :class="{ 'is-on': cur === {{ s.key }}, 'is-off': cur !== null && cur !== {{ s.key }} }">
+        {% for part in s.parts %}<path class="multi-fill" d="{{ part.fill }}"/><path class="multi-line" d="{{ part.line }}"/>{% endfor %}
+      </g>
+      {% endfor %}
+      {# die Trefferflächen über allen Linien: breiter als die Linie selbst #}
+      {% for s in chart.series %}{% for part in s.parts %}<path class="multi-hit" d="{{ part.line }}" @mouseenter="on = {{ s.key }}" @mouseleave="on = null" @click="pin = pin === {{ s.key }} ? null : {{ s.key }}"/>{% endfor %}{% endfor %}
+    </svg>
+    {% for s in chart.series %}
+    <div class="multi-dots k{{ s.slot }}" x-show="cur === {{ s.key }}" x-cloak>{% for point in s.points %}<span class="mini-dot" style="left: {{ point.x }}%; bottom: {{ point.bottom }}%"></span>{% endfor %}</div>
+    {% endfor %}
+  </div>
+  <div class="multi-labels">{% for label in chart.labels %}<span class="{{ 'multi-label-' ~ label.edge if label.edge }}" style="left: {{ label.x }}%">{{ label.text }}</span>{% endfor %}</div>
+</div>
+{% endmacro %}
+
+
 {% macro target_select(houses, units_by_house, value, id="target", blank="") %}
 <select class="input" id="{{ id }}" name="target">
   {% if blank %}<option value="">{{ blank }}</option>{% endif %}

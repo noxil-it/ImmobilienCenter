@@ -10,10 +10,10 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import text
 
-from app import access, claims, docs, estate, fmt, ledger, rents
+from app import access, charts, claims, docs, estate, fmt, ledger, rents
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
-from app.web.common import Manager, OptInt, Reader, csv_response, local_target, page_window, redirect, render
+from app.web.common import Manager, OptInt, Reader, _query, csv_response, local_target, page_window, redirect, render
 
 router = APIRouter(include_in_schema=False)
 SPLIT_ROWS = 4  # weitere Teile eines Belegs im Formular
@@ -34,6 +34,30 @@ def _month_range(jahr: int | None, monat: int | None, today: date) -> tuple[int 
     return jahr, monat, first, fmt.month_end(first)
 
 
+DAY_LABELS = (1, 5, 10, 15, 20, 25, 30)  # je Tag ist kein Platz für jede Zahl
+STEP_LABELS = {"day": "Tag", "month": "Monat", "year": "Jahr"}
+
+
+def _trend(step: str, parts: list, filters: dict) -> dict | None:
+    """Das Diagramm unter der Suche: der Verlauf der gefilterten Buchungen. Ein Klick auf einen Monat oder ein Jahr
+    grenzt die Liste darauf ein; Tage sind die feinste Stufe."""
+    if len(parts) < 2:
+        return None
+    long = step == "month" and len(parts) > 12
+    groups = []
+    for part, income, expenses in parts:
+        if step == "day":
+            group = (str(part.day) if part.day in DAY_LABELS else "", fmt.day(part), [income, expenses])
+        elif step == "month":
+            group = (fmt.MONTHS_SHORT[part.month - 1] + (f" {part:%y}" if long and part.month == 1 else ""),
+                     fmt.month_name(part), [income, expenses],
+                     "/buchungen" + _query(filters, jahr=part.year, monat=part.month))
+        else:
+            group = (str(part.year), str(part.year), [income, expenses], "/buchungen" + _query(filters, jahr=part.year))
+        groups.append(group)
+    return {**charts.bars(groups, ["Einnahmen", "Ausgaben"]), "unit": STEP_LABELS[step], "sparse": step == "day"}
+
+
 @router.get("/buchungen")
 async def bookings(request: Request, session: Reader, haus: OptInt = None, wohnung: OptInt = None, art: str = "",
                    jahr: OptInt = None, monat: OptInt = None, q: str = "", seite: int = 1, druck: str = ""):
@@ -45,6 +69,8 @@ async def bookings(request: Request, session: Reader, haus: OptInt = None, wohnu
         rows, count, total = await ledger.listing(conn, scope=scope, house_id=haus, unit_id=wohnung, category=art,
                                                   year=jahr, query=q, limit=size, offset=offset, since=since,
                                                   until=until)
+        step, parts = await ledger.trend(conn, scope=scope, house_id=haus, unit_id=wohnung, category=art, year=jahr,
+                                         query=q, since=since, until=until) if count else ("month", [])
         houses, _ = await estate.choices(conn, today, scope=scope, tenants=access.NONE)
         years = await ledger.years(conn, scope=scope)
         month = fmt.month_start(today)
@@ -57,7 +83,7 @@ async def bookings(request: Request, session: Reader, haus: OptInt = None, wohnu
         "income": sum((row.amount for row in rows if row.amount > 0), Decimal(0)) if whole else None,
         "expenses": sum((row.amount for row in rows if row.amount < 0), Decimal(0)) if whole else None,
         "pages": max(1, -(-count // size)), "filters": _filters(haus, wohnung, art, jahr, q, monat),
-        "months": list(enumerate(fmt.MONTHS, 1)),
+        "months": list(enumerate(fmt.MONTHS, 1)), "trend": _trend(step, parts, _filters(haus, wohnung, art, jahr, q)),
         "groups": FILTER_GROUPS, "month": month, "unpaid": unpaid, "open_claims": open_claims}, session=session, active="bookings")
 
 
