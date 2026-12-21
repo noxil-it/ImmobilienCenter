@@ -20,12 +20,31 @@ Die Entwicklung läuft ohne HTTPS: in `.env` `HTTPS=false` setzen.
 
 Leser und Verwalter lassen sich auf einzelne Häuser beschränken (`users.all_houses`, `user_houses`); wer beschränkt
 ist, sieht und ändert nichts von den anderen Häusern und nichts ohne Haus. Die Regeln stehen in `app/access.py`.
-`session.user.scope` ist der Geltungsbereich des Benutzers, `access.ALL` der für Läufe ohne Benutzer (Skripte,
-Beispieldaten, Tests). Eine fremde Nummer gibt 404 wie eine, die es nicht gibt.
+`access.ALL` ist der Geltungsbereich für Läufe ohne Benutzer (Skripte, Beispieldaten, Tests). Eine fremde Nummer
+gibt 404 wie eine, die es nicht gibt.
+
+Je Haus gilt das Recht je Modul (`access.MODULES`: objekt, buchungen, nebenkosten, zaehler, dokumente,
+instandhaltung) in den Stufen kein Recht, lesen, bearbeiten (`user_houses.module`, `user_houses.write`). Die Rolle
+bleibt die Obergrenze: Leser schreiben nie. Administratoren und Benutzer mit „alle Häuser“ haben alles.
+
+- `session.user.scope_of("zaehler")` ist der Geltungsbereich zum Lesen eines Moduls, `scope_of("zaehler", write=True)`
+  der zum Bearbeiten. Seiten für `Reader` nehmen den ersten, Seiten und Formulare für `Manager` den zweiten.
+- `session.user.scope` sind die Häuser mit irgendeinem Recht. Er taugt nur für Beschriftungen (Hausname,
+  Wohnungsbezeichnung), nie für Inhalte eines Moduls.
+- `user.can(modul, house_id)` und `user.edits(modul, house_id)` fragen ein einzelnes Haus ab (ohne Haus: irgendeins);
+  Vorlagen blenden damit Knöpfe und Teile aus. `access.demand(user, modul, house_id)` lehnt mit 403 ab.
+- Hausname und Wohnungsbezeichnung dürfen an jedem Eintrag stehen. Der Verweis auf die Seite des Hauses oder der
+  Wohnung kommt über `place(house_id, unit_id)` in der Vorlage: Er erscheint nur mit dem Modul Objekt. Namen von
+  Mietern aus den Verträgen kommen nur mit dem Modul Objekt am Haus mit (`tenants=user.scope_of("objekt")`,
+  `scope.only(…)`).
 
 Eine neue Route:
 
 - hängt an `Reader`, `Manager` oder `Admin` (alle über `need()`); sonst steht sie mit Grund in `access.OPEN_ROUTES`.
+- gehört über den Anfang ihres Pfads zu einem Modul (`access.ROUTE_MODULES`). `need()` verlangt das Modul an
+  mindestens einem Haus (sonst 403) und für jede Nummer aus Pfad und Adresse am Haus des Eintrags (sonst 404);
+  `Manager` und alles außer GET verlangen „bearbeiten“. Eine Route unter einem neuen Pfadanfang kommt nach
+  `ROUTE_MODULES`; ohne Eintrag ist sie für Beschränkte zu.
 - Nummern im Pfad und in der Adresse prüft `need()` von selbst, wenn ihr Name in `access.PATH_KINDS` oder
   `access.QUERY_KINDS` steht. Ein neuer Name kommt dorthin oder mit Grund nach `PATH_FREE` bzw. `QUERY_FREE`.
 - Nummern aus dem Formular oder aus JSON prüft die Route selbst, bevor sie etwas damit tut:
@@ -34,6 +53,30 @@ Eine neue Route:
 - Eigenes SQL in der Seite bekommt `scope.where("x.house_id", params)`; ein Dokument wird nur über einen JOIN mit
   dieser Bedingung auf `d.house_id` gezeigt.
 - Was allen Häusern gilt (Haus anlegen, Katalog der Kostenarten), beginnt mit `access.unlimited(scope)`.
+- Zeigt oder ändert sie etwas aus einem anderen Modul (aus einer Arbeit buchen, gebuchte Beträge in der Abrechnung,
+  Mieter an einer Buchung), gilt: Das Modul der Seite muss erlaubt sein, das fremde Modul liefert ohne eigenes Recht
+  höchstens die Beschriftung des verlinkten Eintrags. Der fremde Teil hängt an `user.can(…)` bzw. `user.edits(…)` am
+  Haus des Eintrags, in der Vorlage und im Server.
+
+Eine neue Seite mit Teilen mehrerer Module (wie Übersicht, Fristen, Schnellzugriff, Haus- und Wohnungsseite):
+
+- Steht sie jedem offen, kommt ihr Pfad mit Begründung nach `access.MIXED` (nur GET); liegt sie unter dem Pfad
+  eines Moduls, verlangt sie dieses Modul und zeigt die übrigen Teile dazu.
+- Jeder Teil wird nur mit dem Geltungsbereich seines Moduls gerechnet (`scope_of`) und in der Vorlage nur mit
+  `user.can(modul, house_id)` gezeigt – auch Zahlen, Zähler und Verweise auf die Seiten des Moduls.
+- Ein neuer Punkt der Seitenleiste bekommt in `common.NAV` sein Modul, ein neuer Hinweis in `app/hints.py` seines.
+
+Ein neuer Verweis auf ein Dokument (eine Spalte, die auf `documents` zeigt):
+
+- kommt mit dem Modul seines Eintrags nach `access.LINKS`. Damit öffnet Datei und Vorschaubild, wer den Eintrag
+  lesen darf, auch ohne das Modul Dokumente (`access.document_open`); das Dokument muss zu einem Haus gehören, an
+  dem er das Modul des Eintrags hat.
+- Die Vorlage zeigt den Namen und verweist mit `doc_href(document_id, house_id)`: mit dem Modul Dokumente auf die
+  Einzelheiten, sonst auf die Datei. Die Abfrage liefert den Namen nur über einen JOIN mit
+  `scope.where("d.house_id", …)`.
+- Ein vorhandenes Dokument aus dem Bestand wählen (Auswahlliste, Suche, Ordner) verlangt das Modul Dokumente:
+  `scope.documents`, `access.require_document`. Was im Formular hochgeladen wird, gilt als verlinkt (`linked=True`);
+  ein Verweis, den das Formular nicht mitschickt, bleibt beim Speichern (`access.kept_document`).
 
 Eine neue Funktion in der Fachlogik:
 
@@ -48,7 +91,10 @@ Eine neue Funktion in der Fachlogik:
 - `rents.sync`, der Baustein `rents.EXPECTED` und der Indexer arbeiten über alle Häuser.
 
 `tests/test_haeuser_rechte.py` prüft das von außen: Eine neue Tabelle kommt dort nach `HOUSE_OF` (mit ihren
-Textspalten) oder nach `GLOBAL`, ein neues Formular mit einer Nummer nach `_cases`.
+Textspalten) und `TABLE_MODULE` oder nach `GLOBAL`, ein neues Formular mit einer Nummer nach `_cases`, eine neue Seite
+mit Bereichen oder Filtern nach `SEARCHES`. Die Tests je Modul geben einem Benutzer reihum genau ein Modul und
+verlangen, dass keine Antwort einen Text der anderen enthält, sich nicht ändert, wenn dort Daten dazukommen, und
+dass nur die Schreibwege des eigenen Moduls ankommen.
 
 ## Tests und Lint
 

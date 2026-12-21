@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Nebenkosten {{ statement.period_end.year }} · {{ statement.house_name }}{% endblock %}
 {% block content %}
-{% set can = user.has("verwalter") and not closed %}
 <header class="page-head">
   <div>
     <p class="text-sm text-muted"><a class="link" href="/nebenkosten">Nebenkosten</a></p>
@@ -24,8 +23,8 @@
       {% set off = (":disabled=\"join['" ~ rests[0] ~ "']\"") if rests and can else ("disabled" if not can else "") %}
       <tbody class="border-b border-line last:border-0 max-sm:block max-sm:px-6 max-sm:py-4" {% if rests %}:class="join['{{ rests[0] }}'] && 'opacity-50'"{% endif %}>
         <tr class="!border-0 [&>td]:!border-b-0 max-sm:grid max-sm:grid-cols-2 max-sm:gap-x-3 max-sm:gap-y-2">
-          <td class="!pb-1 max-sm:!px-0 max-sm:!py-0"><a class="row-link" href="/wohnungen/{{ s.unit_id }}?tab=nebenkosten">{{ s.unit_label }}</a></td>
-          <td class="!pb-1 max-sm:!px-0 max-sm:!py-0">{% if tenant %}{{ r.tenant if r and r.also_lease_id else s.tenant }}{% else %}<span class="text-muted">Leerstand</span>{% endif %}{% if s.days != (statement.period_end - statement.period_start).days + 1 %}<span class="block text-xs text-muted">{{ s.start | day }} – {{ s.end | day }}</span>{% endif %}</td>
+          <td class="!pb-1 max-sm:!px-0 max-sm:!py-0"><a class="row-link" {{ place(statement.house_id, s.unit_id, "?tab=nebenkosten") }}>{{ s.unit_label }}</a></td>
+          <td class="!pb-1 max-sm:!px-0 max-sm:!py-0">{% if tenant %}{{ r.tenant if r and r.also_lease_id and names else s.tenant }}{% else %}<span class="text-muted">Leerstand</span>{% endif %}{% if s.days != (statement.period_end - statement.period_start).days + 1 %}<span class="block text-xs text-muted">{{ s.start | day }} – {{ s.end | day }}</span>{% endif %}</td>
           <td class="!pb-1 max-sm:!px-0 max-sm:!py-0"><span class="mb-1 block text-xs text-muted sm:hidden">Kosten</span><input class="input-cell num" name="costs_{{ k }}" value="{{ (r.costs + r.credits - r.surcharges) | input_amount if r else (v.gross | input_amount if v) }}" inputmode="decimal" aria-label="Kosten, {{ s.tenant }}" {{ off | safe }}></td>
           <td class="!pb-1 max-sm:!px-0 max-sm:!py-0"><span class="mb-1 block text-xs text-muted sm:hidden">Abzüge</span><input class="input-cell num" name="credits_{{ k }}" value="{{ r.credits | input_amount if r and r.credits else (v.credits | input_amount if v and v.credits) }}" inputmode="decimal" aria-label="Abzüge und Gutschriften, {{ s.tenant }}" {{ off | safe }}></td>
           <td class="!pb-1 max-sm:!px-0 max-sm:!py-0"><span class="mb-1 block text-xs text-muted sm:hidden">Zuschläge</span><input class="input-cell num" name="surcharges_{{ k }}" value="{{ r.surcharges | input_amount if r and r.surcharges }}" inputmode="decimal" aria-label="Zuschläge, {{ s.tenant }}" {{ off | safe }}></td>
@@ -38,7 +37,7 @@
             <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
               <label class="flex items-center gap-2 text-muted">Schreiben vom <input class="input-cell w-40" name="date_{{ k }}" type="date" value="{{ r.issued_on or '' if r }}" aria-label="Datum des Schreibens, {{ s.tenant }}" {{ off | safe }}></label>
               {% if tenant %}<label class="flex items-center gap-2 text-muted">Neue Vorauszahlung <input class="input-cell num w-24" name="new_{{ k }}" value="{{ r.advance_new | input_amount if r and r.advance_new }}" inputmode="decimal" aria-label="Neue Vorauszahlung je Monat, {{ s.tenant }}" {{ off | safe }}></label>{% endif %}
-              {% if can %}<select class="input-cell w-auto max-w-72 min-w-44" name="doc_{{ k }}" aria-label="Abrechnung, {{ s.tenant }}" {{ off | safe }}><option value="">kein Dokument</option>{% for d in documents if d.unit_id is none or d.unit_id == s.unit_id %}<option value="{{ d.id }}" {{ "selected" if r and r.document_id == d.id }}>{{ d.name }}</option>{% endfor %}</select>{% elif r and r.document_id %}<a class="link" href="/dokumente?d={{ r.document_id }}">{{ (documents | selectattr("id", "equalto", r.document_id) | map(attribute="name") | first) or "Dokument" }}</a>{% endif %}
+              {% if can and picking %}<select class="input-cell w-auto max-w-72 min-w-44" name="doc_{{ k }}" aria-label="Abrechnung, {{ s.tenant }}" {{ off | safe }}><option value="">kein Dokument</option>{% for d in documents if d.unit_id is none or d.unit_id == s.unit_id %}<option value="{{ d.id }}" {{ "selected" if r and r.document_id == d.id }}>{{ d.name }}</option>{% endfor %}</select>{% elif r and r.document_id in linked %}<a class="link" href="{{ doc_href(r.document_id, statement.house_id) }}" target="_blank" rel="noopener">{{ linked[r.document_id] }}</a>{% endif %}
               {% if tenant %}<label class="flex items-center gap-2"><input type="checkbox" name="open_{{ k }}" value="1" {{ "checked" if r and r.open }} {{ off | safe }}>Nachzahlung offen</label>{% endif %}
               {% if row.previous %}<label class="flex items-center gap-2"><input type="checkbox" name="join_{{ k }}" value="1" x-model="join['{{ k }}']" {{ "disabled" if not can }}>ein Ergebnis mit {{ row.previous.tenant }}</label>{% endif %}
             </div>
@@ -58,7 +57,7 @@
   </div>
   {% endif %}
 </form>
-{% if user.has("verwalter") %}
+{% if edits %}
 <div class="mt-5 flex flex-wrap gap-3">
   {% if closed %}
   <form method="post" action="/nebenkosten/{{ statement.id }}/oeffnen"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-quiet">Ändern</button></form>

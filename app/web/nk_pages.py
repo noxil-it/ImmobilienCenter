@@ -1,4 +1,10 @@
-"""Nebenkostenabrechnung: Liste, Assistent in vier Schritten, PDF je Mietverhältnis, Katalog der Kostenarten."""
+"""Nebenkostenabrechnung: Liste, Assistent in vier Schritten, PDF je Mietverhältnis, Katalog der Kostenarten.
+
+Modul nebenkosten. Die Zahlen der Abrechnung gehören dazu, auch wo sie aus Flächen, Mietzeiten und Vorauszahlungen
+gerechnet sind. Aus anderen Modulen kommt nur mit deren Recht am Haus dazu: die Namen der Mieter, das Schreiben je
+Mietverhältnis und der Abschluss (objekt), die Vorauszahlungen als Mietstand (objekt, bearbeiten), gebuchte Beträge
+und ihre Übernahme (buchungen), Verbrauch aus Zählerständen (zaehler), die Auswahl vorhandener Dokumente und der
+Ordner des Hauses auf dem Speicherort (dokumente). Belege an Positionen und die Schreiben am Ergebnis sind Verweise."""
 
 import asyncio
 import logging
@@ -29,6 +35,19 @@ async def _statement(conn, statement_id: int):
     return row
 
 
+HIDDEN = "vermietet"  # steht statt des Namens, wenn der Benutzer das Modul Objekt an dem Haus nicht hat
+
+
+async def _compute(conn, row, user) -> nk.Result:
+    """Die Rechnung für die Anzeige: ohne das Modul Objekt am Haus ohne die Namen der Mieter."""
+    result = await nk.compute(conn, row)
+    if not user.can("objekt", row.house_id):
+        for share in result.shares:
+            if share.lease_id is not None:
+                share.tenant = HIDDEN
+    return result
+
+
 def _preview(result: nk.Result, positions: list) -> dict:
     """Vorschau je Wohnung für die Seite und für die Antwort beim Speichern der Positionen."""
     rows = result.unit_rows()
@@ -51,8 +70,9 @@ def _preview(result: nk.Result, positions: list) -> dict:
 async def statements(request: Request, session: Reader, haus: OptInt = None, jahr: OptInt = None):
     today = date.today()
     async with request.app.state.engine.connect() as conn:
-        rows = await nk.statements(conn, scope=session.user.scope)
-        houses = await estate.houses(conn, today, scope=session.user.scope)
+        rows = await nk.statements(conn, scope=session.user.scope_of("nebenkosten"))
+        houses, _ = await estate.choices(conn, today, scope=session.user.scope_of("nebenkosten", write=True),
+                                         tenants=access.NONE)
     year = jahr if jahr and 1990 <= jahr <= today.year + 1 else today.year - 1
     return await render(request, "nk_list.html", {
         "statements": [(row, nk.deadline(row.period_end)) for row in rows], "houses": houses,
@@ -68,11 +88,12 @@ async def statement_create(request: Request, session: Manager):
         if house_id is None:
             raise Invalid("Bitte ein Haus wählen.")
         async with request.app.state.engine.begin() as conn:
-            await access.require(conn, session.user.scope, "house", house_id)
+            scope = session.user.scope_of("nebenkosten", write=True)
+            await access.require(conn, scope, "house", house_id)
             if await estate.house(conn, house_id) is None:
                 raise Invalid("Dieses Haus gibt es nicht.")
             manual = bool(form.get("manual"))
-            statement_id = await nk.create(conn, scope=session.user.scope, house_id=house_id, start=fmt.parse_date(form.get("start")),
+            statement_id = await nk.create(conn, scope=scope, house_id=house_id, start=fmt.parse_date(form.get("start")),
                                            end=fmt.parse_date(form.get("end")), user_id=session.user.id, manual=manual)
     except (Invalid, ValueError) as exc:
         return redirect("/nebenkosten", error=str(exc) if isinstance(exc, Invalid) else "Der Zeitraum ist nicht lesbar.")
@@ -88,8 +109,9 @@ async def cost_types(request: Request, session: Reader, haus: OptInt = None):
     async with request.app.state.engine.connect() as conn:
         rows = (await conn.execute(text(
             "SELECT c.*, (SELECT count(*) FROM nk_positions p WHERE p.cost_type_id = c.id) AS used "
-            "FROM cost_types c ORDER BY c.sort, c.name"))).all()
-        houses = await estate.houses(conn, date.today(), scope=session.user.scope)
+            "FROM cost_types c ORDER BY c.sort, c.name, c.id"))).all()
+        houses, _ = await estate.choices(conn, date.today(), scope=session.user.scope_of("nebenkosten"),
+                                         tenants=access.NONE)
         house = next((item for item in houses if item.id == haus), None)
         keys = await nk.house_keys(conn, house.id) if house else {}
     return await render(request, "cost_types.html", {"cost_types": rows, "houses": houses, "house": house,
@@ -153,19 +175,25 @@ async def wizard(request: Request, session: Reader, statement_id: int, schritt: 
         if row.manual:
             return await _manual_page(request, session, conn, row)
         step = 4 if closed else (schritt if schritt in (1, 2, 3, 4) else row.step)
-        positions = await nk.positions(conn, statement_id, scope=session.user.scope)
-        result = await nk.compute(conn, row)
+        user = session.user
+        can = user.edits("nebenkosten", row.house_id)
+        positions = await nk.positions(conn, statement_id, scope=user.scope_of("nebenkosten", write=can))
+        result = await _compute(conn, row, user)
         context: dict = {"statement": row, "step": step, "steps": STEPS, "closed": closed, "positions": positions,
+                         "can": can, "names": user.can("objekt", row.house_id),
                          "result": result, "preview": _preview(result, positions), "deadline": nk.deadline(row.period_end),
                          "missing": sum(1 for p in positions if p.amount and p.document_id is None)}
         if step == 2:
-            booked = await nk.booked(conn, row.house_id, row.period_start, row.period_end)
+            # was gebucht ist, gehört zu den Buchungen
+            ledger_too = user.can("buchungen", row.house_id)
+            booked = await nk.booked(conn, row.house_id, row.period_start, row.period_end) if ledger_too else {}
             # Katalog mit dem Schlüssel des Hauses; ohne das, was über die Heizkostenabrechnung verteilt wird
             catalog = (await conn.execute(text(
                 "SELECT c.id, c.name, coalesce(k.dist_key, c.dist_key) AS dist_key, c.allocable FROM cost_types c "
                 "LEFT JOIN house_cost_keys k ON k.cost_type_id = c.id AND k.house_id = :h "
-                "WHERE c.active AND NOT c.heating ORDER BY c.sort, c.name"), {"h": row.house_id})).all()
-            context["heating"] = await nk.booked_heating(conn, row.house_id, row.period_start, row.period_end)
+                "WHERE c.active AND NOT c.heating ORDER BY c.sort, c.name, c.id"), {"h": row.house_id})).all()
+            context["heating"] = (await nk.booked_heating(conn, row.house_id, row.period_start, row.period_end)
+                                  if ledger_too else [])
             context["items"] = [{
                 "id": p.id, "name": p.name, "key": p.dist_key, "amount": fmt.number(p.amount, 2) if p.amount else "",
                 # ein Beleg, den der Benutzer nicht sehen darf, steht nicht in der Zeile; nk.save_positions behält ihn
@@ -180,7 +208,7 @@ async def wizard(request: Request, session: Reader, statement_id: int, schritt: 
             context["has_booked"] = bool(booked)
         if step == 3:
             units = (await conn.execute(text(
-                "SELECT id, label, area, mea FROM units WHERE house_id = :h ORDER BY sort, label"),
+                "SELECT id, label, area, mea FROM units WHERE house_id = :h ORDER BY sort, label, id"),
                 {"h": row.house_id})).all()
             values = {(v.position_id, v.unit_id): v.value for v in await conn.execute(text(
                 "SELECT v.position_id, v.unit_id, v.value FROM nk_values v JOIN nk_positions p ON p.id = v.position_id "
@@ -220,8 +248,10 @@ async def wizard(request: Request, session: Reader, statement_id: int, schritt: 
             context["results"] = (await conn.execute(text(
                 "SELECT r.*, u.label AS unit_label FROM nk_results r JOIN units u ON u.id = r.unit_id "
                 "WHERE r.statement_id = :s ORDER BY u.sort, u.label, r.id"), {"s": statement_id})).all() if closed else []
-            context["store_target"] = await _store_target(conn, row.house_id)
-            terms = await estate.terms(conn, [s.lease_id for s in result.tenants])
+            # der Ordner auf dem Speicherort gehört zu den Dokumenten, der laufende Mietstand zum Objekt
+            context["store_target"] = (await _store_target(conn, row.house_id)
+                                       if user.can("dokumente", row.house_id) else None)
+            terms = await estate.terms(conn, [s.lease_id for s in result.tenants]) if context["names"] else {}
             when = row.advance_from or date.today()
             context["advance_now"] = {lease_id: nk.advance_now(items, when) for lease_id, items in terms.items()}
     return await render(request, "nk.html", context, session=session, active="nk")
@@ -247,13 +277,20 @@ def _meter_kinds() -> dict:
 async def _manual_page(request: Request, session, conn, row):
     """Nacherfasste Abrechnung: je Mietverhältnis und Leerstand des Zeitraums Kosten, Abzüge, Vorauszahlungen und das
     verschickte Dokument. Stammt sie aus einem Entwurf, steht dessen Rechnung als Vorschlag in den Feldern."""
-    result = await nk.compute(conn, row)
+    user = session.user
+    result = await _compute(conn, row, user)
     stored = (await conn.execute(text(
         "SELECT * FROM nk_results WHERE statement_id = :s ORDER BY id"), {"s": row.id})).all()
+    # vorhandene Dokumente zur Wahl: Modul Dokumente; sonst steht das verknüpfte Schreiben als Verweis da
+    picking = user.can("dokumente", row.house_id)
     documents = (await conn.execute(text(
         "SELECT d.id, d.name, d.unit_id FROM documents d WHERE d.house_id = :h AND d.category = 'abrechnung' "
-        "ORDER BY coalesce(d.doc_date, d.mtime::date, d.added_at::date) DESC NULLS LAST, d.name LIMIT 400"),
-        {"h": row.house_id})).all()
+        "ORDER BY coalesce(d.doc_date, d.mtime::date, d.added_at::date) DESC NULLS LAST, d.name, d.id LIMIT 400"),
+        {"h": row.house_id})).all() if picking else []
+    params: dict = {"s": row.id}
+    linked = {item.id: item.name for item in await conn.execute(text(
+        "SELECT d.id, d.name FROM nk_results r JOIN documents d ON d.id = r.document_id WHERE r.statement_id = :s "
+        f"AND {user.scope_of('nebenkosten').where('d.house_id', params)}"), params)}
     rows = nk.manual_rows(result, stored)
     for item in rows:
         share = item["share"]
@@ -261,6 +298,9 @@ async def _manual_page(request: Request, session, conn, row):
                             if not stored and share.lines else None)
     return await render(request, "nk_manual.html", {
         "statement": row, "closed": row.status == "abgeschlossen", "rows": rows, "documents": documents,
+        "picking": picking, "linked": linked, "names": user.can("objekt", row.house_id),
+        "edits": user.edits("nebenkosten", row.house_id),
+        "can": user.edits("nebenkosten", row.house_id) and row.status != "abgeschlossen",
         "joined": {str(r.lease_id): True for r in stored if r.also_lease_id is not None},
         "merged": {r.also_lease_id for r in stored if r.also_lease_id is not None}}, session=session, active="nk")
 
@@ -294,6 +334,10 @@ async def manual_save(request: Request, session: Manager, statement_id: int):
                   if item["previous"] is not None and form.get(f"join_{item['key']}")}
         skipped = {str(previous.lease_id) for previous in joined.values()}
         entries = []
+        # ohne das Modul Dokumente hat das Formular keine Auswahl: Das verknüpfte Schreiben bleibt
+        current = {(r.unit_id, r.lease_id): r.document_id for r in await conn.execute(text(
+            "SELECT unit_id, lease_id, document_id FROM nk_results WHERE statement_id = :s ORDER BY id DESC"),
+            {"s": statement_id})}
         try:
             issued = fmt.parse_date(form.get("issued_on"))
             for item in items:
@@ -311,14 +355,18 @@ async def manual_save(request: Request, session: Manager, statement_id: int):
                     surcharges=fmt.parse_decimal(form.get(f"surcharges_{key}")) or Decimal(0),
                     advances=advances or Decimal(0),
                     advance_new=fmt.parse_decimal(form.get(f"new_{key}")) if tenant else None,
-                    issued_on=fmt.parse_date(form.get(f"date_{key}")), document_id=fmt.parse_int(form.get(f"doc_{key}")),
+                    issued_on=fmt.parse_date(form.get(f"date_{key}")),
+                    document_id=(fmt.parse_int(form.get(f"doc_{key}")) if f"doc_{key}" in form
+                                 else current.get((share.unit_id, share.lease_id))),
                     open=bool(form.get(f"open_{key}")),
                     also_lease_id=joined[key].lease_id if key in joined else None))
             if not entries:
                 return redirect(f"/nebenkosten/{statement_id}",
                                 error="Bitte für mindestens ein Mietverhältnis Beträge eintragen.")
-            await access.require_documents(conn, session.user.scope,
-                                           [entry.document_id for entry in entries if entry.document_id is not None])
+            # ein neu gewähltes Dokument: Modul Dokumente
+            await access.require_documents(conn, session.user.scope_of("nebenkosten", write=True), [
+                entry.document_id for entry in entries
+                if entry.document_id is not None and entry.document_id not in current.values()])
             claims_open = await nk.save_manual(conn, statement_id, entries, issued_on=issued)
         except ValueError:
             return redirect(f"/nebenkosten/{statement_id}", error="Bitte die Beträge und Daten prüfen.")
@@ -340,10 +388,11 @@ async def positions_save(request: Request, session: Manager, statement_id: int):
         row = await _statement(conn, statement_id)
         if row.status != "entwurf":
             return JSONResponse({"detail": "Die Abrechnung ist abgeschlossen."}, status_code=409)
-        await nk.save_positions(conn, statement_id, items, scope=session.user.scope)
+        scope = session.user.scope_of("nebenkosten", write=True)
+        await nk.save_positions(conn, statement_id, items, scope=scope)
         await conn.execute(text("UPDATE nk_statements SET step = greatest(step, 2) WHERE id = :id"), {"id": statement_id})
-        positions = await nk.positions(conn, statement_id, scope=session.user.scope)
-        result = await nk.compute(conn, row)
+        positions = await nk.positions(conn, statement_id, scope=scope)
+        result = await _compute(conn, row, session.user)
     return JSONResponse({"ids": [item.get("id") for item in items if str(item.get("name") or "").strip()],
                          "preview": _preview(result, positions),
                          "missing": sum(1 for p in positions if p.amount and p.document_id is None)})
@@ -354,6 +403,7 @@ async def take_booked(request: Request, session: Manager, statement_id: int):
     """Beträge und Belege aus den Buchungen des Zeitraums in die Positionen übernehmen (Betriebskosten mit Kostenart)."""
     async with request.app.state.engine.begin() as conn:
         row = await _statement(conn, statement_id)
+        access.demand(session.user, "buchungen", row.house_id)
         if row.status != "entwurf":
             return redirect(f"/nebenkosten/{statement_id}")
         booked = await nk.booked(conn, row.house_id, row.period_start, row.period_end)
@@ -373,7 +423,8 @@ async def take_booked(request: Request, session: Manager, statement_id: int):
 async def receipts(request: Request, session: Reader, statement_id: int, q: str = ""):
     async with request.app.state.engine.connect() as conn:
         row = await _statement(conn, statement_id)
-        found = await docs.pick_list(conn, row.house_id, q[:100], scope=session.user.scope)
+        # vorhandene Dokumente als Beleg: Modul Dokumente, sonst steht nichts zur Wahl
+        found = await docs.pick_list(conn, row.house_id, q[:100], scope=session.user.scope_of("dokumente"))
     return JSONResponse({"items": [{"id": doc.id, "name": doc.name,
                                     "sub": " · ".join(part for part in (doc.unit_label, fmt.day(doc.doc_date) if doc.doc_date else "") if part)}
                                    for doc in found]})
@@ -452,6 +503,7 @@ async def values_save(request: Request, session: Manager, statement_id: int):
              "id": statement_id})
         message = None if form.get("weiter") else "Gespeichert."
         if form.get("zaehler"):
+            access.demand(session.user, "zaehler", row.house_id)
             message = await _from_meters(conn, row)
             target = 3
     return redirect(f"/nebenkosten/{statement_id}?schritt={target}", ok=message)
@@ -556,13 +608,14 @@ async def pdf(request: Request, session: Reader, statement_id: int, lease_id: in
     """Die Abrechnung eines Mietverhältnisses als PDF, mit dem Stand von jetzt (Vorschau)."""
     async with request.app.state.engine.connect() as conn:
         row = await _statement(conn, statement_id)
+        access.demand(session.user, "objekt", row.house_id)  # Name und Anschrift des Mieters
         result = await nk.compute(conn, row)
         share = next((item for item in result.tenants if item.lease_id == lease_id), None)
         if share is None:
             raise HTTPException(404, "Dieses Mietverhältnis gehört nicht zur Abrechnung.")
         sender = await stammdaten.sender(conn, row.house_id, row.issued_on)
         share.address = await _address(conn, share.lease_id)
-        listing = await _receipt_list(conn, row, session.user.scope)
+        listing = await _receipt_list(conn, row, session.user.scope_of("nebenkosten"))
     data = await asyncio.to_thread(nkpdf.render, row, share, result, sender, receipts=listing)
     return Response(data, media_type="application/pdf",
                     headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(docs.safe_name(nkpdf.file_name(row, share)))}"})
@@ -602,6 +655,8 @@ async def finalize(request: Request, session: Manager, statement_id: int):
         if form.get("nur_speichern"):  # Datum und Haken merken (die Vorschau zeigt das Datum), noch nicht abschließen
             return redirect(f"/nebenkosten/{statement_id}?schritt=4", ok="Gespeichert.")
         row = await _statement(conn, statement_id)
+        access.demand(session.user, "objekt", row.house_id)  # die Schreiben nennen Namen und Anschrift der Mieter
+        scope = session.user.scope_of("nebenkosten", write=True)
         result = await nk.compute(conn, row)
         if not result.tenants:
             return redirect(f"/nebenkosten/{statement_id}?schritt=4",
@@ -609,15 +664,16 @@ async def finalize(request: Request, session: Manager, statement_id: int):
         sender = await stammdaten.sender(conn, row.house_id, row.issued_on)
         for share in result.tenants:
             share.address = await _address(conn, share.lease_id)
-        listing = await _receipt_list(conn, row, session.user.scope)
-        target = await _store_target(conn, row.house_id) if row.opt_store else None
+        listing = await _receipt_list(conn, row, scope)
+        target = (await _store_target(conn, row.house_id)
+                  if row.opt_store and session.user.can("dokumente", row.house_id) else None)
         year = str(row.period_end.year)
         for share in result.tenants:
             document_id = None
             if row.opt_pdf:
                 data = await asyncio.to_thread(nkpdf.render, row, share, result, sender, receipts=listing)
                 name = nkpdf.file_name(row, share)
-                document_id = await docs.store(conn, state.settings.upload_dir, scope=session.user.scope,
+                document_id = await docs.store(conn, state.settings.upload_dir, scope=scope,
                                                name=name, data=data,
                                                house_id=row.house_id, unit_id=share.unit_id, category="abrechnung",
                                                doc_date=row.issued_on or date.today(), user_id=session.user.id)
@@ -683,6 +739,7 @@ async def advances_apply(request: Request, session: Manager, statement_id: int):
     """Die vorgeschlagenen Vorauszahlungen als Mietstand ab dem gewählten Datum anlegen (Kaltmiete bleibt)."""
     async with request.app.state.engine.begin() as conn:
         row = await _statement(conn, statement_id)
+        access.demand(session.user, "objekt", row.house_id, write=True)  # legt Mietstände an
         if row.status != "abgeschlossen" or row.advance_from is None:
             return redirect(f"/nebenkosten/{statement_id}")
         count = 0

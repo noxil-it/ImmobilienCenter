@@ -1,4 +1,7 @@
-"""Offene Posten: Mietrückstände mit Mahnstufe und Forderungen gegen Mieter und frühere Mieter."""
+"""Offene Posten: Mietrückstände mit Mahnstufe und Forderungen gegen Mieter und frühere Mieter.
+
+Modul buchungen. Den Namen des Mieters an einem Rückstand und die Auswahl eines Mietverhältnisses für eine Forderung
+gibt es nur mit dem Modul objekt am Haus; sonst stehen Haus und Wohnung da, den Schuldner trägt der Benutzer ein."""
 
 from datetime import date
 
@@ -14,18 +17,19 @@ router = APIRouter(include_in_schema=False)
 BACK = "/buchungen/offen"
 
 
-async def _context(conn, scope: access.Scope, today: date, edit: int | None) -> dict:
-    houses = await estate.houses(conn, today, scope=scope)
-    units = await estate.units(conn, today, scope=scope)
+async def _context(conn, user, today: date, edit: int | None) -> dict:
+    scope, write, estate_scope = user.scope_of("buchungen"), user.scope_of("buchungen", write=True), user.scope_of("objekt")
+    houses, units = await estate.choices(conn, today, scope=write, tenants=estate_scope)
     params: dict = {}
     leases = (await conn.execute(text(
         "SELECT l.id, l.tenant, l.start_on, l.end_on, l.start_unknown, u.label, h.name AS house_name FROM leases l "
-        f"JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id WHERE {scope.where('u.house_id', params)} "
-        "ORDER BY h.name, u.sort, u.label, l.start_on DESC"), params)).all()
-    arrears = await claims.rent_arrears(conn, today, scope=scope)
+        f"JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id WHERE {write.where('u.house_id', params)} "
+        f"AND {estate_scope.where('u.house_id', params)} "
+        "ORDER BY h.name, u.sort, u.label, l.start_on DESC, l.id"), params)).all()
+    arrears = await claims.rent_arrears(conn, today, scope=scope, tenants=estate_scope)
     return {"houses": houses, "leases": leases, "arrears": arrears,
             "arrears_total": sum((item["row"].rest for item in arrears), claims.ZERO),
-            "units_by_house": {house.id: [unit for unit in units if unit.house_id == house.id] for house in houses},
+            "units_by_house": estate.by_house(houses, units),
             "open": await claims.listing(conn, scope=scope),
             "closed": await claims.listing(conn, scope=scope, closed=True, limit=50),
             "summary": await claims.summary(conn, today, scope=scope), "kinds": claims.KINDS, "levels": claims.LEVELS,
@@ -36,7 +40,7 @@ async def _context(conn, scope: access.Scope, today: date, edit: int | None) -> 
 async def claims_page(request: Request, session: Reader, forderung: OptInt = None):
     today = date.today()
     async with request.app.state.engine.connect() as conn:
-        context = await _context(conn, session.user.scope, today, forderung)
+        context = await _context(conn, session.user, today, forderung)
     return await render(request, "claims.html", context, session=session, active="bookings")
 
 
@@ -44,8 +48,9 @@ async def claims_page(request: Request, session: Reader, forderung: OptInt = Non
 async def claims_export(request: Request, session: Reader):
     today = date.today()
     async with request.app.state.engine.connect() as conn:
-        rows = await claims.listing(conn, scope=session.user.scope, limit=5000)
-        arrears = await claims.rent_arrears(conn, today, scope=session.user.scope)
+        rows = await claims.listing(conn, scope=session.user.scope_of("buchungen"), limit=5000)
+        arrears = await claims.rent_arrears(conn, today, scope=session.user.scope_of("buchungen"),
+                                            tenants=session.user.scope_of("objekt"))
     lines = [[item["row"].house_name, item["row"].unit_label, item["row"].tenant, "Miete",
               fmt.month_name(item["row"].month), fmt.number(item["row"].total, 2), fmt.number(item["row"].paid, 2),
               fmt.number(item["row"].rest, 2), "", claims.LEVELS[item["level"]], "", item["note"]] for item in arrears]
@@ -66,12 +71,24 @@ async def claim_save(request: Request, session: Manager):
     try:
         claim_id = fmt.parse_int(form.get("id"))
         target = fmt.parse_int(number)
+        scope, lease_id = session.user.scope_of("buchungen", write=True), fmt.parse_int(form.get("lease_id"))
         async with request.app.state.engine.begin() as conn:
-            if claim_id and await claims.get(conn, claim_id, scope=session.user.scope) is None:
+            existing = await claims.get(conn, claim_id, scope=scope) if claim_id else None
+            if claim_id and existing is None:
                 raise HTTPException(404, "Diese Forderung gibt es nicht.")
+            # ein Mietverhältnis wählen: Modul Objekt. Eines, das der Benutzer nicht sieht (und das sein Formular
+            # deshalb nicht mitschickt), bleibt an der Forderung; den Schuldner liefert es ihm dann nicht
+            estate_scope = session.user.scope_of("objekt")
+            if lease_id is not None and (existing is None or lease_id != existing.lease_id):
+                await access.require(conn, estate_scope, "lease", lease_id)
+            if (lease_id is None and existing is not None and existing.lease_id is not None
+                    and not await access.visible(conn, estate_scope, "lease", existing.lease_id)):
+                lease_id = existing.lease_id
+                if not str(form.get("debtor") or "").strip():
+                    raise Invalid("Bitte den Schuldner angeben.")
             await claims.save(
-                conn, claim_id, scope=session.user.scope, house_id=target if kind == "h" else None, unit_id=target if kind == "u" else None,
-                lease_id=fmt.parse_int(form.get("lease_id")), debtor=str(form.get("debtor") or ""),
+                conn, claim_id, scope=scope, house_id=target if kind == "h" else None,
+                unit_id=target if kind == "u" else None, lease_id=lease_id, debtor=str(form.get("debtor") or ""),
                 kind=str(form.get("kind") or ""), label=str(form.get("label") or ""),
                 amount=fmt.parse_decimal(form.get("amount")), due_on=fmt.parse_date(form.get("due_on")),
                 level=fmt.parse_int(form.get("level"), default=0), reference=str(form.get("reference") or ""),
@@ -87,7 +104,8 @@ async def claim_pay(request: Request, session: Manager, claim_id: int):
     try:
         async with request.app.state.engine.begin() as conn:
             rest = await claims.pay(conn, claim_id, fmt.parse_decimal(form.get("amount")),
-                                    fmt.parse_date(form.get("paid_on")), scope=session.user.scope,
+                                    fmt.parse_date(form.get("paid_on")),
+                                    scope=session.user.scope_of("buchungen", write=True),
                                     book=bool(form.get("book")),
                                     user_id=session.user.id)
     except (Invalid, ValueError) as exc:
@@ -120,7 +138,7 @@ async def rent_level(request: Request, session: Manager):
         if month is None or lease_id is None:
             raise Invalid("Die Angabe ist nicht lesbar.")
         async with request.app.state.engine.begin() as conn:
-            await access.require(conn, session.user.scope, "lease", lease_id)
+            await access.require(conn, session.user.scope_of("buchungen", write=True), "lease", lease_id)
             await claims.set_rent_level(conn, lease_id, month, fmt.parse_int(form.get("level"), default=0),
                                         str(form.get("note") or ""))
     except (Invalid, ValueError) as exc:

@@ -75,7 +75,7 @@
         <tr>
           <td>{% if row.href %}<a class="row-link" href="{{ row.href }}">{{ row.name }}</a>{% else %}<span class="font-medium">{{ row.name }}</span>{% endif %}<span class="block text-xs text-muted">{{ row.sub }}</span></td>
           <td class="num">{{ row.area | area if row.area else "–" }}</td>
-          {% if scope == "gesamt" %}<td class="whitespace-nowrap">{{ meter(row.occupied, row.units) }}{{ row.occupied }} / {{ row.units }}</td>{% else %}<td class="num">{{ ((row.cold_area | num(2)) ~ " €") if row.cold_area else "–" }}</td>{% endif %}
+          {% if scope == "gesamt" %}<td class="whitespace-nowrap">{% if row.named %}{{ meter(row.occupied, row.units) }}{{ row.occupied }} / {{ row.units }}{% else %}–{% endif %}</td>{% else %}<td class="num">{{ ((row.cold_area | num(2)) ~ " €") if row.cold_area else "–" }}</td>{% endif %}
           <td class="num">{{ t.income | eur }}</td><td class="num">{{ t.instandhaltung | eur }}</td><td class="num">{{ t.modernisierung | eur }}</td><td class="num">{{ t.reparatur | eur }}</td><td class="num">{{ t.verwaltung | eur }}</td>
           <td class="num font-semibold">{{ money(t.result) }}</td>
           <td class="num">{{ ((row.per_area | num(2)) ~ " €") if row.per_area is not none else "–" }}</td>

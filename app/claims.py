@@ -23,7 +23,8 @@ ZERO = Decimal(0)
 BOOK_AS = {"nebenkosten": "nk_nachzahlung", "miete": "sonstige_einnahme", "verfahren": "sonstige_einnahme",
            "schaden": "sonstige_einnahme", "sonstiges": "sonstige_einnahme"}
 
-COLUMNS = ("c.*, c.amount - c.paid AS rest, h.name AS house_name, u.label AS unit_label, d.name AS document_name")
+COLUMNS = ("c.*, c.amount - c.paid AS rest, h.name AS house_name, u.label AS unit_label, d.name AS document_name, "
+           "d.house_id AS document_house_id")
 
 
 def _from(scope: Scope, params: dict) -> str:
@@ -129,7 +130,8 @@ async def pay(conn: AsyncConnection, claim_id: int, amount: Decimal | None, paid
         visible = await access.document_visible(conn, scope, row.document_id)
         await ledger.save(conn, None, scope=scope, booked_on=paid_on, house_id=row.house_id, unit_id=row.unit_id,
                           category=BOOK_AS[row.kind], amount=amount, label=row.label or KINDS[row.kind],
-                          party=row.debtor, document_id=row.document_id if visible else None, user_id=user_id)
+                          party=row.debtor, document_id=row.document_id if visible else None, user_id=user_id,
+                          document_linked=True)
     return row.rest - amount
 
 
@@ -181,15 +183,16 @@ async def sync_statement(conn: AsyncConnection, statement_id: int) -> int:
     return len(wanted)
 
 
-async def rent_arrears(conn: AsyncConnection, today: date, *, scope: Scope) -> list:
+async def rent_arrears(conn: AsyncConnection, today: date, *, scope: Scope, tenants: Scope) -> list:
     """Offene Mieten (nicht gezahlt oder nur teilweise: row.rest ist offen von row.total) mit Mahnstufe und Notiz,
-    je Mieter zusammen, die älteste zuerst."""
+    je Mieter zusammen, die älteste zuerst. tenants: die Häuser mit dem Modul Objekt, nur dort steht der Name des
+    Mieters an der Zeile."""
     from app import rents
 
     marks = {(row.lease_id, row.month): row for row in await conn.execute(text(
         "SELECT lease_id, month, level, note FROM rent_unpaid"))}
     rows = []
-    for row in await rents.unpaid(conn, today, scope=scope):
+    for row in await rents.unpaid(conn, today, scope=scope, tenants=tenants):
         mark = marks.get((row.lease_id, row.month))
         rows.append({"row": row, "level": mark.level if mark else 0, "note": mark.note if mark else ""})
     rows.sort(key=lambda item: (item["row"].house_name, item["row"].unit_label, item["row"].lease_id, item["row"].month))

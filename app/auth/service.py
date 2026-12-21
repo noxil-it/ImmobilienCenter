@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from app.access import Scope
+from app.access import ALL, MODULES, Scope
 from app.config import Settings
 
 log = logging.getLogger("ic.auth")
@@ -36,6 +36,9 @@ _hasher = PasswordHasher()
 _DUMMY_HASH = _hasher.hash("kein-benutzer")
 
 
+ANYWHERE = object()  # User.can ohne Haus: an irgendeinem
+
+
 @dataclass(frozen=True)
 class User:
     id: int
@@ -44,19 +47,45 @@ class User:
     role: str
     must_change_password: bool = False
     theme: str = ""  # gewählter Farbmodus: system, light, dark; leer: noch nichts gewählt (gilt wie system)
-    houses: frozenset[int] | None = None  # None: alle Häuser; sonst nur diese (leer: keins). Admin: immer None
+    houses: frozenset[int] | None = None  # None: alle Häuser; sonst die mit irgendeinem Recht (leer: keins)
+    # Modul -> (Häuser mit „lesen“, Häuser mit „bearbeiten“); None: alle Häuser, alles nach Rolle. Admin: immer None.
+    # „bearbeiten“ ist bei der Rolle Leser immer leer: Die Rolle bleibt die Obergrenze.
+    rights: dict[str, tuple[frozenset[int], frozenset[int]]] | None = None
 
     def has(self, role: str) -> bool:
         return ROLES.index(self.role) >= ROLES.index(role)
 
     @property
     def scope(self) -> Scope:
-        return Scope(self.houses)
+        """Die Häuser, an denen der Benutzer irgendein Recht hat: für ihre Namen als Beschriftung. Was ein Modul
+        zeigt oder ändert, hängt an scope_of."""
+        return Scope(self.houses, None if self.rights is None else self.rights["dokumente"][0])
+
+    def scope_of(self, module: str, write: bool = False) -> Scope:
+        """Die Häuser, an denen der Benutzer dieses Modul liest oder (write) bearbeitet, als Geltungsbereich für
+        Listen und Schreibfunktionen."""
+        if self.rights is None:
+            return ALL
+        return Scope(self.rights[module][1 if write else 0], self.rights["dokumente"][0])
+
+    def can(self, module: str, house_id=ANYWHERE, write: bool = False) -> bool:
+        """Hat der Benutzer das Modul an diesem Haus (ohne Angabe: an irgendeinem)? write: mit „bearbeiten“; das
+        verlangt auch bei allen Häusern die Rolle Verwalter."""
+        if write and not self.has("verwalter"):
+            return False
+        if self.rights is None:
+            return True
+        houses = self.rights[module][1 if write else 0]
+        return bool(houses) if house_id is ANYWHERE else house_id in houses
+
+    def edits(self, module: str, house_id=ANYWHERE) -> bool:
+        """Darf der Benutzer in diesem Modul an diesem Haus (ohne Angabe: an irgendeinem) ändern?"""
+        return self.can(module, house_id, write=True)
 
     @property
     def limited(self) -> bool:
         """Auf einzelne Häuser beschränkt (Vorlagen blenden dann aus, was allen Häusern gilt)."""
-        return self.houses is not None
+        return self.rights is not None
 
 
 @dataclass(frozen=True)
@@ -162,15 +191,30 @@ class LoginThrottle:
         self._known[username] = time.monotonic()
 
 
-# houses: NULL für alle Häuser (Administratoren immer), sonst die Häuser aus user_houses
+# rights: NULL für alle Häuser (Administratoren immer), sonst je Zeile aus user_houses [Haus, Modul, bearbeiten]
 _USER_COLUMNS = ("u.id, u.username, u.display_name, u.role, u.must_change_password, u.theme, "
-                 "CASE WHEN u.role = 'admin' OR u.all_houses THEN NULL "
-                 "ELSE ARRAY(SELECT h.house_id FROM user_houses h WHERE h.user_id = u.id) END AS houses")
+                 "CASE WHEN u.role = 'admin' OR u.all_houses THEN NULL ELSE (SELECT coalesce(json_agg("
+                 "json_build_array(h.house_id, h.module, h.write)), '[]'::json) FROM user_houses h "
+                 "WHERE h.user_id = u.id) END AS rights")
+
+
+def rights_from(rows, role: str) -> dict[str, tuple[frozenset[int], frozenset[int]]]:
+    """Zeilen [Haus, Modul, bearbeiten] -> Rechte je Modul. Die Rolle Leser bearbeitet nichts, gleich was dasteht."""
+    read: dict[str, set[int]] = {module: set() for module in MODULES}
+    edit: dict[str, set[int]] = {module: set() for module in MODULES}
+    for house_id, module, write in rows:
+        if module in read:
+            read[module].add(house_id)
+            if write and role != "leser":
+                edit[module].add(house_id)
+    return {module: (frozenset(read[module]), frozenset(edit[module])) for module in MODULES}
 
 
 def user_from_row(row) -> User:
+    rights = None if row.rights is None else rights_from(row.rights, row.role)
+    houses = None if rights is None else frozenset().union(*(read for read, _ in rights.values()))
     return User(row.id, row.username, row.display_name, row.role, row.must_change_password, row.theme or "",
-                None if row.houses is None else frozenset(row.houses))
+                houses, rights)
 
 
 async def authenticate(conn: AsyncConnection, username: str, password: str) -> User | None:

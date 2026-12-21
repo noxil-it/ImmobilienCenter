@@ -2,15 +2,16 @@
 {% from "_macros.html" import icon, period_switch, delta, money, bar_chart, meter %}
 {% block title %}Übersicht{% endblock %}
 {% block content %}
+{% set cash = user.can("buchungen") %}
 <header class="page-head">
   <div>
     <h1 class="page-title">Übersicht</h1>
-    <p class="page-sub">{{ counts.houses }} {{ "Haus" if counts.houses == 1 else "Häuser" }} · {{ counts.units }} {{ "Wohnung" if counts.units == 1 else "Wohnungen" }} · Stand {{ today | day }}</p>
+    <p class="page-sub">{% if user.can("objekt") %}{{ counts.houses }} {{ "Haus" if counts.houses == 1 else "Häuser" }} · {{ counts.units }} {{ "Wohnung" if counts.units == 1 else "Wohnungen" }} · {% endif %}Stand {{ today | day }}</p>
   </div>
-  {{ period_switch(period) }}
+  {% if cash %}{{ period_switch(period) }}{% endif %}
 </header>
 
-{% if not counts.houses %}
+{% if not any_house %}
 <section class="card mt-6 p-6">
   <h2 class="heading text-lg">Noch kein Haus angelegt</h2>
   <p class="mt-2 text-sm text-muted">Mit dem ersten Haus und seinen Wohnungen füllt sich die Übersicht.</p>
@@ -18,6 +19,7 @@
 </section>
 {% else %}
 <section class="mt-6 grid gap-5 sm:grid-cols-2 xl:grid-cols-4" aria-label="Kennzahlen">
+  {% if cash %}
   <div class="card kpi">
     <p class="label-quiet">Einnahmen · {{ period.title }}</p>
     <p class="kpi-value">{{ now.income | eur }}</p>
@@ -33,14 +35,18 @@
     <p class="kpi-value {{ 'loss' if now.result < 0 }}">{{ now.result | signed(0) if now.result < 0 else now.result | eur }}</p>
     <p class="kpi-note">{% if now.margin is not none %}{{ now.margin | num(1) }} % der Einnahmen{% if change.result is not none %} · {{ delta(change.result, note="") }}{% endif %}{% else %}{{ delta(change.result) }}{% endif %}</p>
   </div>
+  {% endif %}
+  {% if user.can("objekt") %}
   <div class="card kpi">
     <p class="label-quiet">Vermietet</p>
     <p class="kpi-value">{{ counts.occupied }} <span class="text-lg font-medium text-muted">von {{ counts.units }}</span></p>
     <p class="kpi-note">{{ cold_due | eur }} Kaltmiete im Monat</p>
   </div>
+  {% endif %}
 </section>
 
 <section class="mt-5 grid gap-5 xl:grid-cols-3">
+  {% if cash %}
   <div class="card p-6 xl:col-span-2">
     <div class="flex flex-wrap items-baseline justify-between gap-3">
       <h2 class="heading text-lg">Einnahmen und Ausgaben</h2>
@@ -48,6 +54,7 @@
     </div>
     <div class="mt-5">{{ bar_chart(trend, "Einnahmen und Ausgaben je " ~ trend.unit, trend.unit) }}</div>
   </div>
+  {% endif %}
   <div class="card flex flex-col p-6">
     <div class="flex items-baseline justify-between gap-3">
       <h2 class="heading text-lg">Fristen und Hinweise</h2>
@@ -68,10 +75,11 @@
   </div>
 </section>
 
+{% if houses %}
 <section class="card mt-5">
   <div class="flex flex-wrap items-baseline justify-between gap-3 px-6 pt-6 pb-3">
-    <h2 class="heading text-lg">Häuser · {{ period.title }}</h2>
-    <a class="link text-sm" href="/statistiken?zeitraum={{ period.key }}">Statistiken</a>
+    <h2 class="heading text-lg">Häuser{% if cash %} · {{ period.title }}{% endif %}</h2>
+    {% if cash %}<a class="link text-sm" href="/statistiken?zeitraum={{ period.key }}">Statistiken</a>{% endif %}
   </div>
   <div class="table-wrap">
     <table class="data-table">
@@ -79,22 +87,25 @@
       <tbody>
         {% for house, t in houses %}
         <tr>
-          <td><a class="row-link" href="/haeuser/{{ house.id }}{{ period.link }}">{{ house.name }}</a><span class="block text-xs text-muted">{{ house.zip }} {{ house.city }}</span></td>
-          <td class="whitespace-nowrap">{{ meter(house.occupied, house.units) }}{{ house.occupied }} / {{ house.units }}</td>
+          <td><a class="row-link" {{ place(house.id, none, period.link) }}>{{ house.name }}</a><span class="block text-xs text-muted">{{ house.zip }} {{ house.city }}</span></td>
+          <td class="whitespace-nowrap">{% if user.can("objekt", house.id) %}{{ meter(house.occupied, house.units) }}{{ house.occupied }} / {{ house.units }}{% else %}–{% endif %}</td>
+          {% if user.can("buchungen", house.id) %}
           <td class="num">{{ t.income | eur }}</td>
           <td class="num">{{ t.instandhaltung | eur }}</td>
           <td class="num">{{ t.modernisierung | eur }}</td>
           <td class="num">{{ t.reparatur | eur }}</td>
           <td class="num">{{ t.verwaltung | eur }}</td>
           <td class="num font-semibold">{{ money(t.result) }}</td>
+          {% else %}<td class="num" colspan="6">–</td>{% endif %}
         </tr>
         {% endfor %}
       </tbody>
       {% if houses | length > 1 %}
-      <tfoot><tr><td>Gesamt</td><td class="whitespace-nowrap">{{ counts.occupied }} / {{ counts.units }}</td><td class="num">{{ now.income | eur }}</td><td class="num">{{ now.instandhaltung | eur }}</td><td class="num">{{ now.modernisierung | eur }}</td><td class="num">{{ now.reparatur | eur }}</td><td class="num">{{ now.verwaltung | eur }}</td><td class="num">{{ money(now.result) }}</td></tr></tfoot>
+      <tfoot><tr><td>Gesamt</td><td class="whitespace-nowrap">{% if user.can("objekt") %}{{ counts.occupied }} / {{ counts.units }}{% else %}–{% endif %}</td><td class="num">{{ now.income | eur }}</td><td class="num">{{ now.instandhaltung | eur }}</td><td class="num">{{ now.modernisierung | eur }}</td><td class="num">{{ now.reparatur | eur }}</td><td class="num">{{ now.verwaltung | eur }}</td><td class="num">{{ money(now.result) }}</td></tr></tfoot>
       {% endif %}
     </table>
   </div>
 </section>
+{% endif %}
 {% endif %}
 {% endblock %}

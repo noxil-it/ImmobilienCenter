@@ -1,4 +1,9 @@
-"""Dokumente: Volltextsuche mit Filtern, Vorschau, Öffnen, Zuordnen und Hochladen."""
+"""Dokumente: Volltextsuche mit Filtern, Vorschau, Öffnen, Zuordnen und Hochladen.
+
+Modul dokumente; nur Datei und Vorschaubild öffnet auch, wer das Dokument als Verweis an einem Eintrag sieht
+(access.document_open). Aus anderen Modulen kommt nur mit deren Recht dazu: gebuchter Betrag, Buchungen zum Dokument,
+„ohne Buchung“ und „Als Beleg buchen“ (buchungen), der Name des Mieters und die Zuordnung zu einem Mietverhältnis
+(objekt), „Frist dazu“ (objekt, bearbeiten)."""
 
 import asyncio
 from datetime import date
@@ -8,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import text
 
-from app import docs, estate, fmt, shares
+from app import access, docs, estate, fmt, shares
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
 from app.web.common import Manager, OptInt, Reader, local_target, page_window, redirect, render
@@ -33,9 +38,11 @@ async def documents(request: Request, session: Reader, q: str = "", haus: list[i
     filters = _filters(q[:200], haus, art, jahr, ocr != "0", bool(ohne), sort, bool(offen))
     browsing = not (filters["q"].strip() or haus or filters["art"] or jahr or ohne or wohnung or offen)
     page, size, offset = page_window(seite, docs.FOLDER_PAGE if browsing else docs.PAGE_SIZE, druck)
-    browse, scope = None, session.user.scope
+    user = session.user
+    browse, scope, ledger_scope, estate_scope = None, user.scope_of("dokumente"), user.scope_of("buchungen"), user.scope_of("objekt")
+    offen = offen if user.can("buchungen") else ""
     async with request.app.state.engine.connect() as conn:
-        selected = await docs.get(conn, d, scope=scope) if d else None
+        selected = await docs.get(conn, d, scope=scope, tenants=estate_scope) if d else None
         if browsing:
             roots = await docs.roots(conn, scope=scope)
             root, folder = ort, pfad.strip("/")
@@ -58,32 +65,39 @@ async def documents(request: Request, session: Reader, q: str = "", haus: list[i
             result = await docs.search(conn, filters["q"], scope=scope, houses=haus, unit_id=wohnung,
                                        categories=filters["art"],
                                        years=jahr, ocr=ocr != "0", unassigned=bool(ohne), unbooked=bool(offen),
-                                       sort=filters["sort"] or "relevanz", offset=offset, limit=size)
+                                       sort=filters["sort"] or "relevanz", offset=offset, limit=size,
+                                       bookings=ledger_scope)
             if selected is None and result["rows"] and not d:
-                selected = await docs.get(conn, result["rows"][0].id, scope=scope)
-        houses = await estate.houses(conn, today, scope=scope)
-        counts = await docs.counts(conn, scope=scope)
-        bookings = await docs.linked_bookings(conn, selected.id, scope=scope) if selected else []
-        units = await estate.units(conn, today, scope=scope) if session.user.has("verwalter") else []
+                selected = await docs.get(conn, result["rows"][0].id, scope=scope, tenants=estate_scope)
+        houses, _ = await estate.choices(conn, today, scope=scope, tenants=access.NONE)
+        counts = await docs.counts(conn, scope=scope, bookings=ledger_scope)
+        bookings = await docs.linked_bookings(conn, selected.id, scope=ledger_scope) if selected else []
+        # Formulare (zuordnen, hochladen): die Häuser, an denen der Benutzer Dokumente bearbeitet
+        targets, units = (await estate.choices(conn, today, scope=user.scope_of("dokumente", write=True),
+                                               tenants=estate_scope) if user.edits("dokumente") else ([], []))
+        # die Zuordnung zu einem Mietverhältnis nennt Mieter: Modul Objekt am Haus des Dokuments
         leases = (await conn.execute(text(
             "SELECT l.id, l.tenant, l.start_on, l.end_on, l.start_unknown, u.label FROM leases l "
-            "JOIN units u ON u.id = l.unit_id WHERE u.house_id = :h ORDER BY u.sort, u.label, l.start_on DESC"),
-            {"h": selected.house_id})).all() if selected and selected.house_id and units else []
+            "JOIN units u ON u.id = l.unit_id WHERE u.house_id = :h ORDER BY u.sort, u.label, l.start_on DESC, l.id"),
+            {"h": selected.house_id})).all() if (selected and selected.house_id and units
+                                                 and user.can("objekt", selected.house_id)) else []
     if wohnung:
         filters["wohnung"] = wohnung
     return await render(request, "documents.html", {
         **result, "filters": filters, "browse": browse, "houses": houses, "counts": counts, "selected": selected,
         "selected_path": docs.display_path(selected) if selected else "", "bookings": bookings, "page": page,
         "pages": max(1, -(-result["total"] // size)),
-        "units_by_house": {house.id: [unit for unit in units if unit.house_id == house.id] for house in houses},
+        "targets": targets, "units_by_house": estate.by_house(targets, units),
         "years": sorted(result["facets"]["year"], reverse=True)[:8], "sorts": docs.SORTS,
         "upload_max_mb": request.app.state.settings.upload_max_mb, "leases": leases,
     }, session=session, active="documents")
 
 
-async def _document(request: Request, session, document_id: int):
+async def _document(request: Request, document_id: int):
+    """Das Dokument zur Datei. Ob der Benutzer es öffnen darf (Modul Dokumente oder ein Verweis), hat need() geprüft:
+    access.document_open."""
     async with request.app.state.engine.connect() as conn:
-        row = await docs.get(conn, document_id, scope=session.user.scope)
+        row = await docs.get(conn, document_id, scope=access.ALL)
         share = await shares.get(conn, row.share_id) if row is not None and row.share_id else None
     if row is None:
         raise HTTPException(404, "Dieses Dokument gibt es nicht.")
@@ -93,7 +107,7 @@ async def _document(request: Request, session, document_id: int):
 @router.get("/dokumente/{document_id}/datei")
 async def document_file(request: Request, session: Reader, document_id: int, laden: str = ""):
     """Die Datei selbst: PDF, Bilder und Text zeigt der Browser, alles andere lädt er herunter."""
-    row, share = await _document(request, session, document_id)
+    row, share = await _document(request, document_id)
     state = request.app.state
     if row.share_id is None and not docs.local_path(state.settings.upload_dir, row).is_file():
         raise HTTPException(404, "Die Datei liegt nicht mehr in der Ablage.")
@@ -119,12 +133,9 @@ async def document_file(request: Request, session: Reader, document_id: int, lad
 
 @router.get("/dokumente/{document_id}/vorschau.jpg")
 async def document_thumb(request: Request, session: Reader, document_id: int):
-    params = {"id": document_id}
-    async with request.app.state.engine.connect() as conn:
-        image = (await conn.execute(text(
-            "SELECT t.image FROM document_thumbs t JOIN documents d ON d.id = t.document_id "
-            f"WHERE t.document_id = :id AND {session.user.scope.where('d.house_id', params)}"),
-            params)).scalar_one_or_none()
+    async with request.app.state.engine.connect() as conn:  # ob er es öffnen darf, hat need() geprüft
+        image = (await conn.execute(text("SELECT t.image FROM document_thumbs t WHERE t.document_id = :id"),
+                                    {"id": document_id})).scalar_one_or_none()
     if image is None:
         raise HTTPException(404, "Keine Vorschau")
     return Response(bytes(image), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
@@ -137,11 +148,21 @@ async def document_assign(request: Request, session: Manager, document_id: int):
     kind, _, number = str(form.get("target") or "").partition(":")
     try:
         value = fmt.parse_int(number)
+        lease_id = fmt.parse_int(form.get("lease_id"))
         async with request.app.state.engine.begin() as conn:
-            await docs.assign(conn, document_id, scope=session.user.scope, house_id=value if kind == "h" else None,
+            current = (await conn.execute(text("SELECT unit_id, lease_id FROM documents WHERE id = :id"),
+                                          {"id": document_id})).one_or_none()
+            # ein Mietverhältnis wählen: Modul Objekt. Ohne dieses Modul hat das Formular das Feld nicht: Die
+            # Zuordnung bleibt, solange das Dokument bei seiner Wohnung bleibt
+            if lease_id is not None and (current is None or lease_id != current.lease_id):
+                await access.require(conn, session.user.scope_of("objekt"), "lease", lease_id)
+            if ("lease_id" not in form and current is not None and current.lease_id is not None and kind == "u"
+                    and value == current.unit_id):
+                lease_id = current.lease_id
+            await docs.assign(conn, document_id, scope=session.user.scope_of("dokumente", write=True),
+                              house_id=value if kind == "h" else None,
                               unit_id=value if kind == "u" else None, category=str(form.get("category") or ""),
-                              doc_date=fmt.parse_date(form.get("doc_date")),
-                              lease_id=fmt.parse_int(form.get("lease_id")))
+                              doc_date=fmt.parse_date(form.get("doc_date")), lease_id=lease_id)
     except (Invalid, ValueError) as exc:
         return redirect(back, error=str(exc) if isinstance(exc, Invalid) else "Das Datum ist nicht lesbar.")
     return redirect(back, ok="Das Dokument ist zugeordnet.")
@@ -201,7 +222,8 @@ async def document_upload(request: Request, session: Manager):
                     return redirect(back, error=f"„{upload.filename}“ ist größer als {state.settings.upload_max_mb} MB.")
                 if not data:
                     continue
-                await docs.store(conn, state.settings.upload_dir, scope=session.user.scope, name=upload.filename,
+                await docs.store(conn, state.settings.upload_dir, scope=session.user.scope_of("dokumente", write=True),
+                                 name=upload.filename,
                                  data=data, house_id=value if kind == "h" else None,
                                  unit_id=value if kind == "u" else None,
                                  category=str(form.get("category") or "") or None, user_id=session.user.id)

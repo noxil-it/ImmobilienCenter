@@ -1,4 +1,7 @@
-"""Häuser, Wohnungen und Mietverträge."""
+"""Häuser, Wohnungen und Mietverträge.
+
+Modul objekt. Die Seite eines Hauses und einer Wohnung sind zusammengesetzt: Zahlen und Listen aus Buchungen,
+Instandhaltung, Dokumenten und Abrechnungen stehen nur mit dem jeweiligen Modul an diesem Haus da."""
 
 from datetime import date
 from decimal import Decimal
@@ -15,6 +18,7 @@ router = APIRouter(include_in_schema=False)
 ZERO = Decimal(0)
 UNIT_TABS = (("ueberblick", "Überblick"), ("vertrag", "Mietvertrag"), ("zahlungen", "Zahlungen"),
              ("nebenkosten", "Nebenkosten"), ("dokumente", "Dokumente"))
+UNIT_TAB_MODULE = {"zahlungen": "buchungen", "nebenkosten": "nebenkosten", "dokumente": "dokumente"}
 
 
 def _amount(form, name: str) -> Decimal | None:
@@ -30,9 +34,10 @@ def _amount(form, name: str) -> Decimal | None:
 async def houses(request: Request, session: Reader, zeitraum: str = "12m"):
     today = date.today()
     async with request.app.state.engine.connect() as conn:
-        rows = await estate.houses(conn, today, scope=session.user.scope)
-        period = ledger.period(zeitraum, today, await ledger.earliest(conn, scope=session.user.scope))
-        per_house = await ledger.by_house(conn, period.start, period.end, scope=session.user.scope)
+        money = session.user.scope_of("buchungen")  # Ergebnis je Haus: nur, wo er die Buchungen hat
+        rows = await estate.houses(conn, today, scope=session.user.scope_of("objekt"))
+        period = ledger.period(zeitraum, today, await ledger.earliest(conn, scope=money))
+        per_house = await ledger.by_house(conn, period.start, period.end, scope=money)
     return await render(request, "houses.html", {
         "houses": [(house, per_house.get(house.id, ledger.Totals())) for house in rows], "period": period},
         session=session, active="houses")
@@ -133,35 +138,39 @@ async def house_delete(request: Request, session: Admin, house_id: int):
 @router.get("/haeuser/{house_id}")
 async def house_page(request: Request, session: Reader, house_id: int, zeitraum: str = "12m",
                      eigentuemer: OptInt = None):
-    today, scope = date.today(), session.user.scope
+    today, user = date.today(), session.user
+    scope = user.scope_of("objekt")
+    # die Teile der Seite aus anderen Modulen: nur mit dem Modul an diesem Haus
+    has = {module: user.can(module, house_id) for module in access.MODULES}
+    money = user.scope_of("buchungen")
     async with request.app.state.engine.connect() as conn:
         rows = await estate.houses(conn, today, scope=scope)
         house = next((row for row in rows if row.id == house_id), None)
         if house is None:
             raise HTTPException(404, "Dieses Haus gibt es nicht.")
-        first = await ledger.earliest(conn, house_id, scope=scope)
+        first = await ledger.earliest(conn, house_id, scope=money)
         period = ledger.period(zeitraum, today, first)
-        totals = await ledger.totals(conn, period.start, period.end, scope=scope, house_id=house_id)
-        before = (await ledger.totals(conn, *period.before, scope=scope, house_id=house_id)
+        totals = await ledger.totals(conn, period.start, period.end, scope=money, house_id=house_id)
+        before = (await ledger.totals(conn, *period.before, scope=money, house_id=house_id)
                   if period.before else None)
         units = await estate.units(conn, today, scope=scope, house_id=house_id)
         raises = await estate.last_raises(conn, [unit.lease_id for unit in units if unit.occupied], today)
-        per_unit = await ledger.by_unit(conn, house_id, period.start, period.end)
+        per_unit = await ledger.by_unit(conn, house_id, period.start, period.end) if has["buchungen"] else {}
         # jedes Jahr seit dem ersten mit Daten (bzw. seit „Auswertung ab“)
-        by_year = await ledger.by_year(conn, scope=scope, house_id=house_id, first=first.year if first else None,
-                                       last=today.year)
-        bookings, booking_count, _ = await ledger.listing(conn, scope=scope, house_id=house_id, limit=8)
-        expenses = await ledger.largest_expenses(conn, period.start, period.end, scope=scope, house_id=house_id,
+        by_year = await ledger.by_year(conn, scope=money, house_id=house_id, first=first.year if first else None,
+                                       last=today.year) if has["buchungen"] else []
+        bookings, booking_count, _ = await ledger.listing(conn, scope=money, house_id=house_id, limit=8)
+        expenses = await ledger.largest_expenses(conn, period.start, period.end, scope=money, house_id=house_id,
                                                  limit=4)
         documents = (await conn.execute(text("SELECT count(*) FROM documents WHERE house_id = :h"),
-                                        {"h": house_id})).scalar_one()
+                                        {"h": house_id})).scalar_one() if has["dokumente"] else 0
         folders = (await conn.execute(text(
             "SELECT f.folder, s.name FROM share_folders f JOIN shares s ON s.id = f.share_id WHERE f.house_id = :h "
-            "ORDER BY s.name, f.folder"), {"h": house_id})).all()
+            "ORDER BY s.name, f.folder, f.id"), {"h": house_id})).all() if has["dokumente"] else []
         owners = await estate.owners(conn, house_id)
-        recent_works, work_count = await works.recent(conn, house_id, scope=scope)
+        recent_works, work_count = await works.recent(conn, house_id, scope=user.scope_of("instandhaltung"))
     return await render(request, "house.html", {
-        "house": house, "period": period, "totals": totals, "before": before,
+        "house": house, "period": period, "totals": totals, "before": before, "has": has,
         "change": {key: ledger.change(getattr(totals, key), getattr(before, key)) if before else None
                   for key in ("income", "expenses", "result")},
         "units": [(unit, per_unit.get(unit.id, ledger.Totals())) for unit in units], "shared": per_unit.get(None),
@@ -204,8 +213,8 @@ async def owner_delete(request: Request, session: Manager, house_id: int, owner_
 async def units(request: Request, session: Reader, q: str = "", haus: OptInt = None, stand: str = ""):
     today = date.today()
     async with request.app.state.engine.connect() as conn:
-        houses_ = await estate.houses(conn, today, scope=session.user.scope)
-        rows = await estate.units(conn, today, scope=session.user.scope, house_id=haus, query=q)
+        houses_ = await estate.houses(conn, today, scope=session.user.scope_of("objekt"))
+        rows = await estate.units(conn, today, scope=session.user.scope_of("objekt"), house_id=haus, query=q)
         raises = await estate.last_raises(conn, [row.lease_id for row in rows if row.occupied], today)
     if stand == "leer":
         rows = [row for row in rows if not row.occupied]
@@ -229,7 +238,7 @@ async def _siblings(conn, house_id: int, unit_id: int | None) -> list:
     """Die anderen Objekte des Hauses, als Hauptobjekt wählbar."""
     return (await conn.execute(text(
         "SELECT id, label FROM units WHERE house_id = :h AND id IS DISTINCT FROM :u AND parent_id IS NULL "
-        "ORDER BY sort, label"), {"h": house_id, "u": unit_id})).all()
+        "ORDER BY sort, label, id"), {"h": house_id, "u": unit_id})).all()
 
 
 @router.get("/haeuser/{house_id}/wohnungen/neu")
@@ -304,31 +313,37 @@ async def unit_delete(request: Request, session: Admin, unit_id: int):
 
 @router.get("/wohnungen/{unit_id}")
 async def unit_page(request: Request, session: Reader, unit_id: int, tab: str = "ueberblick", zeitraum: str = "12m"):
-    today, scope = date.today(), session.user.scope
-    if tab not in dict(UNIT_TABS):
-        tab = "ueberblick"
+    today, user = date.today(), session.user
     async with request.app.state.engine.connect() as conn:
         unit = await estate.unit(conn, unit_id, today)
         if unit is None:
             raise HTTPException(404, "Diese Wohnung gibt es nicht.")
+        # die Bereiche und Teile aus anderen Modulen: nur mit dem Modul an diesem Haus
+        has = {module: user.can(module, unit.house_id) for module in access.MODULES}
+        tabs = tuple((key, label) for key, label in UNIT_TABS if has[UNIT_TAB_MODULE.get(key, "objekt")])
+        if tab not in dict(tabs):
+            tab = "ueberblick"
+        scope = user.scope_of("buchungen")
         leases = await estate.leases(conn, unit_id)
         terms = await estate.terms(conn, [lease.id for lease in leases])
         first = await ledger.earliest(conn, unit.house_id, scope=scope)
         period = ledger.period(zeitraum, today, first)  # geht über alle Bereiche mit, gilt für Überblick und Zahlungen
         start, end = period.start, period.end
         rented = [lease for lease in leases if not lease.start_unknown]  # Mieten gibt es nur für diese
-        context: dict = {"unit": unit, "tab": tab, "tabs": UNIT_TABS, "leases": leases, "terms": terms,
-                         "period": period}
+        context: dict = {"unit": unit, "tab": tab, "tabs": tabs, "leases": leases, "terms": terms,
+                         "period": period, "has": has}
         if tab == "vertrag":
             ids = [lease.id for lease in leases]
             params: dict = {"ids": ids}
-            documents, _ = await docs.for_unit(conn, unit_id, limit=200)
+            # ein vorhandenes Schreiben zum Mietstand wählen: Modul Dokumente
+            documents = (await docs.for_unit(conn, unit_id, limit=200))[0] if has["dokumente"] else []
             context.update({
                 "tenants": await estate.tenants(conn, ids), "unit_documents": documents,
                 "occupancy": {lease_id: await estate.occupancy(conn, lease_id) for lease_id in ids},
                 "term_documents": {row.id: row.name for row in await conn.execute(text(
                     "SELECT d.id, d.name FROM documents d JOIN lease_terms t ON t.document_id = d.id "
-                    f"WHERE t.lease_id = ANY(:ids) AND {scope.where('d.house_id', params)}"), params)},
+                    f"WHERE t.lease_id = ANY(:ids) AND {user.scope_of('objekt').where('d.house_id', params)}"),
+                    params)},
                 "increase": {lease.id: estate.increase_from(terms[lease.id]) for lease in leases
                              if lease.rent_type == "standard" and not lease.start_unknown
                              and (lease.end_on is None or lease.end_on >= today)}})
@@ -337,9 +352,9 @@ async def unit_page(request: Request, session: Reader, unit_id: int, tab: str = 
             by_year = await ledger.by_year(conn, scope=scope, unit_id=unit_id, first=first.year if first else None,
                                            last=today.year)
             bookings, booking_count, _ = await ledger.listing(conn, scope=scope, unit_id=unit_id, limit=7)
-            documents, document_count = await docs.for_unit(conn, unit_id, limit=5)
+            documents, document_count = await docs.for_unit(conn, unit_id, limit=5) if has["dokumente"] else ([], 0)
             paid = due = 0  # über alle Verträge der Wohnung, die in den Zeitraum fallen
-            for item in rented:
+            for item in rented if has["buchungen"] else ():
                 if item.start_on <= end and (item.end_on is None or item.end_on >= start):
                     counted = await ledger.rent_months(conn, item.id, start, end)
                     paid, due = paid + counted[0], due + counted[1]
@@ -377,7 +392,7 @@ async def unit_page(request: Request, session: Reader, unit_id: int, tab: str = 
         elif tab == "nebenkosten":
             context["results"] = (await conn.execute(text(
                 "SELECT r.*, s.period_start, s.period_end, s.status, s.id AS statement_id FROM nk_results r "
-                "JOIN nk_statements s ON s.id = r.statement_id WHERE r.unit_id = :u ORDER BY s.period_end DESC"),
+                "JOIN nk_statements s ON s.id = r.statement_id WHERE r.unit_id = :u ORDER BY s.period_end DESC, r.id"),
                 {"u": unit_id})).all()
         elif tab == "dokumente":
             documents, document_count = await docs.for_unit(conn, unit_id, limit=200)
@@ -402,7 +417,8 @@ async def unit_result_csv(request: Request, session: Reader, unit_id: int):
         unit = await estate.unit(conn, unit_id, date.today())
         if unit is None:
             raise HTTPException(404, "Diese Wohnung gibt es nicht.")
-        rows = await ledger.by_year(conn, scope=session.user.scope, unit_id=unit_id, last=date.today().year)
+        rows = await ledger.by_year(conn, scope=session.user.scope_of("buchungen"), unit_id=unit_id,
+                                    last=date.today().year)
     return csv_response(
         f"Ergebnis {unit.house_name} {unit.label}.csv",
         ["Jahr", "Kaltmiete", "Sonstige Einnahmen", "Instandhaltung", "Modernisierung", "Reparaturen",
@@ -516,7 +532,9 @@ async def lease_terms(request: Request, session: Manager, lease_id: int):
     form = await request.form()
     try:
         async with request.app.state.engine.begin() as conn:
-            await access.require_document(conn, session.user.scope, fmt.parse_int(form.get("document_id")))
+            # ein vorhandenes Dokument als Schreiben: Modul Dokumente
+            await access.require_document(conn, session.user.scope_of("objekt", write=True),
+                                          fmt.parse_int(form.get("document_id")))
             await estate.set_terms(conn, lease_id, valid_from=fmt.parse_date(form.get("valid_from")),
                                    cold=_amount(form, "cold"), nk=_amount(form, "nk"), heat=_amount(form, "heat"),
                                    note=str(form.get("note") or ""), extra=_amount(form, "extra"),

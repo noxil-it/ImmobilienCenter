@@ -49,12 +49,12 @@
         <tbody>
           {% for c in cost_types if c.active and not c.heating %}
           <tr><td>{{ c.name }}</td><td class="text-muted">{{ nk_keys[c.dist_key] }}</td>
-            <td><select class="input-cell" name="k_{{ c.id }}" aria-label="Schlüssel für {{ c.name }}" {{ "disabled" if not user.has("verwalter") }}>{% for key, label in nk_keys.items() %}<option value="{{ key }}" {{ "selected" if house_keys.get(c.id, c.dist_key) == key }}>{{ label }}{{ " (Katalog)" if key == c.dist_key }}</option>{% endfor %}</select></td></tr>
+            <td><select class="input-cell" name="k_{{ c.id }}" aria-label="Schlüssel für {{ c.name }}" {{ "disabled" if not user.edits("nebenkosten", house.id) }}>{% for key, label in nk_keys.items() %}<option value="{{ key }}" {{ "selected" if house_keys.get(c.id, c.dist_key) == key }}>{{ label }}{{ " (Katalog)" if key == c.dist_key }}</option>{% endfor %}</select></td></tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
-    {% if user.has("verwalter") %}<div class="flex justify-end border-t border-line px-6 py-4"><button type="submit" class="btn btn-primary">Schlüssel speichern</button></div>{% endif %}
+    {% if user.edits("nebenkosten", house.id) %}<div class="flex justify-end border-t border-line px-6 py-4"><button type="submit" class="btn btn-primary">Schlüssel speichern</button></div>{% endif %}
   </form>
   {% endif %}
 </section>

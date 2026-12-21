@@ -34,7 +34,7 @@
   <div class="mt-5 flex flex-wrap items-center gap-4 rounded-xl border border-line p-3 text-sm">
     <input type="hidden" name="document_id" value="{{ document.id }}">
     <span class="ext">{{ document.ext | ext }}</span>
-    <a class="link min-w-0 flex-1 truncate" href="/dokumente?d={{ document.id }}" target="_blank" rel="noopener">{{ document.name }}</a>
+    <a class="link min-w-0 flex-1 truncate" href="{{ doc_href(document.id, document.house_id) }}" target="_blank" rel="noopener">{{ document.name }}</a>
     <label class="flex items-center gap-2 text-muted">Seite <input class="input-cell w-16" name="document_page" value="{{ f.document_page }}" inputmode="numeric" maxlength="4" aria-label="Seite im Beleg"></label>
     <label class="flex items-center gap-2 text-muted"><input type="checkbox" name="document_remove" value="1"> Beleg lösen</label>
   </div>
@@ -71,24 +71,28 @@
     <a class="btn btn-quiet" href="{{ back }}">Abbrechen</a>
   </div>
 </form>
-{% if booking %}
+{% if booking and (more or user.can("dokumente", booking.house_id)) %}
 <section class="card mt-5 p-6">
   <h2 class="heading text-lg">Weitere Belege</h2>
   {% if more %}
   <ul class="mt-3 flex flex-col gap-2 text-sm">
     {% for d in more %}
-    <li class="flex flex-wrap items-center gap-3"><span class="ext">{{ d.ext | ext }}</span><a class="link min-w-0 flex-1 truncate" href="/dokumente?d={{ d.id }}" target="_blank" rel="noopener">{{ d.name }}</a>{% if d.page %}<span class="text-muted">S. {{ d.page }}</span>{% endif %}
+    <li class="flex flex-wrap items-center gap-3"><span class="ext">{{ d.ext | ext }}</span><a class="link min-w-0 flex-1 truncate" href="{{ doc_href(d.id, d.house_id) }}" target="_blank" rel="noopener">{{ d.name }}</a>{% if d.page %}<span class="text-muted">S. {{ d.page }}</span>{% endif %}
       <form method="post" action="/buchungen/{{ booking.id }}/belege"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="back" value="{{ back }}"><button type="submit" name="loeschen" value="{{ d.id }}" class="btn btn-remove btn-small" aria-label="Beleg lösen">{{ icon("trash", "h-4 w-4") }}</button></form></li>
     {% endfor %}
   </ul>
   {% endif %}
+  {% if user.can("dokumente", booking.house_id) %}
   <form method="post" action="/buchungen/{{ booking.id }}/belege" class="mt-4 flex flex-wrap items-end gap-3">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="back" value="{{ back }}">
     <div class="min-w-64 flex-1"><label class="field-label" for="more_document">Dokument des Hauses</label><select class="input" id="more_document" name="document_id" required><option value="">wählen</option>{% for d in pick %}<option value="{{ d.id }}">{{ d.name }}{% if d.doc_date %} · {{ d.doc_date | day }}{% endif %}</option>{% endfor %}</select></div>
     <div class="w-24"><label class="field-label" for="more_page">Seite</label><input class="input" id="more_page" name="page" inputmode="numeric" maxlength="4"></div>
     <button type="submit" class="btn btn-quiet">Anhängen</button>
   </form>
+  {% endif %}
 </section>
+{% endif %}
+{% if booking %}
 <form method="post" action="/buchungen/{{ booking.id }}/loeschen" class="card mt-5 flex flex-wrap items-center justify-between gap-4 p-6">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="back" value="{{ back }}">

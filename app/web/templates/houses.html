@@ -5,10 +5,10 @@
 <header class="page-head">
   <div>
     <h1 class="page-title">Häuser</h1>
-    <p class="page-sub">Ergebnis je Haus · {{ period.title }}</p>
+    <p class="page-sub">{% if user.can("buchungen") %}Ergebnis je Haus · {{ period.title }}{% endif %}</p>
   </div>
   <div class="flex flex-wrap items-center gap-3">
-    {{ period_switch(period) }}
+    {% if user.can("buchungen") %}{{ period_switch(period) }}{% endif %}
     {% if user.has("verwalter") and not user.limited %}<a class="btn btn-primary" href="/haeuser/neu">{{ icon("plus", "h-4 w-4") }}Haus anlegen</a>{% endif %}
   </div>
 </header>
@@ -28,10 +28,12 @@
       <div><dt class="text-muted">Fläche</dt><dd class="mt-0.5 font-heading text-lg font-semibold tabular-nums">{{ house.area | area }}</dd></div>
       <div><dt class="text-muted">Kaltmiete / Monat</dt><dd class="mt-0.5 font-heading text-lg font-semibold tabular-nums">{{ house.cold | eur }}</dd></div>
     </dl>
+    {% if user.can("buchungen", house.id) %}
     <div class="mt-auto flex items-baseline justify-between gap-3 border-t border-line pt-4 text-sm" style="margin-top: 1.25rem">
       <span class="text-muted">Einnahmen {{ t.income | eur }} · Ausgaben {{ t.expenses | eur }}</span>
       <span class="font-heading text-lg font-semibold tabular-nums">{{ money(t.result) }}</span>
     </div>
+    {% endif %}
   </a>
   {% endfor %}
 </section>

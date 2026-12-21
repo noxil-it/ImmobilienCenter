@@ -606,3 +606,41 @@ async def test_stundensatz_in_den_einstellungen(engine, tmp_path):
         page = (await client.get("/instandhaltung")).text
         assert 'href="/instandhaltung" aria-current="page"' in page and 'href="/instandhaltung/neu">' in page
         assert 'aria-current="page"' in (await client.get("/taetigkeiten")).text.split('href="/instandhaltung"', 1)[1][:40]
+
+
+async def test_seite_einer_arbeit_zeigt_die_unterlagen(engine, tmp_path):
+    share_id, ids = await share_with_files(engine, house_id=None)
+    async with engine.begin() as conn:
+        house_id = await house(conn, "Testweg 1")
+        await conn.execute(text("UPDATE documents SET house_id = :h"), {"h": house_id})
+        work_id = await works.save(
+            conn, None, scope=access.ALL, house_id=house_id, done_on=date(2025, 6, 1), kind="reparatur", title="Dach abgedichtet",
+            note="erste Zeile\nzweite Zeile", external=True, party="Dachdecker Roth", amount=D("480.50"),
+            invoice_id=ids["Dach.pdf"], document_ids=[ids["Dach vorher.jpg"]], folders=[(str(share_id), "Testweg 1/Fotos")])
+        plain = await works.save(conn, None, scope=access.ALL, house_id=house_id, done_on=date(2025, 7, 1), kind="verwaltung",
+                                 title="Ablage sortiert", hours=D(2), rate=D(40))
+    await add_user(engine, "leserin")
+    async with make_client(engine, tmp_path) as client:
+        await client.login("leserin")
+        # beide Übersichten und die Hausseite führen auf die Seite der Arbeit
+        for path in ("/instandhaltung", "/taetigkeiten", f"/haeuser/{house_id}"):
+            assert f'href="/instandhaltung/{work_id}?zurueck=' in (await client.get(path)).text, path
+        assert "3 Unterlagen" in (await client.get("/taetigkeiten")).text
+        page = (await client.get(f"/instandhaltung/{work_id}?zurueck=/taetigkeiten")).text
+        assert "Dach abgedichtet" in page and "Dachdecker Roth" in page and "480,50" in page and "zweite Zeile" in page
+        # die Dateien selbst, die Rechnung zuerst, und das Verzeichnis
+        assert page.index(f'href="/dokumente/{ids["Dach.pdf"]}/datei"') < page.index(
+            f'href="/dokumente/{ids["Dach vorher.jpg"]}/datei"')
+        assert "Testweg 1 / Fotos" in page and '<a class="link" href="/taetigkeiten">Tätigkeiten</a>' in page
+        assert "/bearbeiten" not in page  # Leser ändern nichts
+        bare = (await client.get(f"/instandhaltung/{plain}")).text
+        assert "Keine Dokumente hinterlegt." in bare and "80,00" in bare and "Verzeichnisse" not in bare
+        assert (await client.get("/instandhaltung/9999")).status_code == 404
+    await add_user(engine, "verwaltung", "verwalter")
+    async with make_client(engine, tmp_path) as client:
+        await client.login("verwaltung")
+        page = (await client.get(f"/instandhaltung/{work_id}")).text
+        assert f'href="/instandhaltung/{work_id}/bearbeiten?zurueck=/instandhaltung/{work_id}"' in page
+        # aus dem Formular der Seite gelöscht: zurück in die Übersicht, nicht auf die Seite, die es nicht mehr gibt
+        response = await client.form(f"/instandhaltung/{work_id}/loeschen", {"back": f"/instandhaltung/{work_id}"})
+        assert response.status_code == 303 and response.headers["location"] == "/instandhaltung"

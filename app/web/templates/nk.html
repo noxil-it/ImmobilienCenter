@@ -54,7 +54,7 @@
   <div class="card p-6">
     <h2 class="heading text-lg">Zeitraum und Objekt</h2>
     <dl class="facts mt-3">
-      <div><dt>Haus</dt><dd><a class="link" href="/haeuser/{{ statement.house_id }}">{{ statement.house_name }}</a></dd></div>
+      <div><dt>Haus</dt><dd><a class="link" {{ place(statement.house_id) }}>{{ statement.house_name }}</a></dd></div>
       <div><dt>Zeitraum</dt><dd>{{ statement.period_start | day }} – {{ statement.period_end | day }}</dd></div>
       <div><dt>Tage</dt><dd>{{ result.days }}</dd></div>
       <div><dt>Abrechnung beim Mieter bis</dt><dd>{{ deadline | day }}</dd></div>
@@ -79,7 +79,7 @@
     {% else %}<p class="empty px-6 pb-6 text-sm">Das Haus hat noch keine Wohnungen.</p>{% endif %}
   </div>
 </section>
-{% if user.has("verwalter") %}
+{% if can %}
 <div class="mt-5 flex flex-wrap justify-end gap-3">
   <form method="post" action="/nebenkosten/{{ statement.id }}/nacherfasst">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -93,7 +93,6 @@
 {% endif %}
 
 {% elif step == 2 and not closed %}
-{% set can = user.has("verwalter") %}
 <div class="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1fr)_21rem]" x-data="icNk({{ {'items': items, 'catalog': catalog, 'preview': preview, 'missing': missing, 'url': '/nebenkosten/' ~ statement.id ~ '/positionen', 'receipts': '/nebenkosten/' ~ statement.id ~ '/belege'} | tojson | forceescape }})">
   <section class="card min-w-0">
     <div class="flex flex-wrap items-center justify-between gap-3 px-6 pt-6 pb-3">
@@ -179,7 +178,6 @@
 </div>
 
 {% elif step == 3 and not closed %}
-{% set can = user.has("verwalter") %}
 <form method="post" action="/nebenkosten/{{ statement.id }}/werte" class="mt-5 grid gap-5">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   {% for warning in result.warnings %}<p class="notice notice-error" role="alert">{{ warning }}</p>{% endfor %}
@@ -229,7 +227,7 @@
         </tbody>
       </table>
     </div>
-    {% if can and meter_kinds and per_unit | selectattr("dist_key", "equalto", "verbrauch") | list %}
+    {% if can and user.can("zaehler", statement.house_id) and meter_kinds and per_unit | selectattr("dist_key", "equalto", "verbrauch") | list %}
     <div class="border-t border-line px-6 py-4"><button type="submit" name="zaehler" value="1" class="btn btn-quiet btn-small">Verbrauch aus Zählerständen</button></div>
     {% endif %}
   </section>
@@ -303,7 +301,6 @@
 </form>
 
 {% else %}
-{% set can = user.has("verwalter") %}
 {% for warning in result.warnings if not closed %}<p class="notice notice-error mt-5" role="alert">{{ warning }}</p>{% endfor %}
 <section class="mt-5 grid gap-5 xl:grid-cols-3">
   <div class="card xl:col-span-2">
@@ -315,17 +312,17 @@
         <tbody>
           {% if closed %}
           {% for r in results %}
-          <tr><td><a class="row-link" href="/wohnungen/{{ r.unit_id }}?tab=nebenkosten">{{ r.unit_label }}</a></td><td>{{ r.tenant }}</td><td class="num max-md:hidden">{{ r.days }}</td><td class="num">{{ r.costs | eur2 }}</td><td class="num max-md:hidden">{{ r.advances | eur2 if r.lease_id is not none else "–" }}</td>
+          <tr><td><a class="row-link" {{ place(statement.house_id, r.unit_id, "?tab=nebenkosten") }}>{{ r.unit_label }}</a></td><td>{{ r.tenant if names or r.lease_id is none else "vermietet" }}</td><td class="num max-md:hidden">{{ r.days }}</td><td class="num">{{ r.costs | eur2 }}</td><td class="num max-md:hidden">{{ r.advances | eur2 if r.lease_id is not none else "–" }}</td>
             <td class="num font-semibold">{% if r.lease_id is none %}<span class="font-normal text-muted">Eigentümer</span>{% else %}<span class="{{ 'gain' if r.balance >= 0 else 'loss' }}">{{ "Guthaben" if r.balance >= 0 else "Nachzahlung" }} {{ (r.balance | abs) | eur2 }}</span>{% endif %}</td>
-            {% if with_new %}<td class="num">{% if r.advance_new %}{{ r.advance_new | eur2 }}<span class="block text-xs text-muted">bisher {{ advance_now.get(r.lease_id, 0) | eur2 }}</span>{% else %}–{% endif %}</td>{% endif %}
+            {% if with_new %}<td class="num">{% if r.advance_new %}{{ r.advance_new | eur2 }}{% if names %}<span class="block text-xs text-muted">bisher {{ advance_now.get(r.lease_id, 0) | eur2 }}</span>{% endif %}{% else %}–{% endif %}</td>{% endif %}
             <td class="text-right">{% if r.document_id %}<a class="link text-sm" href="/dokumente/{{ r.document_id }}/datei" target="_blank" rel="noopener">PDF</a>{% endif %}</td></tr>
           {% endfor %}
           {% else %}
           {% for s in result.tenants %}
-          <tr><td><a class="row-link" href="/wohnungen/{{ s.unit_id }}">{{ s.unit_label }}</a></td><td>{{ s.tenant }}</td><td class="num max-md:hidden">{{ s.days }}</td><td class="num">{{ s.costs | eur2 }}</td><td class="num max-md:hidden">{{ s.advances | eur2 }}</td>
+          <tr><td><a class="row-link" {{ place(statement.house_id, s.unit_id) }}>{{ s.unit_label }}</a></td><td>{{ s.tenant }}</td><td class="num max-md:hidden">{{ s.days }}</td><td class="num">{{ s.costs | eur2 }}</td><td class="num max-md:hidden">{{ s.advances | eur2 }}</td>
             <td class="num font-semibold"><span class="{{ 'gain' if s.balance >= 0 else 'loss' }}">{{ "Guthaben" if s.balance >= 0 else "Nachzahlung" }} {{ (s.balance | abs) | eur2 }}</span></td>
-            {% if with_new %}<td class="num">{% if s.advance_new %}{{ s.advance_new | eur2 }}<span class="block text-xs text-muted">bisher {{ advance_now.get(s.lease_id, 0) | eur2 }}</span>{% else %}–{% endif %}</td>{% endif %}
-            <td class="text-right"><a class="link text-sm" href="/nebenkosten/{{ statement.id }}/pdf/{{ s.lease_id }}" target="_blank" rel="noopener">PDF ansehen</a></td></tr>
+            {% if with_new %}<td class="num">{% if s.advance_new %}{{ s.advance_new | eur2 }}{% if names %}<span class="block text-xs text-muted">bisher {{ advance_now.get(s.lease_id, 0) | eur2 }}</span>{% endif %}{% else %}–{% endif %}</td>{% endif %}
+            <td class="text-right">{% if names %}<a class="link text-sm" href="/nebenkosten/{{ statement.id }}/pdf/{{ s.lease_id }}" target="_blank" rel="noopener">PDF ansehen</a>{% endif %}</td></tr>
           {% else %}
           <tr><td colspan="8" class="text-muted">Im Zeitraum gibt es kein Mietverhältnis.</td></tr>
           {% endfor %}
@@ -343,7 +340,7 @@
     {% if closed %}
     <h2 class="heading text-lg">Abgeschlossen</h2>
     <p class="mt-2 text-sm text-muted">{{ "Die PDFs liegen bei den Dokumenten der Wohnungen." if statement.opt_pdf else "Ohne PDFs abgeschlossen." }}</p>
-    {% if can and statement.advance_from and results | selectattr("advance_new") | list %}
+    {% if can and user.edits("objekt", statement.house_id) and statement.advance_from and results | selectattr("advance_new") | list %}
     <form method="post" action="/nebenkosten/{{ statement.id }}/vorauszahlungen" class="mt-5">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit" class="btn btn-quiet w-full" data-frage="Die neuen Vorauszahlungen ab {{ statement.advance_from | day }} als Mietstand anlegen?">Vorauszahlungen übernehmen</button>
@@ -372,7 +369,7 @@
       {% if can %}
       <div class="mt-auto grid gap-2.5 pt-2">
         <button type="submit" name="nur_speichern" value="1" class="btn btn-quiet w-full">Speichern</button>
-        <button type="submit" class="btn btn-primary w-full" data-frage="Die Abrechnung abschließen?">Abrechnung abschließen</button>
+        {% if names %}<button type="submit" class="btn btn-primary w-full" data-frage="Die Abrechnung abschließen?">Abrechnung abschließen</button>{% endif %}
       </div>
       {% endif %}
     </form>

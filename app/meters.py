@@ -437,7 +437,8 @@ async def swap_document(conn: AsyncConnection, meter, successor=None, *, scope: 
         if row is not None and row.replaces_id is not None and row.swap_document_id is not None:
             params = {"id": row.swap_document_id}
             return (await conn.execute(text(
-                f"SELECT d.id, d.name FROM documents d WHERE d.id = :id AND {scope.where('d.house_id', params)}"),
+                f"SELECT d.id, d.name, d.house_id FROM documents d WHERE d.id = :id "
+                f"AND {scope.where('d.house_id', params)}"),
                 params)).one_or_none()
     return None
 
@@ -472,9 +473,10 @@ async def readings(conn: AsyncConnection, meter_id: int, *, scope: Scope) -> lis
     params = {"m": meter_id}
     return (await conn.execute(text(f"""
         SELECT r.id, r.meter_id, r.read_on, r.value, r.note, d.id AS document_id, d.name AS document_name,
-               r.value - lag(r.value) OVER w AS used, r.read_on - lag(r.read_on) OVER w AS days
+               d.house_id AS document_house_id, r.value - lag(r.value) OVER w AS used, r.read_on - lag(r.read_on) OVER w AS days
         FROM meter_readings r LEFT JOIN documents d ON d.id = r.document_id AND {scope.where("d.house_id", params)}
-        WHERE r.meter_id = :m WINDOW w AS (ORDER BY r.read_on) ORDER BY r.read_on DESC"""), params)).all()
+        WHERE r.meter_id = :m WINDOW w AS (ORDER BY r.read_on, r.id) ORDER BY r.read_on DESC, r.id DESC"""),
+        params)).all()
 
 
 async def reading(conn: AsyncConnection, reading_id: int):

@@ -31,8 +31,10 @@
     <div x-show="external" {{ "x-cloak" if not f.external }} class="flex items-end">
       {% if booking %}
       <p class="flex min-h-11 items-center gap-2 text-sm"><span class="badge badge-ok">gebucht</span><a class="link" href="/buchungen/{{ booking.id }}/bearbeiten?zurueck={{ ('/instandhaltung/' ~ work.id ~ '/bearbeiten') | urlencode }}">{{ booking.booked_on | day }} · {{ (booking.amount | abs) | eur2 }}</a></p>
-      {% else %}
-      <label class="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" name="book" value="1" {{ "checked" if f.book }}> als Ausgabe buchen</label>
+      {% elif work and work.booking_id %}
+      <p class="flex min-h-11 items-center text-sm"><span class="badge badge-ok">gebucht</span></p>
+      {% elif user.edits("buchungen") %}
+      <label class="flex min-h-11 items-center gap-3 text-sm" x-show="booking" x-cloak><input type="checkbox" name="book" value="1" {{ "checked" if f.book }} :disabled="!booking"> als Ausgabe buchen</label>
       {% endif %}
     </div>
   </div>
@@ -43,13 +45,13 @@
     <template x-if="invoice">
       <div class="mt-2 flex flex-wrap items-center gap-4 rounded-xl border border-line p-3 text-sm">
         <span class="text-muted">{{ icon("clip", "h-4 w-4") }}</span>
-        <a class="link min-w-0 flex-1 truncate" :href="'/dokumente?d=' + invoice.id" target="_blank" rel="noopener" x-text="invoice.name"></a>
+        <a class="link min-w-0 flex-1 truncate" :href="'/dokumente/' + invoice.id + '/datei'" target="_blank" rel="noopener" x-text="invoice.name"></a>
         <button type="button" class="btn btn-remove btn-small" title="Rechnung lösen" aria-label="Rechnung lösen" @click="invoice = null">{{ icon("trash", "h-4 w-4") }}</button>
       </div>
     </template>
     <div class="mt-3 flex flex-wrap items-end gap-4">
-      <div class="min-w-64 flex-1"><label class="field-label" for="invoice_pick">Dokument des Hauses</label><select class="input" id="invoice_pick" @change="pickInvoice($el)"><option value="" x-text="house ? 'wählen' : 'erst das Objekt wählen'">wählen</option><template x-for="d in choice.documents" :key="d.id"><option :value="d.id" x-text="d.label"></option></template></select></div>
-      <div class="min-w-64 flex-1"><label class="field-label" for="invoice_file">oder hochladen (bis {{ upload_max_mb }} MB)</label><input class="file-input" id="invoice_file" name="invoice_file" type="file"></div>
+      <div class="min-w-64 flex-1" x-show="picking"><label class="field-label" for="invoice_pick">Dokument des Hauses</label><select class="input" id="invoice_pick" @change="pickInvoice($el)"><option value="" x-text="house ? 'wählen' : 'erst das Objekt wählen'">wählen</option><template x-for="d in choice.documents" :key="d.id"><option :value="d.id" x-text="d.label"></option></template></select></div>
+      <div class="min-w-64 flex-1"><label class="field-label" for="invoice_file" x-text="picking ? 'oder hochladen (bis {{ upload_max_mb }} MB)' : 'Hochladen (bis {{ upload_max_mb }} MB)'">oder hochladen (bis {{ upload_max_mb }} MB)</label><input class="file-input" id="invoice_file" name="invoice_file" type="file"></div>
     </div>
   </div>
 
@@ -60,18 +62,18 @@
         <li class="flex flex-wrap items-center gap-3">
           <input type="hidden" name="document_ids" :value="d.id">
           <span class="text-muted">{{ icon("documents", "h-4 w-4") }}</span>
-          <a class="link min-w-0 flex-1 truncate" :href="'/dokumente?d=' + d.id" target="_blank" rel="noopener" x-text="d.name"></a>
+          <a class="link min-w-0 flex-1 truncate" :href="'/dokumente/' + d.id + '/datei'" target="_blank" rel="noopener" x-text="d.name"></a>
           <button type="button" class="btn btn-remove btn-small" title="Dokument lösen" aria-label="Dokument lösen" @click="documents = documents.filter((other) => other.id !== d.id)">{{ icon("trash", "h-4 w-4") }}</button>
         </li>
       </template>
     </ul>
     <div class="mt-3 flex flex-wrap items-end gap-4">
-      <div class="min-w-64 flex-1"><label class="field-label" for="document_pick">Dokument des Hauses</label><select class="input" id="document_pick" @change="addDocument($el)"><option value="" x-text="house ? 'wählen' : 'erst das Objekt wählen'">wählen</option><template x-for="d in choice.documents" :key="d.id"><option :value="d.id" x-text="d.label"></option></template></select></div>
-      <div class="min-w-64 flex-1"><label class="field-label" for="files">oder hochladen (je bis {{ upload_max_mb }} MB)</label><input class="file-input" id="files" name="files" type="file" multiple></div>
+      <div class="min-w-64 flex-1" x-show="picking"><label class="field-label" for="document_pick">Dokument des Hauses</label><select class="input" id="document_pick" @change="addDocument($el)"><option value="" x-text="house ? 'wählen' : 'erst das Objekt wählen'">wählen</option><template x-for="d in choice.documents" :key="d.id"><option :value="d.id" x-text="d.label"></option></template></select></div>
+      <div class="min-w-64 flex-1"><label class="field-label" for="files" x-text="picking ? 'oder hochladen (je bis {{ upload_max_mb }} MB)' : 'Hochladen (je bis {{ upload_max_mb }} MB)'">oder hochladen (je bis {{ upload_max_mb }} MB)</label><input class="file-input" id="files" name="files" type="file" multiple></div>
     </div>
   </div>
 
-  <div class="mt-6 border-t border-line pt-4">
+  <div class="mt-6 border-t border-line pt-4" x-show="picking || folders.length">
     <h2 class="heading text-lg">Verzeichnisse</h2>
     <ul class="mt-3 flex flex-col gap-2 text-sm" x-show="folders.length" x-cloak>
       <template x-for="f in folders" :key="f.root + ':' + f.folder">
@@ -83,7 +85,7 @@
         </li>
       </template>
     </ul>
-    <div class="mt-3 flex flex-wrap items-end gap-4">
+    <div class="mt-3 flex flex-wrap items-end gap-4" x-show="picking">
       <div class="min-w-64 flex-1"><label class="field-label" for="folder_pick">Ordner</label><select class="input" id="folder_pick" @change="addFolder($el)"><option value="" x-text="house ? 'wählen' : 'erst das Objekt wählen'">wählen</option><template x-for="(f, index) in choice.folders" :key="f.root + ':' + f.folder"><option :value="index" x-text="f.label"></option></template></select></div>
       <label class="flex min-h-11 items-center gap-3 text-sm" x-show="choice.more || all" x-cloak><input type="checkbox" class="switch" x-model="all"> alle Ordner</label>
     </div>

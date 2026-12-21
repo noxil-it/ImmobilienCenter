@@ -11,6 +11,8 @@ from urllib.parse import quote, unquote, urlencode
 from fastapi import Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from jinja2 import pass_context
+from markupsafe import Markup
 from pydantic import BeforeValidator
 
 from app import access, docs, estate, fmt, hints, ledger, nk, shares, works
@@ -102,17 +104,42 @@ env.globals.update({
     "energy_kinds": estate.ENERGY_KINDS, "work_kinds": works.KINDS,
 })
 
-# Seitenleiste: Gruppe -> (Schlüssel, Adresse, Beschriftung, mindestens diese Rolle)
+
+@pass_context
+def _doc_href(context, document_id: int, house_id: int | None) -> str:
+    """Verweis auf ein Dokument an einem Eintrag: mit dem Modul Dokumente am Haus des Dokuments (house_id) seine
+    Einzelheiten auf der Dokumentenseite, sonst die Datei selbst."""
+    user = context.get("user")
+    if user is not None and user.can("dokumente", house_id):
+        return f"/dokumente?d={document_id}"
+    return f"/dokumente/{document_id}/datei"
+
+
+@pass_context
+def _place(context, house_id: int | None, unit_id: int | None = None, suffix: str = "") -> str:
+    """Das Attribut href zur Seite der Wohnung (sonst des Hauses) für die Beschriftung eines Eintrags: nur mit dem
+    Modul Objekt an diesem Haus, sonst leer – der Name bleibt dann ohne Verweis stehen."""
+    user = context.get("user")
+    if user is None or house_id is None or not user.can("objekt", house_id):
+        return ""
+    return Markup('href="{}{}"').format(f"/wohnungen/{unit_id}" if unit_id else f"/haeuser/{house_id}", suffix)
+
+
+env.globals.update({"doc_href": _doc_href, "place": _place, "module_labels": access.MODULES})
+
+# Seitenleiste: Gruppe -> (Schlüssel, Adresse, Beschriftung, mindestens diese Rolle, Modul). Einen Punkt mit Modul
+# sieht, wer es an mindestens einem Haus hat.
 NAV = (
-    ("Verwaltung", (("overview", "/", "Übersicht", "leser"), ("houses", "/haeuser", "Häuser", "leser"),
-                    ("units", "/wohnungen", "Wohnungen & Mieter", "leser"),
-                    ("meters", "/zaehler", "Zähler", "leser"),
-                    ("bookings", "/buchungen", "Buchungen", "leser"),
-                    ("works", "/instandhaltung", "Instandhaltung", "leser"),
-                    ("nk", "/nebenkosten", "Nebenkosten", "leser"))),
-    ("Daten", (("documents", "/dokumente", "Dokumente", "leser"), ("stats", "/statistiken", "Statistiken", "leser"),
-               ("shares", "/speicherorte", "Speicherorte", "admin"))),
-    ("System", (("settings", "/einstellungen", "Einstellungen", "admin"),)),
+    ("Verwaltung", (("overview", "/", "Übersicht", "leser", None), ("houses", "/haeuser", "Häuser", "leser", "objekt"),
+                    ("units", "/wohnungen", "Wohnungen & Mieter", "leser", "objekt"),
+                    ("meters", "/zaehler", "Zähler", "leser", "zaehler"),
+                    ("bookings", "/buchungen", "Buchungen", "leser", "buchungen"),
+                    ("works", "/instandhaltung", "Instandhaltung", "leser", "instandhaltung"),
+                    ("nk", "/nebenkosten", "Nebenkosten", "leser", "nebenkosten"))),
+    ("Daten", (("documents", "/dokumente", "Dokumente", "leser", "dokumente"),
+               ("stats", "/statistiken", "Statistiken", "leser", "buchungen"),
+               ("shares", "/speicherorte", "Speicherorte", "admin", None))),
+    ("System", (("settings", "/einstellungen", "Einstellungen", "admin", None),)),
 )
 
 
@@ -129,11 +156,13 @@ def page_window(page: int, size: int, printing) -> tuple[int, int, int]:
 
 
 def need(role: str):
-    """Abhängigkeit einer Seite: die Sitzung eines Kontos mit mindestens dieser Rolle. Nummern aus Pfad und Adresse
-    (Haus, Wohnung, Buchung …) müssen zu den Häusern des Benutzers gehören, sonst 404 (app/access.py)."""
+    """Abhängigkeit einer Seite: die Sitzung eines Kontos mit mindestens dieser Rolle. Wer auf einzelne Häuser
+    beschränkt ist, braucht das Modul der Route an mindestens einem Haus (sonst 403), und die Nummern aus Pfad und
+    Adresse (Haus, Wohnung, Buchung …) müssen zu einem Haus gehören, an dem er es hat (sonst 404). Seiten für
+    Verwalter und alles außer GET verlangen „bearbeiten“ (app/access.py)."""
 
     async def dependency(request: Request, user=Depends(require(role))) -> Session:
-        await access.check_request(request, user.scope)
+        await access.check_request(request, user, write=role != "leser" or request.method not in ("GET", "HEAD"))
         return request.state.session
 
     dependency.house_check = role  # tests/test_haeuser_rechte.py: jede Route hängt hieran oder steht auf der Liste
@@ -158,12 +187,13 @@ async def render(request: Request, name: str, context: dict | None = None, *, se
     nav_groups, counts = [], None
     if session is not None:
         for label, entries in NAV:
-            shown = [(key, href, title) for key, href, title, role in entries if session.user.has(role)]
+            shown = [(key, href, title) for key, href, title, role, module in entries
+                     if session.user.has(role) and (module is None or session.user.can(module))]
             if shown:
                 nav_groups.append((label, shown))
         try:
             async with request.app.state.engine.connect() as conn:
-                counts = await hints.nav(conn, date.today(), scope=session.user.scope)
+                counts = await hints.nav(conn, date.today(), scope=session.user.scope, of=session.user.scope_of)
         except Exception:  # noqa: BLE001 - die Seite (auch die Fehlerseite) steht auch ohne die Zahlen
             counts = None
     values = {

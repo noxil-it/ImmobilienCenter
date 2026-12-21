@@ -1,5 +1,9 @@
 """Arbeiten: Instandhaltungsübersicht, Tätigkeitsübersicht und das gemeinsame Formular mit Rechnung, Dokumenten und
-Verzeichnissen."""
+Verzeichnissen.
+
+Modul instandhaltung. Rechnung und Dokumente einer Arbeit sind Verweise (Name und Datei); vorhandene Dokumente und
+Verzeichnisse wählen verlangt das Modul dokumente am Haus, „als Ausgabe buchen“ und der Verweis auf die Buchung das
+Modul buchungen mit „bearbeiten“."""
 
 from datetime import date
 from urllib.parse import urlsplit
@@ -7,7 +11,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from app import audit, docs, estate, fmt, ledger, works
+from app import access, audit, docs, estate, fmt, ledger, works
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
 from app.web.common import Manager, OptInt, Reader, _query, csv_response, local_target, page_window, redirect, render
@@ -29,12 +33,12 @@ def _tabs(filters: dict) -> list[tuple[str, str, str]]:
 async def _list(request: Request, session, view: str, filters: dict, page: int, printing: str, **where):
     today = date.today()
     page, size, offset = page_window(page, PAGE, printing)
-    scope = session.user.scope
+    scope = session.user.scope_of("instandhaltung")
     async with request.app.state.engine.connect() as conn:
         rows, count = await works.listing(conn, scope=scope, **where, limit=size, offset=offset)
         total = await works.summary(conn, scope=scope, **where)
         documents, folders = await works.attachments(conn, [row.id for row in rows], scope=scope)
-        houses = await estate.houses(conn, today, scope=scope)
+        houses, _ = await estate.choices(conn, today, scope=scope, tenants=access.NONE)
         years = await works.years(conn, scope=scope)
     path = BACK if view == "instandhaltung" else ALL
     return await render(request, "works.html", {
@@ -69,7 +73,8 @@ async def activities(request: Request, session: Reader, haus: OptInt = None, woh
 async def activities_export(request: Request, session: Reader, haus: OptInt = None, wohnung: OptInt = None,
                             jahr: OptInt = None, leistung: str = "", q: str = ""):
     async with request.app.state.engine.connect() as conn:
-        rows, _ = await works.listing(conn, scope=session.user.scope, house_id=haus, unit_id=wohnung, year=jahr,
+        rows, _ = await works.listing(conn, scope=session.user.scope_of("instandhaltung"), house_id=haus,
+                                      unit_id=wohnung, year=jahr,
                                       external=SOURCES.get(leistung), query=q, limit=50000)
     return csv_response(
         "Tätigkeiten.csv",
@@ -104,19 +109,22 @@ async def _form(request: Request, session, conn, *, work, values: dict, invoice,
                 back: str, error: str | None = None):
     """Das Formular. invoice: {id, name} oder None; documents: Zeilen mit id und name; folders: wie
     works.attachments sie liefert."""
-    today, scope = date.today(), session.user.scope
-    houses = await estate.houses(conn, today, scope=scope)
-    units = await estate.units(conn, today, scope=scope)
+    today, user = date.today(), session.user
+    houses, units = await estate.choices(conn, today, scope=user.scope_of("instandhaltung", write=True),
+                                         tenants=user.scope_of("objekt"))
     targets = {f"h:{house.id}": house.id for house in houses} | {f"u:{unit.id}": unit.house_id for unit in units}
-    booking = (await ledger.booking(conn, work.booking_id, scope=scope)
+    # die Buchung zur Arbeit: nur für den, der an dem Haus Buchungen bearbeitet
+    booking = (await ledger.booking(conn, work.booking_id, scope=user.scope_of("buchungen", write=True))
                if work is not None and work.booking_id else None)
     state = {"target": str(values.get("target") or ""), "external": bool(values.get("external")),
              "invoice": invoice,
              "documents": [{"id": row.id, "name": row.name} for row in documents], "folders": folders,
-             "houses": targets, "url": "/instandhaltung/auswahl"}
+             "houses": targets, "url": "/instandhaltung/auswahl",
+             # Häuser, an denen vorhandene Dokumente und Ordner zur Wahl stehen bzw. sich die Arbeit buchen lässt
+             "library": sorted(house.id for house in houses if user.can("dokumente", house.id)),
+             "bookable": sorted(house.id for house in houses if user.edits("buchungen", house.id))}
     return await render(request, "work_form.html", {
-        "houses": houses, "units_by_house": {house.id: [unit for unit in units if unit.house_id == house.id]
-                                             for house in houses},
+        "houses": houses, "units_by_house": estate.by_house(houses, units),
         "work": work, "f": values, "state": state, "booking": booking, "back": back, "error": error,
         "upload_max_mb": request.app.state.settings.upload_max_mb},
         session=session, active="works", status_code=422 if error else 200)
@@ -136,25 +144,45 @@ async def work_new(request: Request, session: Manager, haus: OptInt = None, wohn
 
 @router.get("/instandhaltung/auswahl")
 async def work_choices(request: Request, session: Manager, haus: OptInt = None, alle: str = ""):
-    """Was sich einer Arbeit an diesem Haus zuordnen lässt: seine Dokumente und die Ordner der Speicherorte."""
-    if haus is None:
+    """Was sich einer Arbeit an diesem Haus zuordnen lässt: seine Dokumente und die Ordner der Speicherorte. Beides
+    gehört zum Modul Dokumente; wer es an dem Haus nicht hat, bekommt nichts zur Wahl."""
+    library = session.user.scope_of("dokumente")
+    if haus is None or not library.allows(haus):
         return JSONResponse({"documents": [], "folders": [], "more": False})
     async with request.app.state.engine.connect() as conn:
-        picks = await docs.pick_list(conn, haus, limit=PICKS, scope=session.user.scope)
-        chosen = await works.folder_choices(conn, haus, scope=session.user.scope, everything=bool(alle))
+        picks = await docs.pick_list(conn, haus, limit=PICKS, scope=library)
+        chosen = await works.folder_choices(conn, haus, scope=library, everything=bool(alle))
     return JSONResponse({"documents": [
         {"id": row.id, "name": row.name, "label": " · ".join(part for part in (
             row.name, fmt.day(row.doc_date) if row.doc_date else "", row.unit_label or "") if part)}
         for row in picks], **chosen})
 
 
-@router.get("/instandhaltung/{work_id}/bearbeiten")
-async def work_edit(request: Request, session: Manager, work_id: int, zurueck: str = ""):
+@router.get("/instandhaltung/{work_id}")
+async def work_page(request: Request, session: Reader, work_id: int, zurueck: str = ""):
+    """Eine Arbeit mit allem, was dazu abgelegt ist: Rechnung, Dokumente, Verzeichnisse."""
+    scope = session.user.scope_of("instandhaltung")
     async with request.app.state.engine.connect() as conn:
-        row = await works.get(conn, work_id, scope=session.user.scope)
+        row = await works.get(conn, work_id, scope=scope)
         if row is None:
             raise HTTPException(404, "Diesen Eintrag gibt es nicht.")
-        documents, folders = await works.attachments(conn, [work_id], scope=session.user.scope)
+        documents, folders = await works.attachments(conn, [work_id], scope=scope)
+    back = local_target(zurueck, BACK if row.kind in works.BUILDING else ALL)
+    return await render(request, "work.html", {
+        "work": row, "documents": documents.get(work_id, []), "folders": folders.get(work_id, []), "back": back,
+        "here": f"/instandhaltung/{work_id}" + _query({"zurueck": zurueck and back}).rstrip("?"),
+        "back_label": {BACK: "Instandhaltung", ALL: "Tätigkeiten"}.get(urlsplit(back).path, "Zurück")},
+        session=session, active="works")
+
+
+@router.get("/instandhaltung/{work_id}/bearbeiten")
+async def work_edit(request: Request, session: Manager, work_id: int, zurueck: str = ""):
+    scope = session.user.scope_of("instandhaltung", write=True)
+    async with request.app.state.engine.connect() as conn:
+        row = await works.get(conn, work_id, scope=scope)
+        if row is None:
+            raise HTTPException(404, "Diesen Eintrag gibt es nicht.")
+        documents, folders = await works.attachments(conn, [work_id], scope=scope)
         # eine Rechnung, die der Benutzer nicht sehen darf, steht nicht im Formular; works.save behält sie
         invoice = {"id": row.invoice_id, "name": row.invoice_name} if row.invoice_name is not None else None
         rate = await works.default_rate(conn)
@@ -192,7 +220,7 @@ async def _save(request: Request, session, work_id: int | None):
     request.state.audit_details = audit.field_details(
         [(name, value) for name, value in form.multi_items() if isinstance(value, str)]
         + [("datei", item.filename) for item in ([invoice_file] if invoice_file else []) + files])
-    booked, scope = False, session.user.scope
+    booked, scope = False, session.user.scope_of("instandhaltung", write=True)
     async with state.engine.begin() as conn:
         existing = await works.get(conn, work_id, scope=scope) if work_id else None
         if work_id and existing is None:
@@ -223,18 +251,20 @@ async def _save(request: Request, session, work_id: int | None):
                     await works.set_invoice(conn, saved, await docs.store(
                         conn, state.settings.upload_dir, scope=scope, name=invoice_file.filename, data=invoice_data,
                         house_id=row.house_id, unit_id=row.unit_id, category="rechnung", user_id=session.user.id),
-                        scope=scope)
+                        scope=scope, linked=True)
                 uploaded = [await docs.store(conn, state.settings.upload_dir, scope=scope, name=name, data=data,
                                              house_id=row.house_id, unit_id=row.unit_id, category=None,
                                              user_id=session.user.id) for name, data in more if data]
                 if uploaded:
-                    await works.add_documents(conn, saved, uploaded, scope=scope)
-                if book:
-                    await works.book(conn, saved, session.user.id, scope=scope)
+                    await works.add_documents(conn, saved, uploaded, scope=scope, linked=True)
+                if book:  # eine Buchung anlegen: Modul Buchungen mit „bearbeiten“ an diesem Haus, sonst 404
+                    ledger_scope = session.user.scope_of("buchungen", write=True)
+                    ledger_scope.check(row.house_id)
+                    await works.book(conn, saved, session.user.id, scope=ledger_scope)
                     booked = True
         except (Invalid, ValueError) as exc:
             message = str(exc) if isinstance(exc, Invalid) else "Bitte die Eingaben prüfen (Betrag oder Datum nicht lesbar)."
-            roots = {root["key"]: root["name"] for root in await docs.roots(conn, scope=scope)}
+            roots = {root["key"]: root["name"] for root in await docs.roots(conn, scope=scope.documents)}
             raw_invoice = str(form.get("invoice_id") or "")
             invoice = (await works.documents_by_id(conn, [int(raw_invoice)], scope=scope)
                        if raw_invoice.isdigit() else [])
@@ -265,8 +295,11 @@ async def work_update(request: Request, session: Manager, work_id: int):
 async def work_delete(request: Request, session: Manager, work_id: int):
     form = await request.form()
     async with request.app.state.engine.begin() as conn:
-        row = await works.get(conn, work_id, scope=session.user.scope)
+        row = await works.get(conn, work_id, scope=session.user.scope_of("instandhaltung", write=True))
         await works.delete(conn, work_id)
     request.state.audit_details = audit.field_details(
         [("eintrag", f"{fmt.day(row.done_on)} {row.title}"), ("haus", row.house_name)]) if row else ""
-    return redirect(local_target(str(form.get("back") or ""), BACK), ok="Der Eintrag ist gelöscht.")
+    back = local_target(str(form.get("back") or ""), BACK)
+    if urlsplit(back).path == f"/instandhaltung/{work_id}":  # die Seite des Eintrags gibt es nicht mehr
+        back = BACK if row is None or row.kind in works.BUILDING else ALL
+    return redirect(back, ok="Der Eintrag ist gelöscht.")

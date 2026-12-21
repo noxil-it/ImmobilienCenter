@@ -32,11 +32,12 @@ def short_eur(value: float) -> str:
     return fmt.number(Decimal(str(value)), 0) + " €"
 
 
-def bars(groups: list[tuple[str, str, list]], series: list[str]) -> dict:
-    """groups: [(kurze Beschriftung, lange Beschriftung, [Wert je Reihe])]. Liefert Skala, Nulllinie und je Säule
-    Höhe und Lage in Prozent der Zeichenfläche."""
+def bars(groups: list[tuple], series: list[str]) -> dict:
+    """groups: [(kurze Beschriftung, lange Beschriftung, [Wert je Reihe])], wahlweise mit einer Adresse als viertem
+    Teil: Dann führt ein Klick auf die Gruppe dorthin. Liefert Skala, Nulllinie und je Säule Höhe und Lage in Prozent
+    der Zeichenfläche."""
     series = series[:MAX_SERIES]
-    values = [float(value) for _, _, row in groups for value in row[:MAX_SERIES]]
+    values = [float(value) for group in groups for value in group[2][:MAX_SERIES]]
     high, low = max([0.0, *values]), min([0.0, *values])
     step = _step(high - low)
     top = math.ceil(high / step) * step or step
@@ -49,13 +50,13 @@ def bars(groups: list[tuple[str, str, list]], series: list[str]) -> dict:
         current += step
     zero = round((0 - bottom) / span * 100, 2)
     out = []
-    for label, title, row in groups:
+    for label, title, row, *link in groups:
         marks = []
         for index, value in enumerate(row[:MAX_SERIES]):
             number = float(value)
             marks.append({"s": index + 1, "h": round(abs(number) / span * 100, 2), "neg": number < 0,
                           "text": fmt.eur(value), "name": series[index]})
-        out.append({"label": label, "title": title, "bars": marks})
+        out.append({"label": label, "title": title, "bars": marks, "href": link[0] if link else ""})
     return {"series": [{"s": index + 1, "name": name} for index, name in enumerate(series)], "groups": out,
             "ticks": ticks, "zero": zero, "empty": not any(values)}
 

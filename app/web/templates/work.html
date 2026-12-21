@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}{{ work.title }}{% endblock %}
+{% block content %}
+{% set can = user.edits("instandhaltung", work.house_id) %}
+{% set count = documents | length + (1 if work.invoice_name is not none else 0) %}
+<header class="page-head">
+  <div class="min-w-0">
+    <p class="text-sm text-muted"><a class="link" href="{{ back }}">{{ back_label }}</a> › <a class="link" {{ place(work.house_id, work.unit_id) }}>{{ work.house_name }}{% if work.unit_label %} · {{ work.unit_label }}{% endif %}</a></p>
+    <h1 class="page-title mt-2 [overflow-wrap:anywhere]">{{ work.title }}</h1>
+    <p class="page-sub">{{ work.done_on | day }} · {{ work_kinds[work.kind] }} · {{ "Fremdleistung" if work.external else "Eigenleistung" }}</p>
+  </div>
+  <div class="flex flex-wrap items-center gap-3">
+    {% if work.external and not work.invoice_id %}<span class="badge badge-warn">Rechnung fehlt</span>{% endif %}
+    {% if can %}<a class="btn btn-quiet" href="/instandhaltung/{{ work.id }}/bearbeiten?zurueck={{ here | urlencode }}">Bearbeiten</a>{% endif %}
+  </div>
+</header>
+<div class="mt-6 grid gap-5 xl:grid-cols-3">
+  <section class="card p-6 xl:col-span-2">
+    <h2 class="heading text-lg">Dokumente{% if count %} <span class="font-normal text-muted">{{ count }}</span>{% endif %}</h2>
+    {% if count %}
+    <ul class="mt-3 divide-y divide-line">
+      {% if work.invoice_name is not none %}
+      <li class="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5">
+        <a class="row-link inline-flex min-w-0 flex-1 items-center gap-3 max-sm:basis-full" href="/dokumente/{{ work.invoice_id }}/datei" target="_blank" rel="noopener"><span class="ext">{{ work.invoice_ext | ext }}</span><span class="[overflow-wrap:anywhere]">{{ work.invoice_name }}</span></a>
+        <span class="badge badge-off">Rechnung</span>
+        {% if user.can("dokumente", work.invoice_house_id) %}<a class="link text-sm" href="/dokumente?d={{ work.invoice_id }}">Einzelheiten</a>{% endif %}
+      </li>
+      {% endif %}
+      {% for d in documents %}
+      <li class="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5">
+        <a class="row-link inline-flex min-w-0 flex-1 items-center gap-3 max-sm:basis-full" href="/dokumente/{{ d.id }}/datei" target="_blank" rel="noopener"><span class="ext">{{ d.ext | ext }}</span><span class="[overflow-wrap:anywhere]">{{ d.name }}</span></a>
+        {% if user.can("dokumente", d.house_id) %}<a class="link text-sm" href="/dokumente?d={{ d.id }}">Einzelheiten</a>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty mt-3">Keine Dokumente hinterlegt.</p>
+    {% endif %}
+    {% if folders %}
+    <h2 class="heading mt-6 text-lg">Verzeichnisse</h2>
+    <ul class="mt-3 divide-y divide-line">
+      {% for f in folders %}
+      <li class="py-2.5"><a class="row-link inline-flex items-center gap-3" href="/dokumente{{ query({'ort': f.root, 'pfad': f.folder}) }}">{{ icon("folder", "h-5 w-5 shrink-0 text-muted") }}<span class="[overflow-wrap:anywhere]">{{ f.label }}</span></a></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+  <section class="card p-6">
+    <h2 class="heading text-lg">Arbeit</h2>
+    <dl class="facts mt-2">
+      <div><dt>Datum</dt><dd>{{ work.done_on | day }}</dd></div>
+      <div><dt>Objekt</dt><dd><a class="hover:underline" {{ place(work.house_id, work.unit_id) }}>{{ work.house_name }}{% if work.unit_label %} · {{ work.unit_label }}{% endif %}</a></dd></div>
+      <div><dt>Art</dt><dd>{{ work_kinds[work.kind] }}</dd></div>
+      <div><dt>{{ "Firma" if work.external else "Ausgeführt von" }}</dt><dd>{{ work.party or "–" }}</dd></div>
+      {% if work.external %}
+      <div><dt>Rechnungsbetrag</dt><dd>{{ work.cost | eur2 }}</dd></div>
+      <div><dt>Als Ausgabe</dt><dd>{% if work.booking_id and user.edits("buchungen", work.house_id) %}<a class="link" href="/buchungen/{{ work.booking_id }}/bearbeiten?zurueck={{ here | urlencode }}">gebucht</a>{% else %}{{ "gebucht" if work.booking_id else "nicht gebucht" }}{% endif %}</dd></div>
+      {% else %}
+      <div><dt>Dauer</dt><dd>{{ (work.hours | hours) ~ " Std." if work.hours is not none else "–" }}</dd></div>
+      <div><dt>Stundensatz</dt><dd>{{ work.rate | eur2 }}</dd></div>
+      <div><dt>Betrag</dt><dd>{{ work.cost | eur2 }}</dd></div>
+      {% endif %}
+    </dl>
+  </section>
+</div>
+{% if work.note %}
+<section class="card mt-5 p-6">
+  <h2 class="heading text-lg">Notiz</h2>
+  <p class="mt-3 max-w-prose text-sm whitespace-pre-line [overflow-wrap:anywhere]">{{ work.note }}</p>
+</section>
+{% endif %}
+{% endblock %}

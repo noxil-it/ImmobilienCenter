@@ -11,7 +11,7 @@ eigenen Server.
 | Übersicht | Einnahmen, Ausgaben und Ergebnis im gewählten Zeitraum (zwölf Monate, jedes Jahr seit dem ersten mit Daten oder gesamt; ebenso bei Häusern, Wohnungen und Statistiken), Belegung, Verlauf je Monat oder Jahr, Fristen und Hinweise |
 | Häuser | Kennzahlen je Haus, Wohnungen mit Mieter, Miete je m², Mietdauer und Ergebnis; Gewinn und Verlust je Jahr; Stammdaten (Grundbuch, Grundsteuer, Energieausweis, Heizung), Eigentümer und Vermieter im Zeitverlauf |
 | Wohnungen & Mieter | Mietvertrag auf einen Blick (Miete mit weiteren Bestandteilen, Vorauszahlungen, Kaution, Kündigung, Rechtsstreit), Personen und Personenzahl im Verlauf, Mietanpassungen, Zahlungen, Abrechnungen und Dokumente der Wohnung; Garagen und Stellplätze als Nebenobjekt |
-| Instandhaltung | Verzeichnis der Arbeiten je Haus und Wohnung: Instandhaltungsübersicht (wann wurde was gemacht, mit zugeordneten Dokumenten und Verzeichnissen) und Tätigkeitsübersicht (Dauer, Stundensatz, Betrag; Fremdleistungen mit Rechnung, auf Wunsch gleich als Ausgabe gebucht), Export als CSV |
+| Instandhaltung | Verzeichnis der Arbeiten je Haus und Wohnung: Instandhaltungsübersicht (wann wurde was gemacht, mit zugeordneten Dokumenten und Verzeichnissen) und Tätigkeitsübersicht (Dauer, Stundensatz, Betrag; Fremdleistungen mit Rechnung, auf Wunsch gleich als Ausgabe gebucht), je Arbeit eine Seite mit ihren Unterlagen, Export als CSV |
 | Drucken | Jede Seite als Bericht: Knopf „Drucken“ oben, Querformat mit Berichtskopf (Stand, Benutzer, Filter) und Seitenzahl; lange Listen vollständig |
 | Zähler | Zähler je Haus und Wohnung mit Eichfrist, Zählerwechsel in einem Schritt (auch ohne bekanntes Datum, mit Beleg) oder nachträglich über „Vorgänger zuweisen“, Zählerstände einzeln, als Ableseliste oder als Tabelle „Zähler × Datum“ importiert, Stände und Verbräuche der Jahre im Überblick, Export als CSV |
 | Buchungen | Mieten (aufgeteilt in Kaltmiete und Vorauszahlungen), Betriebskosten, Instandhaltung, Modernisierung, Reparaturen, Verwaltung; Beleg an der Buchung; Abrechnungsjahr bei Betriebskosten, Gutschriften und Rückzahlungen; ein Beleg auf mehrere Kostenarten, mehrere Belege je Buchung; Import aus CSV (eigene Liste oder Kontoauszug) und Export als CSV |
@@ -29,8 +29,10 @@ und zählen nicht mit.
 
 **Rollen:** Leser sehen alles, Verwalter pflegen Daten, Administratoren verwalten zusätzlich Speicherorte, Benutzer und
 Stammdaten und dürfen Häuser, Wohnungen und Verträge löschen.
-Leser und Verwalter lassen sich auf einzelne Häuser beschränken (Einstellungen → Benutzer → „Zugriff auf Häuser“);
-sie sehen und ändern dann nur, was zu diesen Häusern gehört.
+Leser und Verwalter lassen sich auf einzelne Häuser beschränken (Einstellungen → Benutzer → „Zugriff auf Häuser“)
+und dort je Modul auf „lesen“ oder „bearbeiten“: Objekt, Buchungen, Nebenkosten, Zähler, Dokumente, Instandhaltung.
+Sie sehen und ändern dann nur, was zu diesen Häusern und Modulen gehört; Dokumente außerhalb des Moduls Dokumente
+öffnen sie nur, wenn sie an einem Eintrag hängen, den sie lesen dürfen.
 
 ## Aufbau
 

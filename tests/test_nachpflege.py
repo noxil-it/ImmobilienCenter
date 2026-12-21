@@ -178,7 +178,7 @@ async def test_mieten_erst_ab_auswertung_ab(engine, tmp_path):
             rows = (await conn.execute(text("SELECT rent_month, auto FROM bookings ORDER BY rent_month"))).all()
             assert [(r.rent_month, r.auto) for r in rows[:2]] == [(date(start.year, 3, 1), False), (since, True)]
             from app import rents
-            assert await rents.unpaid_count(conn, scope=access.ALL) == 0 and await rents.unpaid(conn, today, scope=access.ALL) == []
+            assert await rents.unpaid_count(conn, scope=access.ALL) == 0 and await rents.unpaid(conn, today, scope=access.ALL, tenants=access.ALL) == []
         assert (await client.form("/haeuser/1/bearbeiten", {"name": "Testweg 1"})).status_code == 303
     async with engine.connect() as conn:
         # ohne Datum wieder ab Mietbeginn; der gekennzeichnete Monat bleibt offen

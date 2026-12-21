@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import text
 
-from app import audit, fmt, stammdaten, works
+from app import access, audit, fmt, stammdaten, works
 from app.auth.deps import csrf_protect
 from app.auth.service import (
     LAST_ADMIN_MESSAGE,
@@ -18,6 +18,7 @@ from app.web.common import Admin, redirect, render
 
 router = APIRouter(include_in_schema=False)
 TABS = (("stammdaten", "/einstellungen", "Stammdaten"), ("benutzer", "/einstellungen?tab=benutzer", "Benutzer"))
+LEVELS = {"": "–", "r": "lesen", "w": "bearbeiten"}  # Stufe eines Moduls an einem Haus
 
 
 @router.get("/einstellungen")
@@ -28,12 +29,19 @@ async def page(request: Request, session: Admin, tab: str = "stammdaten"):
         work_rate = await works.default_rate(conn)
         users = (await conn.execute(text(
             "SELECT u.id, u.username, u.display_name, u.email, u.role, u.active, u.last_login_at, u.all_houses, "
-            "ARRAY(SELECT h.house_id FROM user_houses h WHERE h.user_id = u.id) AS houses "
-            "FROM users u ORDER BY u.username"))).all()
+            "ARRAY(SELECT DISTINCT h.house_id FROM user_houses h WHERE h.user_id = u.id) AS houses "
+            "FROM users u ORDER BY u.username, u.id"))).all()
         houses = (await conn.execute(text("SELECT id, name FROM houses ORDER BY name, id"))).all()
+        stored = (await conn.execute(text("SELECT user_id, house_id, module, write FROM user_houses"))).all()
+    # Benutzer -> Haus -> Modul -> Stufe ("" kein Recht, "r" lesen, "w" bearbeiten); die Rolle Leser reicht bis "r"
+    levels = {u.id: {str(h.id): dict.fromkeys(access.MODULES, "") for h in houses} for u in users}
+    roles = {u.id: u.role for u in users}
+    for row in stored:
+        if row.user_id in levels and str(row.house_id) in levels[row.user_id]:
+            levels[row.user_id][str(row.house_id)][row.module] = "w" if row.write and roles[row.user_id] != "leser" else "r"
     return await render(request, "settings.html", {
         "tab": tab, "tabs": TABS, "sender": sender, "sender_fields": stammdaten.SENDER_FIELDS, "users": users,
-        "work_rate": work_rate, "houses": houses,
+        "work_rate": work_rate, "houses": houses, "levels": levels, "level_labels": LEVELS,
         "min_length": request.app.state.settings.password_min_length}, session=session, active="settings")
 
 
@@ -102,25 +110,48 @@ async def user_update(request: Request, session: Admin, user_id: int):
 
 @router.post("/einstellungen/benutzer/{user_id}/haeuser", dependencies=[Depends(csrf_protect)])
 async def user_houses(request: Request, session: Admin, user_id: int):
-    """Auf welche Häuser der Benutzer zugreift: alle oder nur die angekreuzten (ohne Kreuz: keins). Die Kreuze
-    bleiben auch bei „alle Häuser“ gespeichert. Für Administratoren ohne Wirkung, sie sehen immer alles."""
+    """Auf welche Häuser der Benutzer zugreift: alle oder je Haus und Modul eine Stufe (Felder r_<Haus>_<Modul>:
+    „r“ lesen, „w“ bearbeiten, sonst kein Recht). Ein Haus ohne ein einziges Recht ist nicht zugewiesen. Bei der
+    Rolle Leser wird aus „bearbeiten“ „lesen“. Die Stufen bleiben auch bei „alle Häuser“ gespeichert. Für
+    Administratoren ohne Wirkung, sie sehen immer alles."""
     form = await request.form()
     everything = bool(form.get("all_houses"))
-    wanted = sorted({int(value) for value in form.getlist("house") if isinstance(value, str) and value.isdigit()})
+    wanted: dict[tuple[int, str], bool] = {}
+    for key, value in form.multi_items():
+        prefix, _, rest = key.partition("_")
+        number, _, module = rest.partition("_")
+        if prefix == "r" and number.isdigit() and module in access.MODULES and value in ("r", "w"):
+            wanted[int(number), module] = value == "w"
     async with request.app.state.engine.begin() as conn:
-        username = (await conn.execute(text("UPDATE users SET all_houses = :all WHERE id = :id RETURNING username"),
-                                       {"all": everything, "id": user_id})).scalar_one_or_none()
-        if username is None:
+        found = (await conn.execute(text("UPDATE users SET all_houses = :all WHERE id = :id RETURNING username, role"),
+                                    {"all": everything, "id": user_id})).one_or_none()
+        if found is None:
             raise HTTPException(404, "Diesen Benutzer gibt es nicht.")
         await conn.execute(text("DELETE FROM user_houses WHERE user_id = :id"), {"id": user_id})
-        names = (await conn.execute(text(
-            "WITH added AS (INSERT INTO user_houses (user_id, house_id) SELECT :id, h.id FROM houses h "
-            "WHERE h.id = ANY(:houses) RETURNING house_id) "
-            "SELECT h.name FROM houses h JOIN added a ON a.house_id = h.id ORDER BY h.name"),
-            {"id": user_id, "houses": wanted})).scalars().all()
+        names = dict((await conn.execute(text("SELECT id, name FROM houses WHERE id = ANY(:ids) ORDER BY name, id"),
+                                         {"ids": sorted({house for house, _ in wanted})})).all())
+        rows = [{"u": user_id, "h": house, "m": module, "w": write and found.role != "leser"}
+                for (house, module), write in sorted(wanted.items()) if house in names]
+        if rows:
+            await conn.execute(text(
+                "INSERT INTO user_houses (user_id, house_id, module, write) VALUES (:u, :h, :m, :w)"), rows)
     request.state.audit_details = audit.field_details(
-        [("Benutzer", username), ("Häuser", "alle" if everything else (", ".join(names) or "keins"))])
+        [("Benutzer", found.username),
+         *(("Häuser", part) for part in (["alle"] if everything else (_rights_text(names, rows) or ["keins"])))])
     return redirect("/einstellungen?tab=benutzer", ok="Die Häuser des Benutzers sind gespeichert.")
+
+
+def _rights_text(names: dict, rows: list[dict]) -> list[str]:
+    """Für das Protokoll, je Haus: „Haus A (alles bearbeiten)“, „Haus B (Zähler lesen, Dokumente bearbeiten)“."""
+    parts = []
+    for house, name in names.items():
+        own = {row["m"]: LEVELS["w" if row["w"] else "r"] for row in rows if row["h"] == house}
+        if len(own) == len(access.MODULES) and len(set(own.values())) == 1:
+            parts.append(f"{name} (alles {next(iter(own.values()))})")
+        elif own:
+            listed = ", ".join(f"{label} {own[key]}" for key, label in access.MODULES.items() if key in own)
+            parts.append(f"{name} ({listed})")
+    return parts
 
 
 @router.post("/einstellungen/benutzer/{user_id}/loeschen", dependencies=[Depends(csrf_protect)])

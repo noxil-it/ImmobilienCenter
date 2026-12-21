@@ -1136,6 +1136,14 @@ document.addEventListener("alpine:init", () => {
     get house() {
       return config.houses[this.target] || 0;
     },
+    // vorhandene Dokumente und Ordner wählen: nur an Häusern mit dem Modul Dokumente (ohne Liste: an allen)
+    get picking() {
+      return !config.library || config.library.includes(this.house);
+    },
+    // als Ausgabe buchen: nur an Häusern, an denen der Benutzer Buchungen bearbeitet
+    get booking() {
+      return !config.bookable || config.bookable.includes(this.house);
+    },
     async load() {
       const serial = ++this.serial;
       let found = { documents: [], folders: [], more: false };

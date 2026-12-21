@@ -17,7 +17,7 @@
 </li>
 {% endmacro %}
 {% block content %}
-{% set can = user.has("verwalter") %}
+{% set can = user.edits("dokumente") %}
 {% set base = browse.nav if browse else filters %}
 <header class="page-head">
   <div>
@@ -160,8 +160,8 @@
     {% endif %}
     <dl class="facts mt-4">
       <div><dt>Art</dt><dd>{{ doc_category.get(selected.category, selected.category) }}</dd></div>
-      <div><dt>Haus</dt><dd>{% if selected.house_id %}<a class="link" href="/haeuser/{{ selected.house_id }}">{{ selected.house_name }}</a>{% else %}–{% endif %}</dd></div>
-      <div><dt>Wohnung</dt><dd>{% if selected.unit_id %}<a class="link" href="/wohnungen/{{ selected.unit_id }}">{{ selected.unit_label }}</a>{% if selected.lease_tenant or selected.tenant %} · {{ selected.lease_tenant or selected.tenant }}{% endif %}{% else %}–{% endif %}</dd></div>
+      <div><dt>Haus</dt><dd>{% if selected.house_id %}<a class="link" {{ place(selected.house_id) }}>{{ selected.house_name }}</a>{% else %}–{% endif %}</dd></div>
+      <div><dt>Wohnung</dt><dd>{% if selected.unit_id %}<a class="link" {{ place(selected.house_id, selected.unit_id) }}>{{ selected.unit_label }}</a>{% if selected.lease_tenant or selected.tenant %} · {{ selected.lease_tenant or selected.tenant }}{% endif %}{% else %}–{% endif %}</dd></div>
       <div><dt>Datum</dt><dd>{{ (selected.doc_date or selected.mtime) | day }}</dd></div>
       <div><dt>Umfang</dt><dd>{% if selected.pages %}{{ selected.pages }} {{ "Seite" if selected.pages == 1 else "Seiten" }} · {% endif %}{{ selected.size_bytes | filesize }}</dd></div>
       <div><dt>Stand</dt><dd>{{ doc_states[selected.state] }}{% if selected.error %} · {{ selected.error }}{% endif %}</dd></div>
@@ -172,9 +172,9 @@
     <div class="mt-5 flex flex-wrap gap-3">
       <a class="btn btn-primary" href="/dokumente/{{ selected.id }}/datei" target="_blank" rel="noopener">{{ icon("open", "h-4 w-4") }}Öffnen</a>
       <a class="btn btn-quiet" href="/dokumente/{{ selected.id }}/datei?laden=1">{{ icon("download", "h-4 w-4") }}Laden</a>
-      {% if can and not bookings %}<a class="btn btn-quiet" href="/buchungen/neu?beleg={{ selected.id }}&zurueck={{ back | urlencode }}">Als Beleg buchen</a>{% endif %}
+      {% if not bookings and user.edits("buchungen", selected.house_id) %}<a class="btn btn-quiet" href="/buchungen/neu?beleg={{ selected.id }}&zurueck={{ back | urlencode }}">Als Beleg buchen</a>{% endif %}
     </div>
-    {% if can and not bookings and selected.category in ("rechnung", "bescheid") %}
+    {% if user.edits("dokumente", selected.house_id) and not bookings and selected.category in ("rechnung", "bescheid") %}
     <form method="post" action="/dokumente/{{ selected.id }}/nicht-buchen" class="mt-5 flex flex-wrap items-end gap-3 border-t border-line pt-4">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="back" value="{{ back }}">
       {% if selected.no_booking is none %}
@@ -185,12 +185,12 @@
       {% endif %}
     </form>
     {% endif %}
-    {% if can %}
+    {% if user.edits("dokumente", selected.house_id) %}
     <details class="mt-5 border-t border-line pt-4" {{ "open" if not selected.house_id }}>
       <summary class="cursor-pointer text-sm font-medium">Neu zuordnen</summary>
       <form method="post" action="/dokumente/{{ selected.id }}/zuordnen" class="mt-4 grid gap-3">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="back" value="{{ back }}">
-        <div><label class="field-label" for="doc-target">Haus oder Wohnung</label>{{ target_select(houses, units_by_house, ("u:" ~ selected.unit_id) if selected.unit_id else (("h:" ~ selected.house_id) if selected.house_id else ""), id="doc-target", blank="" if user.limited else "Keine Zuordnung") }}</div>
+        <div><label class="field-label" for="doc-target">Haus oder Wohnung</label>{{ target_select(targets, units_by_house, ("u:" ~ selected.unit_id) if selected.unit_id else (("h:" ~ selected.house_id) if selected.house_id else ""), id="doc-target", blank="" if user.limited else "Keine Zuordnung") }}</div>
         {% if leases %}<div><label class="field-label" for="doc-lease">Mietverhältnis</label><select class="input" id="doc-lease" name="lease_id"><option value="">–</option>{% for l in leases %}<option value="{{ l.id }}" {{ "selected" if selected.lease_id == l.id }}>{{ l.label }} · {{ l.tenant }} ({{ "bis" if l.start_unknown else l.start_on.year ~ "–" }}{{ l.end_on.year if l.end_on else "" }})</option>{% endfor %}</select></div>{% endif %}
         <div class="grid grid-cols-2 gap-3">
           <div><label class="field-label" for="doc-category">Art</label><select class="input" id="doc-category" name="category">{% for key, label in doc_category.items() %}<option value="{{ key }}" {{ "selected" if selected.category == key }}>{{ label }}</option>{% endfor %}</select></div>
@@ -198,7 +198,7 @@
         </div>
         <div class="flex flex-wrap gap-3">
           <button type="submit" class="btn btn-quiet">Zuordnung speichern</button>
-          <a class="btn btn-quiet" href="/fristen?dokument={{ selected.id }}#neu">Frist dazu</a>
+          {% if user.edits("objekt", selected.house_id) %}<a class="btn btn-quiet" href="/fristen?dokument={{ selected.id }}#neu">Frist dazu</a>{% endif %}
           <button type="submit" formaction="/dokumente/{{ selected.id }}/neu-lesen" class="btn btn-quiet" title="Text neu lesen">{{ icon("refresh", "h-4 w-4") }}Neu lesen</button>
           {% if selected.share_id is none %}<button type="submit" formaction="/dokumente/{{ selected.id }}/loeschen" class="btn btn-remove" data-frage="„{{ selected.name }}“ löschen?">Löschen</button>{% endif %}
         </div>
@@ -215,7 +215,7 @@
   <h2 class="heading text-lg">Dokumente hochladen</h2>
   <div class="mt-4 flex flex-wrap items-end gap-4">
     <div class="min-w-64 flex-1"><label class="field-label" for="files">Dateien (je bis {{ upload_max_mb }} MB)</label><input class="file-input" id="files" name="files" type="file" multiple required></div>
-    <div class="min-w-56"><label class="field-label" for="up-target">Haus oder Wohnung</label>{{ target_select(houses, units_by_house, "", id="up-target", blank="Haus oder Wohnung wählen" if user.limited else "Automatisch erkennen") }}</div>
+    <div class="min-w-56"><label class="field-label" for="up-target">Haus oder Wohnung</label>{{ target_select(targets, units_by_house, "", id="up-target", blank="Haus oder Wohnung wählen" if user.limited else "Automatisch erkennen") }}</div>
     <div class="min-w-48"><label class="field-label" for="up-category">Art</label><select class="input" id="up-category" name="category"><option value="">Automatisch erkennen</option>{% for key, label in doc_category.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></div>
     <button type="submit" class="btn btn-primary">Hochladen</button>
   </div>

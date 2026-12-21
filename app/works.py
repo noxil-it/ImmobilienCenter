@@ -34,7 +34,7 @@ FOLDER_CHOICES = 1500  # so viele Ordner bietet die Auswahl höchstens an
 
 COST = "CASE WHEN w.external THEN w.amount ELSE round(w.hours * w.rate, 2) END"
 COLUMNS = (f"w.*, {COST} AS cost, h.name AS house_name, u.label AS unit_label, d.name AS invoice_name, "
-           "d.ext AS invoice_ext")
+           "d.ext AS invoice_ext, d.house_id AS invoice_house_id")
 
 
 def _from(scope: Scope, params: dict) -> str:
@@ -200,24 +200,24 @@ def folder_entry(root: str, folder: str, root_name: str | None) -> dict:
 async def attachments(conn: AsyncConnection, work_ids: list[int], *,
                       scope: Scope) -> tuple[dict[int, list], dict[int, list[dict]]]:
     """Weitere Dokumente und Verzeichnisse der genannten Einträge, je Eintrag. Wer nur einzelne Häuser hat, bekommt
-    die Dokumente seiner Häuser und die Verzeichnisse, in denen solche liegen."""
+    die Dokumente seiner Häuser und – mit dem Modul Dokumente – die Verzeichnisse, in denen solche liegen."""
     documents: dict[int, list] = {}
     folders: dict[int, list[dict]] = {}
     if not work_ids:
         return documents, folders
     params: dict = {"ids": work_ids}
     for row in await conn.execute(text(
-            "SELECT x.work_id, d.id, d.name, d.ext FROM work_documents x JOIN documents d ON d.id = x.document_id "
+            "SELECT x.work_id, d.id, d.name, d.ext, d.house_id FROM work_documents x JOIN documents d ON d.id = x.document_id "
             f"WHERE x.work_id = ANY(:ids) AND {scope.where('d.house_id', params)} ORDER BY lower(d.name), d.id"),
             params):
         documents.setdefault(row.work_id, []).append(row)
     for row in await conn.execute(text(
             "SELECT f.work_id, f.root, f.folder, CASE WHEN f.root = :local THEN :local_name ELSE s.name END AS root_name "
             "FROM work_folders f LEFT JOIN shares s ON s.id::text = f.root WHERE f.work_id = ANY(:ids) "
-            "ORDER BY f.root, lower(f.folder)"),
+            "ORDER BY f.root, lower(f.folder), f.folder"),
             {"ids": work_ids, "local": docs.LOCAL_ROOT, "local_name": docs.LOCAL_NAME}):
         folders.setdefault(row.work_id, []).append((row.root, row.folder, row.root_name))
-    seen = await _seen_folders(conn, scope) if scope.limited and folders else None
+    seen = await _seen_folders(conn, scope.documents) if scope.limited and folders else None
     return documents, {work_id: [folder_entry(*entry) for entry in entries if seen is None or entry[:2] in seen]
                        for work_id, entries in folders.items()}
 
@@ -229,7 +229,8 @@ async def documents_by_id(conn: AsyncConnection, document_ids: list[int], *, sco
         return []
     params: dict = {"ids": document_ids}
     return (await conn.execute(text(
-        f"SELECT d.id, d.name, d.ext FROM documents d WHERE d.id = ANY(:ids) AND {scope.where('d.house_id', params)} "
+        f"SELECT d.id, d.name, d.ext, d.house_id FROM documents d WHERE d.id = ANY(:ids) "
+        f"AND {scope.where('d.house_id', params)} "
         "ORDER BY lower(d.name), d.id"), params)).all()
 
 
@@ -353,10 +354,15 @@ async def _receipt(conn: AsyncConnection, booking_id: int, document_id: int) -> 
         await ledger.add_document(conn, booking_id, document_id, None)
 
 
-async def set_invoice(conn: AsyncConnection, work_id: int, document_id: int | None, *, scope: Scope) -> None:
-    """Die Rechnung einer Fremdleistung setzen oder lösen (None)."""
+async def set_invoice(conn: AsyncConnection, work_id: int, document_id: int | None, *, scope: Scope,
+                      linked: bool = False) -> None:
+    """Die Rechnung einer Fremdleistung setzen oder lösen (None). linked: eben in diesem Formular hochgeladen, nicht
+    aus dem Bestand gewählt (das verlangt das Modul Dokumente)."""
     await access.require(conn, scope, "work", work_id)
-    await access.require_document(conn, scope, document_id)
+    if linked:
+        await access.require_all(conn, scope, "document", [] if document_id is None else [document_id])
+    else:
+        await access.require_document(conn, scope, document_id)
     row = (await conn.execute(text(
         "UPDATE works SET invoice_id = (SELECT id FROM documents WHERE id = :d) WHERE id = :id AND external "
         "RETURNING invoice_id, booking_id"), {"d": document_id, "id": work_id})).one_or_none()
@@ -370,19 +376,30 @@ async def set_invoice(conn: AsyncConnection, work_id: int, document_id: int | No
 
 async def set_documents(conn: AsyncConnection, work_id: int, document_ids: list[int], *, scope: Scope) -> None:
     """Die weiteren Dokumente des Eintrags ersetzen. Nummern, die es nicht gibt, fallen weg; die Rechnung steht am
-    Eintrag selbst und nicht noch einmal hier. Dokumente, die der Benutzer nicht sieht, bleiben am Eintrag."""
-    await access.require_documents(conn, scope, document_ids)
+    Eintrag selbst und nicht noch einmal hier. Dokumente, die der Benutzer nicht sieht, bleiben am Eintrag. Was schon
+    daran hängt, muss er dort sehen; was neu dazukommt, verlangt das Modul Dokumente."""
+    attached = set((await conn.execute(text(
+        "SELECT document_id FROM work_documents WHERE work_id = :w UNION "
+        "SELECT invoice_id FROM works WHERE id = :w AND invoice_id IS NOT NULL"), {"w": work_id})).scalars())
+    await access.require_all(conn, scope, "document", [number for number in document_ids if number in attached])
+    await access.require_documents(conn, scope, [number for number in document_ids if number not in attached])
     params: dict = {"w": work_id}
     await conn.execute(text(
         "DELETE FROM work_documents x USING documents d WHERE d.id = x.document_id AND x.work_id = :w "
         f"AND {scope.where('d.house_id', params)}"), params)
     if document_ids:
-        await add_documents(conn, work_id, document_ids, scope=scope)
+        await add_documents(conn, work_id, document_ids, scope=scope, linked=True)
 
 
-async def add_documents(conn: AsyncConnection, work_id: int, document_ids: list[int], *, scope: Scope) -> None:
+async def add_documents(conn: AsyncConnection, work_id: int, document_ids: list[int], *, scope: Scope,
+                        linked: bool = False) -> None:
+    """Dokumente an den Eintrag hängen. linked: eben in diesem Formular hochgeladen oder schon geprüft, nicht aus dem
+    Bestand gewählt (das verlangt das Modul Dokumente)."""
     await access.require(conn, scope, "work", work_id)
-    await access.require_documents(conn, scope, document_ids)
+    if linked:
+        await access.require_all(conn, scope, "document", document_ids)
+    else:
+        await access.require_documents(conn, scope, document_ids)
     await conn.execute(text(
         "INSERT INTO work_documents (work_id, document_id) SELECT w.id, d.id FROM works w, documents d "
         "WHERE w.id = :w AND d.id = ANY(:ids) AND d.id IS DISTINCT FROM w.invoice_id ON CONFLICT DO NOTHING"),
@@ -406,10 +423,11 @@ async def _seen_folders(conn: AsyncConnection, scope: Scope) -> set[tuple[str, s
 
 async def set_folders(conn: AsyncConnection, work_id: int, folders: list[tuple[str, str]], *, scope: Scope) -> None:
     """Die Verzeichnisse des Eintrags ersetzen: (Speicherort, Ordner) wie in der Ordneransicht der Dokumente. Wer nur
-    einzelne Häuser hat, ordnet nur Verzeichnisse zu, die er sieht (sonst 404); was er nicht sieht, bleibt am Eintrag."""
+    einzelne Häuser hat, ordnet nur Verzeichnisse zu, die er dort sieht (Modul Dokumente, sonst 404); was er nicht
+    sieht, bleibt am Eintrag."""
     await access.require(conn, scope, "work", work_id)
     known = {str(row[0]) for row in await conn.execute(text("SELECT id FROM shares"))} | {docs.LOCAL_ROOT}
-    seen = await _seen_folders(conn, scope) if scope.limited else None
+    seen = await _seen_folders(conn, scope.documents) if scope.limited else None
     wanted = []
     if seen is not None:
         wanted = [(row.root, row.folder) for row in await conn.execute(text(
@@ -434,7 +452,8 @@ async def set_folders(conn: AsyncConnection, work_id: int, folders: list[tuple[s
 async def book(conn: AsyncConnection, work_id: int, user_id: int | None = None, *, scope: Scope) -> int:
     """Eine Fremdleistung als Ausgabe buchen: Datum, Haus und Wohnung des Eintrags, Art nach BOOK_AS, der
     Rechnungsbetrag, der Titel als Bezeichnung, die Firma als Empfänger und die Rechnung als Beleg. Die Buchung wird am
-    Eintrag gemerkt und bleibt, wenn er gelöscht wird. Liefert ihre Nummer."""
+    Eintrag gemerkt und bleibt, wenn er gelöscht wird. Liefert ihre Nummer. scope: die Häuser, an denen der Benutzer
+    Buchungen bearbeitet."""
     row = await get(conn, work_id, scope=scope)
     if row is None:
         raise Invalid("Diesen Eintrag gibt es nicht.")
@@ -448,7 +467,8 @@ async def book(conn: AsyncConnection, work_id: int, user_id: int | None = None, 
     booking_id = await ledger.save(conn, None, scope=scope, booked_on=row.done_on, house_id=row.house_id,
                                    unit_id=row.unit_id, category=BOOK_AS[row.kind], amount=row.amount,
                                    label=row.title, party=row.party,
-                                   document_id=row.invoice_id if visible else None, user_id=user_id)
+                                   document_id=row.invoice_id if visible else None, user_id=user_id,
+                                   document_linked=True)
     await conn.execute(text("UPDATE works SET booking_id = :b WHERE id = :id"), {"b": booking_id, "id": work_id})
     return booking_id
 

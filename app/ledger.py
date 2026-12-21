@@ -180,14 +180,14 @@ async def largest_expenses(conn: AsyncConnection, start: date, end: date, *, sco
         "SELECT b.id, b.booked_on, b.label, b.amount, b.category, h.name AS house_name, u.label AS unit_label "
         "FROM bookings b JOIN houses h ON h.id = b.house_id LEFT JOIN units u ON u.id = b.unit_id "
         "WHERE b.category IN ('instandhaltung', 'modernisierung', 'reparatur', 'verwaltung', 'sonstige_ausgabe') "
-        f"AND b.booked_on BETWEEN :start AND :end{where} ORDER BY b.amount LIMIT :limit"), params)).all()
+        f"AND b.booked_on BETWEEN :start AND :end{where} ORDER BY b.amount, b.id LIMIT :limit"), params)).all()
 
 
 LIST_COLUMNS = ("b.id, b.booked_on, b.house_id, b.unit_id, b.lease_id, b.category, b.amount, b.rent_cold, b.rent_nk, "
                 "b.rent_heat, b.rent_month, b.label, b.party, b.cost_type_id, b.document_id, b.cost_year, b.split_of, "
                 "b.document_page, (SELECT count(*) FROM booking_documents x WHERE x.booking_id = b.id) AS more_documents, "
                 "h.name AS house_name, "
-                "u.label AS unit_label, c.name AS cost_type, d.name AS document_name")
+                "u.label AS unit_label, c.name AS cost_type, d.name AS document_name, d.house_id AS document_house_id")
 
 
 def _list_from(scope: Scope, params: dict) -> str:
@@ -249,14 +249,17 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, scope: Scope, b
                cost_type_id: int | None = None, document_id: int | None = None, user_id: int | None = None,
                rent_cold: Decimal | None = None, rent_nk: Decimal | None = None, rent_heat: Decimal | None = None,
                rent_month: date | None = None, credit: bool = False, cost_year: int | None = None,
-               document_page: int | None = None, split_of: int | None = None) -> int:
+               document_page: int | None = None, split_of: int | None = None, document_linked: bool = False) -> int:
     """Buchung anlegen oder ändern. amount ist der Betrag ohne Vorzeichen; das Vorzeichen folgt aus der Art.
 
     credit kehrt es um: die Gutschrift eines Versorgers bei einer Ausgabe, die Rückzahlung bei einer Einnahme (nicht
     bei der Miete). cost_year ist das Abrechnungsjahr von Betriebskosten, wenn es nicht das Jahr des Datums ist.
 
     Bei „miete“ teilt sich der Betrag in Kaltmiete und Vorauszahlungen. Fehlt die Aufteilung, wird sie aus dem
-    laufenden Vertrag der Wohnung genommen (im Verhältnis seiner Miete)."""
+    laufenden Vertrag der Wohnung genommen (im Verhältnis seiner Miete).
+
+    document_linked: Der Beleg kommt von dem Eintrag, aus dem die Buchung entsteht (Forderung, Arbeit), nicht aus der
+    Auswahl vorhandener Dokumente (access.kept_document)."""
     if category not in CATEGORIES:
         raise estate.Invalid("Bitte eine Art wählen.")
     if booked_on is None:
@@ -277,7 +280,7 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, scope: Scope, b
             await access.require(conn, scope, "booking", booking_id)
             current = (await conn.execute(text("SELECT document_id FROM bookings WHERE id = :id"),
                                           {"id": booking_id})).scalar_one_or_none()
-        kept = await access.kept_document(conn, scope, document_id, current)
+        kept = await access.kept_document(conn, scope, document_id, current, linked=document_linked)
         if kept != document_id:
             document_id, document_page = kept, None
     income = CATEGORIES[category][1]
@@ -287,7 +290,7 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, scope: Scope, b
         rent_month = fmt.month_start(rent_month or booked_on)
         lease = (await conn.execute(text(
             "SELECT l.id FROM leases l WHERE l.unit_id = :u AND l.start_on <= :end AND NOT l.start_unknown "
-            "AND (l.end_on IS NULL OR l.end_on >= :start) ORDER BY l.start_on DESC LIMIT 1"),
+            "AND (l.end_on IS NULL OR l.end_on >= :start) ORDER BY l.start_on DESC, l.id DESC LIMIT 1"),
             {"u": unit_id, "start": rent_month, "end": fmt.month_end(rent_month)})).scalar_one_or_none()
         lease_id = lease
         parts = [rent_cold, rent_nk, rent_heat]
@@ -364,8 +367,8 @@ async def documents(conn: AsyncConnection, booking_id: int, *, scope: Scope) -> 
     """Weitere Belege einer Buchung (Korrekturrechnung, Änderungsbescheid)."""
     params = {"b": booking_id}
     return (await conn.execute(text(
-        "SELECT d.id, d.name, d.ext, x.page FROM booking_documents x JOIN documents d ON d.id = x.document_id "
-        f"WHERE x.booking_id = :b AND {scope.where('d.house_id', params)} ORDER BY d.name"), params)).all()
+        "SELECT d.id, d.name, d.ext, d.house_id, x.page FROM booking_documents x JOIN documents d ON d.id = x.document_id "
+        f"WHERE x.booking_id = :b AND {scope.where('d.house_id', params)} ORDER BY d.name, d.id"), params)).all()
 
 
 async def add_document(conn: AsyncConnection, booking_id: int, document_id: int, page: int | None) -> None:

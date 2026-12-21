@@ -22,7 +22,7 @@
 {{ offsets(row) }}
 {% endmacro %}
 {% block content %}
-{% set can = user.has("verwalter") %}
+{% set can = user.edits("buchungen") %}
 {% set pending = rows and count.due == rows | length %}
 <header class="page-head">
   <div>
@@ -43,11 +43,11 @@
       <tbody x-data="{ open: 0 }">
         {% for row in rows %}
         <tr>
-          <td><span class="font-medium">{{ row.tenant }}</span><a class="block text-xs text-muted md:hidden" href="/wohnungen/{{ row.unit_id }}?tab=zahlungen">{{ row.house_name }} · {{ row.unit_label }}</a></td>
-          <td class="max-md:hidden"><a class="hover:underline" href="/wohnungen/{{ row.unit_id }}?tab=zahlungen">{{ row.house_name }} · {{ row.unit_label }}</a></td>
+          <td><span class="font-medium">{{ row.tenant or row.unit_label }}</span><a class="block text-xs text-muted md:hidden" {{ place(row.house_id, row.unit_id, "?tab=zahlungen") }}>{{ row.house_name }} · {{ row.unit_label }}</a></td>
+          <td class="max-md:hidden"><a class="hover:underline" {{ place(row.house_id, row.unit_id, "?tab=zahlungen") }}>{{ row.house_name }} · {{ row.unit_label }}</a></td>
           {% if row.booking_id %}
           <td class="num max-lg:hidden">{{ row.rent_cold | eur2 }}</td><td class="num max-lg:hidden">{{ row.rent_nk | eur2 }}</td><td class="num max-lg:hidden">{{ row.rent_heat | eur2 }}</td>
-          <td class="num font-semibold">{% if can %}<a class="hover:underline" href="/buchungen/{{ row.booking_id }}/bearbeiten?zurueck=/buchungen/mieten%3Fmonat%3D{{ month.strftime('%Y-%m') }}">{{ row.amount | eur2 }}</a>{% else %}{{ row.amount | eur2 }}{% endif %}{% if row.state == "partial" %}<span class="block text-xs font-normal whitespace-nowrap text-muted">von {{ row.total | eur2 }}</span>{% endif %}<span class="mt-1 block font-normal sm:hidden">{{ stand(row) }}</span></td>
+          <td class="num font-semibold">{% if user.edits("buchungen", row.house_id) %}<a class="hover:underline" href="/buchungen/{{ row.booking_id }}/bearbeiten?zurueck=/buchungen/mieten%3Fmonat%3D{{ month.strftime('%Y-%m') }}">{{ row.amount | eur2 }}</a>{% else %}{{ row.amount | eur2 }}{% endif %}{% if row.state == "partial" %}<span class="block text-xs font-normal whitespace-nowrap text-muted">von {{ row.total | eur2 }}</span>{% endif %}<span class="mt-1 block font-normal sm:hidden">{{ stand(row) }}</span></td>
           {% else %}
           <td class="num text-muted max-lg:hidden">{{ row.cold | eur2 }}</td><td class="num text-muted max-lg:hidden">{{ row.nk | eur2 }}</td><td class="num text-muted max-lg:hidden">{{ row.heat | eur2 }}</td>
           <td class="num text-muted">{{ row.total | eur2 }}<span class="mt-1 block sm:hidden">{{ stand(row) }}</span></td>
@@ -55,7 +55,7 @@
           <td class="max-sm:hidden">{{ stand(row) }}</td>
           {% if can and not pending %}
           <td class="w-px text-right whitespace-nowrap">
-            {% if row.state != "due" %}
+            {% if row.state != "due" and user.edits("buchungen", row.house_id) %}
             <div class="flex justify-end gap-2 max-sm:flex-col max-sm:items-stretch [&_button]:w-full">
             <button type="button" class="btn btn-small btn-quiet max-sm:px-2.5 max-sm:text-sm" @click="open = open === {{ loop.index }} ? 0 : {{ loop.index }}" :aria-expanded="(open === {{ loop.index }}).toString()" aria-controls="z{{ loop.index }}">Zahlung</button>
             {% if row.state == "booked" %}{{ mark("nicht-gezahlt", row, "Nicht gezahlt") }}{% elif row.state == "partial" %}{{ mark("gezahlt", row, "Vollständig") }}{% else %}{{ mark("gezahlt", row, "Doch gezahlt") }}{% endif %}
@@ -64,7 +64,7 @@
           </td>
           {% endif %}
         </tr>
-        {% if can and row.state != "due" %}
+        {% if row.state != "due" and user.edits("buchungen", row.house_id) %}
         <tr class="text-sm" id="z{{ loop.index }}" x-show="open === {{ loop.index }}" x-cloak>
           <td colspan="8" class="!pt-0">
             <form method="post" action="/buchungen/mieten/zahlung" class="flex flex-wrap items-center justify-end gap-3">
@@ -100,8 +100,8 @@
       <thead><tr><th>Monat</th><th>Mieter</th><th class="max-md:hidden">Objekt</th><th class="num max-sm:hidden">Offen</th>{% if can %}<th><span class="sr-only">Ändern</span></th>{% endif %}</tr></thead>
       <tbody>
         {% for row in others %}
-        <tr><td class="whitespace-nowrap"><a class="row-link" href="/buchungen/mieten?monat={{ row.month.strftime('%Y-%m') }}">{{ row.month | month_name }}</a><span class="block text-xs text-muted sm:hidden">offen {{ row.rest | eur2 }}</span></td><td>{{ row.tenant }}<span class="block text-xs text-muted md:hidden">{{ row.house_name }} · {{ row.unit_label }}</span></td><td class="max-md:hidden">{{ row.house_name }} · {{ row.unit_label }}</td><td class="num max-sm:hidden">{{ row.rest | eur2 }}{% if row.paid %}<span class="block text-xs whitespace-nowrap text-muted">von {{ row.total | eur2 }}</span>{% endif %}</td>
-          {% if can %}<td class="w-px">{{ mark("gezahlt", row, "Vollständig" if row.paid else "Doch gezahlt") }}</td>{% endif %}</tr>
+        <tr><td class="whitespace-nowrap"><a class="row-link" href="/buchungen/mieten?monat={{ row.month.strftime('%Y-%m') }}">{{ row.month | month_name }}</a><span class="block text-xs text-muted sm:hidden">offen {{ row.rest | eur2 }}</span></td><td>{{ row.tenant or row.unit_label }}<span class="block text-xs text-muted md:hidden">{{ row.house_name }} · {{ row.unit_label }}</span></td><td class="max-md:hidden">{{ row.house_name }} · {{ row.unit_label }}</td><td class="num max-sm:hidden">{{ row.rest | eur2 }}{% if row.paid %}<span class="block text-xs whitespace-nowrap text-muted">von {{ row.total | eur2 }}</span>{% endif %}</td>
+          {% if can %}<td class="w-px">{% if user.edits("buchungen", row.house_id) %}{{ mark("gezahlt", row, "Vollständig" if row.paid else "Doch gezahlt") }}{% endif %}</td>{% endif %}</tr>
         {% endfor %}
       </tbody>
     </table>
@@ -113,7 +113,7 @@
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <h2 class="heading text-lg">Zeitraum nicht gezahlt</h2>
   <div class="form-grid mt-4">
-    <div><label class="field-label" for="range_lease">Vertrag</label><select class="input" id="range_lease" name="lease" required><option value="">–</option>{% for l in leases %}<option value="{{ l.id }}" {{ "selected" if l.id == lease_id }}>{{ l.house_name }} · {{ l.label }} · {{ l.tenant }} ({{ l.start_on.year }}–{{ l.end_on.year if l.end_on else "" }})</option>{% endfor %}</select></div>
+    <div><label class="field-label" for="range_lease">Vertrag</label><select class="input" id="range_lease" name="lease" required><option value="">–</option>{% for l in leases %}<option value="{{ l.id }}" {{ "selected" if l.id == lease_id }}>{{ l.house_name }} · {{ l.label }}{% if l.tenant %} · {{ l.tenant }}{% endif %} ({{ l.start_on.year }}–{{ l.end_on.year if l.end_on else "" }})</option>{% endfor %}</select></div>
     <div><label class="field-label" for="range_from">Von Monat</label><input class="input" id="range_from" name="from" value="{{ month.strftime('%m.%Y') }}" placeholder="MM.JJJJ" inputmode="numeric" maxlength="10" required></div>
     <div><label class="field-label" for="range_to">Bis Monat</label><input class="input" id="range_to" name="to" value="{{ month.strftime('%m.%Y') }}" placeholder="MM.JJJJ" inputmode="numeric" maxlength="10" required></div>
   </div>

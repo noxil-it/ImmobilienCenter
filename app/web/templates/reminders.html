@@ -28,9 +28,9 @@
           {% for r in own %}
           <tr class="{{ 'opacity-60' if r.done_at }}">
             <td class="whitespace-nowrap {{ 'text-danger' if not r.done_at and r.due_on < today }}">{{ r.due_on | day }}</td>
-            <td><span class="font-medium">{{ r.title }}</span><span class="block text-xs text-muted">{{ r.house_name or "alle Häuser" }}{% if r.unit_label %} · <a class="link" href="/wohnungen/{{ r.unit_id }}">{{ r.unit_label }}</a>{% endif %}{% if r.document_id %} · <a class="link" href="/dokumente?d={{ r.document_id }}">{{ r.document_name }}</a>{% endif %}{% if r.repeat_months %} · alle {{ r.repeat_months }} Monate{% endif %}{% if r.note %} · {{ r.note }}{% endif %}</span></td>
+            <td><span class="font-medium">{{ r.title }}</span><span class="block text-xs text-muted">{{ r.house_name or "alle Häuser" }}{% if r.unit_label %} · <a class="link" {{ place(r.house_id, r.unit_id) }}>{{ r.unit_label }}</a>{% endif %}{% if r.document_id %} · <a class="link" href="{{ doc_href(r.document_id, r.document_house_id) }}">{{ r.document_name }}</a>{% endif %}{% if r.repeat_months %} · alle {{ r.repeat_months }} Monate{% endif %}{% if r.note %} · {{ r.note }}{% endif %}</span></td>
             <td>
-              {% if user.has("verwalter") %}
+              {% if user.edits("objekt", r.house_id) %}
               <form method="post" class="flex justify-end gap-2">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <a class="btn btn-quiet btn-small" href="/fristen?bearbeiten={{ r.id }}#neu">Ändern</a>
@@ -45,7 +45,7 @@
       </table></div>
       {% else %}<p class="empty px-6 pb-6 text-sm">Noch keine eigenen Termine.</p>{% endif %}
     </div>
-    {% if user.has("verwalter") %}
+    {% if user.edits("objekt") %}
     <form method="post" action="{{ '/fristen/' ~ edit.id ~ '/bearbeiten' if edit else '/fristen' }}" class="card p-6" id="neu">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <h2 class="heading text-lg">{{ "Termin ändern" if edit else "Termin eintragen" }}</h2>

@@ -1,6 +1,10 @@
-"""Buchungen: Einnahmen und Ausgaben erfassen, Mieten eines Monats buchen, Liste und Export."""
+"""Buchungen: Einnahmen und Ausgaben erfassen, Mieten eines Monats buchen, Liste und Export.
+
+Modul buchungen. Aus anderen Modulen kommt nur dazu: der Name des Mieters an einer Miete (objekt, sonst steht die
+Wohnung da), der Beleg einer Buchung als Verweis (Name und Datei), die Auswahl vorhandener Dokumente (dokumente)."""
 
 from datetime import date
+from decimal import Decimal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -17,36 +21,53 @@ PAGE = 100
 FILTER_GROUPS = (("einnahmen", "Einnahmen"), ("ausgaben", "Ausgaben"))
 
 
-def _filters(haus, wohnung, art, jahr, q) -> dict:
-    return {"haus": haus, "wohnung": wohnung, "art": art, "jahr": jahr, "q": q.strip()}
+def _filters(haus, wohnung, art, jahr, q, monat=None) -> dict:
+    return {"haus": haus, "wohnung": wohnung, "art": art, "jahr": jahr, "monat": monat, "q": q.strip()}
+
+
+def _month_range(jahr: int | None, monat: int | None, today: date) -> tuple[int | None, int | None, date | None, date | None]:
+    """Jahr, Monat und die Tage dazu. Ein Monat ohne Jahr meint das laufende; alles andere als 1 bis 12 zählt nicht."""
+    if monat is None or not 1 <= monat <= 12:
+        return jahr, None, None, None
+    jahr = jahr if jahr and 1900 <= jahr <= 2200 else today.year
+    first = date(jahr, monat, 1)
+    return jahr, monat, first, fmt.month_end(first)
 
 
 @router.get("/buchungen")
 async def bookings(request: Request, session: Reader, haus: OptInt = None, wohnung: OptInt = None, art: str = "",
-                   jahr: OptInt = None, q: str = "", seite: int = 1, druck: str = ""):
+                   jahr: OptInt = None, monat: OptInt = None, q: str = "", seite: int = 1, druck: str = ""):
     today = date.today()
+    jahr, monat, since, until = _month_range(jahr, monat, today)
     page, size, offset = page_window(seite, PAGE, druck)
-    scope = session.user.scope
+    scope = session.user.scope_of("buchungen")
     async with request.app.state.engine.connect() as conn:
         rows, count, total = await ledger.listing(conn, scope=scope, house_id=haus, unit_id=wohnung, category=art,
-                                                  year=jahr, query=q, limit=size, offset=offset)
-        houses = await estate.houses(conn, today, scope=scope)
+                                                  year=jahr, query=q, limit=size, offset=offset, since=since,
+                                                  until=until)
+        houses, _ = await estate.choices(conn, today, scope=scope, tenants=access.NONE)
         years = await ledger.years(conn, scope=scope)
         month = fmt.month_start(today)
         unpaid = await rents.unpaid_count(conn, scope=scope)
         open_claims = (await claims.summary(conn, date.today(), scope=scope)).n
+    # Einnahmen und Ausgaben getrennt, solange die ganze Auswahl auf der Seite steht
+    whole = count == len(rows) and count > 0
     return await render(request, "bookings.html", {
         "rows": rows, "count": count, "total": total, "houses": houses, "years": years, "page": page,
-        "pages": max(1, -(-count // size)), "filters": _filters(haus, wohnung, art, jahr, q),
+        "income": sum((row.amount for row in rows if row.amount > 0), Decimal(0)) if whole else None,
+        "expenses": sum((row.amount for row in rows if row.amount < 0), Decimal(0)) if whole else None,
+        "pages": max(1, -(-count // size)), "filters": _filters(haus, wohnung, art, jahr, q, monat),
+        "months": list(enumerate(fmt.MONTHS, 1)),
         "groups": FILTER_GROUPS, "month": month, "unpaid": unpaid, "open_claims": open_claims}, session=session, active="bookings")
 
 
 @router.get("/buchungen/export")
 async def bookings_export(request: Request, session: Reader, haus: OptInt = None, wohnung: OptInt = None,
-                          art: str = "", jahr: OptInt = None, q: str = ""):
+                          art: str = "", jahr: OptInt = None, monat: OptInt = None, q: str = ""):
+    jahr, monat, since, until = _month_range(jahr, monat, date.today())
     async with request.app.state.engine.connect() as conn:
-        rows, _, _ = await ledger.listing(conn, scope=session.user.scope, house_id=haus, unit_id=wohnung,
-                                          category=art, year=jahr, query=q, limit=50000)
+        rows, _, _ = await ledger.listing(conn, scope=session.user.scope_of("buchungen"), house_id=haus, unit_id=wohnung,
+                                          category=art, year=jahr, query=q, limit=50000, since=since, until=until)
     return csv_response(
         "Buchungen.csv",
         ["Datum", "Haus", "Wohnung", "Art", "Bezeichnung", "Empfänger/Zahler", "Betrag", "Kaltmiete", "Nebenkosten",
@@ -61,13 +82,13 @@ async def bookings_export(request: Request, session: Reader, haus: OptInt = None
          for row in rows])
 
 
-async def _form_context(conn, scope: access.Scope, today: date) -> dict:
-    units = await estate.units(conn, today, scope=scope)
-    houses = await estate.houses(conn, today, scope=scope)
+async def _form_context(conn, user, today: date) -> dict:
+    """Auswahl im Formular: die Häuser, an denen der Benutzer Buchungen bearbeitet."""
+    houses, units = await estate.choices(conn, today, scope=user.scope_of("buchungen", write=True),
+                                         tenants=user.scope_of("objekt"))
     cost_types = (await conn.execute(text(
-        "SELECT id, name FROM cost_types WHERE active AND allocable ORDER BY sort, name"))).all()
-    return {"houses": houses, "units_by_house": {house.id: [unit for unit in units if unit.house_id == house.id]
-                                                 for house in houses}, "cost_types": cost_types}
+        "SELECT id, name FROM cost_types WHERE active AND allocable ORDER BY sort, name, id"))).all()
+    return {"houses": houses, "units_by_house": estate.by_house(houses, units), "cost_types": cost_types}
 
 
 def _target(form) -> tuple[int | None, int | None]:
@@ -84,8 +105,9 @@ async def booking_new(request: Request, session: Manager, haus: OptInt = None, w
     values: dict = {"booked_on": today.isoformat(), "category": art if art in ledger.CATEGORIES else "instandhaltung",
                     "target": f"u:{wohnung}" if wohnung else (f"h:{haus}" if haus else "")}
     async with request.app.state.engine.connect() as conn:
-        context = await _form_context(conn, session.user.scope, today)
-        document = await docs.get(conn, beleg, scope=session.user.scope) if beleg else None
+        context = await _form_context(conn, session.user, today)
+        # ein vorhandenes Dokument als Beleg: need() hat das Modul Dokumente an seinem Haus geprüft
+        document = await docs.get(conn, beleg, scope=session.user.scope_of("buchungen", write=True)) if beleg else None
     if document is not None:
         values.update({"document_id": document.id, "label": document.name.rsplit(".", 1)[0],
                        "booked_on": (document.doc_date or today).isoformat(),
@@ -103,15 +125,17 @@ async def rents_page(request: Request, session: Reader, monat: str = "", vertrag
         month = date(int(monat[:4]), int(monat[5:7]), 1)
     except ValueError:
         month = fmt.month_start(today)
-    scope, params = session.user.scope, {}
+    scope, tenants, params = session.user.scope_of("buchungen"), session.user.scope_of("objekt"), {}
+    edit = session.user.scope_of("buchungen", write=True)
     async with request.app.state.engine.connect() as conn:
-        rows = await rents.month(conn, month, today, scope=scope)
-        others = [row for row in await rents.unpaid(conn, today, scope=scope) if row.month != month]
+        rows = await rents.month(conn, month, today, scope=scope, tenants=tenants)
+        others = [row for row in await rents.unpaid(conn, today, scope=scope, tenants=tenants) if row.month != month]
         leases = (await conn.execute(text(
-            "SELECT l.id, l.tenant, l.start_on, l.end_on, u.label, h.name AS house_name FROM leases l "
+            f"SELECT l.id, {tenants.only('u.house_id', 'l.tenant', params, chr(39) * 2)} AS tenant, l.start_on, l.end_on, "
+            "u.label, h.name AS house_name FROM leases l "
             "JOIN units u ON u.id = l.unit_id JOIN houses h ON h.id = u.house_id WHERE NOT l.start_unknown "
-            f"AND {scope.where('u.house_id', params)} "
-            "ORDER BY h.name, u.sort, u.label, l.start_on DESC"), params)).all() if session.user.has("verwalter") else []
+            f"AND {edit.where('u.house_id', params)} "
+            "ORDER BY h.name, u.sort, u.label, l.start_on DESC, l.id"), params)).all() if session.user.edits("buchungen") else []
     count = {state: sum(1 for row in rows if row.state == state) for state in ("booked", "partial", "unpaid", "due")}
     return await render(request, "rents.html", {
         "month": month, "rows": rows, "others": others, "previous": fmt.add_months(month, -1),
@@ -136,14 +160,16 @@ async def _rent_mark(request: Request, session, paid: bool):
     except ValueError:
         return redirect("/buchungen/mieten", error="Die Angabe ist nicht lesbar.")
     async with request.app.state.engine.begin() as conn:
-        await access.require(conn, session.user.scope, "lease", lease_id)
+        await access.require(conn, session.user.scope_of("buchungen", write=True), "lease", lease_id)
         if paid:
             await rents.mark_paid(conn, lease_id, month)
             return redirect(back, ok=f"Die Miete für {fmt.month_name(month)} ist wieder gebucht.")
         tenant = await rents.mark_unpaid(conn, lease_id, month, session.user.id)
+        named = await access.visible(conn, session.user.scope_of("objekt"), "lease", lease_id)
     if tenant is None:
         return redirect(back, error="Für diesen Monat ist bei dem Vertrag keine Miete fällig.")
-    return redirect(back, ok=f"Die Miete von {tenant} für {fmt.month_name(month)} gilt als nicht gezahlt.")
+    return redirect(back, ok=f"Die Miete {f'von {tenant} ' if named else ''}für {fmt.month_name(month)} gilt als "
+                    "nicht gezahlt.")
 
 
 @router.post("/buchungen/mieten/nicht-gezahlt", dependencies=[Depends(csrf_protect)])
@@ -167,7 +193,7 @@ async def rent_pay(request: Request, session: Manager):
     how = str(form.get("how") or "zahlung")
     try:
         async with request.app.state.engine.begin() as conn:
-            await access.require(conn, session.user.scope, "lease", lease_id)
+            await access.require(conn, session.user.scope_of("buchungen", write=True), "lease", lease_id)
             amount, rest = await rents.pay(conn, lease_id, month, fmt.parse_decimal(form.get("amount")), how,
                                            user_id=session.user.id)
     except (Invalid, ValueError) as exc:
@@ -197,7 +223,7 @@ async def rent_range(request: Request, session: Manager):
             raise Invalid("Bitte den Vertrag wählen.")
         first, last = _month(form.get("from")), _month(form.get("to"))
         async with request.app.state.engine.begin() as conn:
-            await access.require(conn, session.user.scope, "lease", lease_id)
+            await access.require(conn, session.user.scope_of("buchungen", write=True), "lease", lease_id)
             if form.get("paid"):
                 count = await rents.mark_paid_range(conn, lease_id, first, last)
                 if not count:
@@ -232,16 +258,16 @@ def _booking_form(row) -> dict:
 
 @router.get("/buchungen/{booking_id}/bearbeiten")
 async def booking_edit(request: Request, session: Manager, booking_id: int, zurueck: str = ""):
-    scope = session.user.scope
+    scope = session.user.scope_of("buchungen", write=True)
     async with request.app.state.engine.connect() as conn:
         row = await ledger.booking(conn, booking_id, scope=scope)
         if row is None:
             raise HTTPException(404, "Diese Buchung gibt es nicht.")
-        context = await _form_context(conn, scope, date.today())
+        context = await _form_context(conn, session.user, date.today())
         document = await docs.get(conn, row.document_id, scope=scope) if row.document_id else None
         context.update({"parts": await ledger.parts(conn, row),
                         "more": await ledger.documents(conn, booking_id, scope=scope),
-                        "pick": await docs.pick_list(conn, row.house_id, scope=scope, limit=150)})
+                        "pick": await docs.pick_list(conn, row.house_id, scope=scope.documents, limit=150)})
     return await render(request, "booking_form.html", {**context, "booking": row, "f": _booking_form(row),
                                                        "document": document,
                                                        "back": local_target(zurueck, "/buchungen")},
@@ -266,7 +292,7 @@ async def _booking_save(request: Request, session, booking_id: int | None):
     back = local_target(str(form.get("back") or ""), "/buchungen")
     house_id, unit_id = _target(form)
     category = str(form.get("category") or "")
-    scope = session.user.scope
+    scope = session.user.scope_of("buchungen", write=True)
     async with request.app.state.engine.begin() as conn:
         existing = await ledger.booking(conn, booking_id, scope=scope) if booking_id else None
         if booking_id and existing is None:
@@ -309,14 +335,15 @@ async def _booking_save(request: Request, session, booking_id: int | None):
                     added += 1
         except (Invalid, ValueError) as exc:
             message = str(exc) if isinstance(exc, Invalid) else "Bitte die Eingaben prüfen (Betrag oder Datum nicht lesbar)."
-            context = await _form_context(conn, scope, date.today())
+            context = await _form_context(conn, session.user, date.today())
             raw_document = str(form.get("document_id") or "")
             document_id = int(raw_document) if raw_document.isdigit() else None
             document = await docs.get(conn, document_id, scope=scope) if document_id else None
             if existing is not None:
                 context.update({"parts": await ledger.parts(conn, existing),
                                 "more": await ledger.documents(conn, existing.id, scope=scope),
-                                "pick": await docs.pick_list(conn, existing.house_id, scope=scope, limit=150)})
+                                "pick": await docs.pick_list(conn, existing.house_id, scope=scope.documents,
+                                                             limit=150)})
             return await render(request, "booking_form.html", {**context, "booking": existing, "f": dict(form),
                                                                "document": document, "back": back, "error": message},
                                 session=session, active="bookings", status_code=422)
@@ -339,16 +366,18 @@ async def booking_document(request: Request, session: Manager, booking_id: int):
     """Einen weiteren Beleg anhängen; mit „loeschen“ wieder lösen."""
     form = await request.form()
     back = f"/buchungen/{booking_id}/bearbeiten{_query_back(form)}"
+    scope = session.user.scope_of("buchungen", write=True)
     try:
         async with request.app.state.engine.begin() as conn:
-            if form.get("loeschen"):
-                await access.require_document(conn, session.user.scope, fmt.parse_int(form.get("loeschen")))
+            if form.get("loeschen"):  # lösen darf er, was er an der Buchung sieht
+                if not await access.document_visible(conn, scope, fmt.parse_int(form.get("loeschen"))):
+                    raise access.Denied
                 await ledger.remove_document(conn, booking_id, fmt.parse_int(form.get("loeschen")))
-            else:
+            else:  # ein vorhandenes Dokument anhängen: Modul Dokumente
                 document_id = fmt.parse_int(form.get("document_id"))
                 if document_id is None:
                     raise Invalid("Bitte einen Beleg wählen.")
-                await access.require_document(conn, session.user.scope, document_id)
+                await access.require_document(conn, scope, document_id)
                 await ledger.add_document(conn, booking_id, document_id, fmt.parse_int(form.get("page")))
     except (Invalid, ValueError) as exc:
         return redirect(back, error=str(exc) if isinstance(exc, Invalid) else "Die Seite ist keine Zahl.")

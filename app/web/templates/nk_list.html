@@ -9,7 +9,7 @@
   </div>
   <a class="btn btn-quiet" href="/nebenkosten/kostenarten">Kostenarten</a>
 </header>
-{% if user.has("verwalter") %}
+{% if user.edits("nebenkosten") %}
 <form method="post" action="/nebenkosten" class="card mt-6 p-6" id="neu">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <h2 class="heading text-lg">Neue Abrechnung</h2>

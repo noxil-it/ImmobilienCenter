@@ -102,13 +102,13 @@
     {% for tick in chart.ticks %}<span class="chart-line{{ ' chart-line-zero' if tick.zero }}" style="bottom: {{ tick.pos }}%"></span>{% endfor %}
     <div class="chart-groups">
       {% for group in chart.groups %}
-      <div class="chart-group" tabindex="0">
+      {% if group.href %}<a class="chart-group" href="{{ group.href }}">{% else %}<div class="chart-group" tabindex="0">{% endif %}
         {% for bar in group.bars %}<span class="chart-slot"><span class="mon-bar s{{ bar.s }}{{ ' mon-bar-neg' if bar.neg }}" style="{{ 'top: ' ~ (100 - chart.zero) ~ '%' if bar.neg else 'bottom: ' ~ chart.zero ~ '%' }}; height: {{ bar.h }}%"></span></span>{% endfor %}
         <div class="chart-tip">
           <p class="mb-1 font-semibold text-fg">{{ group.title }}</p>
           {% for bar in group.bars %}<p class="flex items-center gap-2 whitespace-nowrap text-muted"><span class="key s{{ bar.s }}"></span>{{ bar.name }}<span class="ml-auto pl-3 font-medium text-fg tabular-nums">{{ bar.text }}</span></p>{% endfor %}
         </div>
-      </div>
+      {% if group.href %}</a>{% else %}</div>{% endif %}
       {% endfor %}
     </div>
   </div>
@@ -118,7 +118,7 @@
 <table class="sr-only">
   <caption>{{ caption }}</caption>
   <thead><tr><th>{{ first }}</th>{% for s in chart.series %}<th>{{ s.name }}</th>{% endfor %}</tr></thead>
-  <tbody>{% for group in chart.groups %}<tr><th>{{ group.title }}</th>{% for bar in group.bars %}<td>{{ bar.text }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  <tbody>{% for group in chart.groups %}<tr><th>{% if group.href %}<a href="{{ group.href }}">{{ group.title }}</a>{% else %}{{ group.title }}{% endif %}</th>{% for bar in group.bars %}<td>{{ bar.text }}</td>{% endfor %}</tr>{% endfor %}</tbody>
 </table>
 {% endif %}
 {% endmacro %}

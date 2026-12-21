@@ -605,18 +605,22 @@ def from_form(form) -> list[Row]:
 
 # --- Datenbank -------------------------------------------------------------------------------------------------------
 
-async def catalog(conn: AsyncConnection, *, scope: Scope) -> Catalog:
+async def catalog(conn: AsyncConnection, *, scope: Scope, tenants: Scope | None = None) -> Catalog:
     """Was sich Zeilen zuordnen lässt: Häuser, Wohnungen, Mietverhältnisse und bekannte Empfänger, nur aus den
-    Häusern des Benutzers."""
+    Häusern des Benutzers. tenants: die Häuser, an denen er das Modul Objekt hat (ohne Angabe: dieselben); nur deren
+    Mietverhältnisse (Namen, IBAN) dienen der Zuordnung."""
     found = Catalog()
     params: dict = {}
     own = {alias: scope.where(f"{alias}.{'id' if alias == 'h' else 'house_id'}", params) for alias in ("h", "u", "b")}
+    if tenants is not None:
+        own["u"] += f" AND {tenants.where('u.house_id', params)}"
     found.houses = [(row.id, row.name, row.street) for row in await conn.execute(text(
-        f"SELECT h.id, h.name, h.street FROM houses h WHERE {own['h']} ORDER BY h.name"), params)]
+        f"SELECT h.id, h.name, h.street FROM houses h WHERE {own['h']} ORDER BY h.name, h.id"), params)]
     found.units = [(row.id, row.house_id, row.label) for row in await conn.execute(text(
-        f"SELECT u.id, u.house_id, u.label FROM units u WHERE {own['u']}"), params)]
+        f"SELECT u.id, u.house_id, u.label FROM units u WHERE {scope.where('u.house_id', params)} ORDER BY u.id"),
+        params)]
     found.cost_types = [(row.id, row.name) for row in await conn.execute(text(
-        "SELECT id, name FROM cost_types WHERE active AND allocable ORDER BY sort, name"))]
+        "SELECT id, name FROM cost_types WHERE active AND allocable ORDER BY sort, name, id"))]
     people = defaultdict(list)  # weitere Personen des Mietverhältnisses
     for row in await conn.execute(text(
             "SELECT t.lease_id, t.name FROM tenants t JOIN leases l ON l.id = t.lease_id "

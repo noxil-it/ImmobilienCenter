@@ -5,10 +5,9 @@
 <select class="input" id="{{ id }}" name="document_id"><option value="">–</option>{% for d in documents %}<option value="{{ d.id }}" {{ "selected" if value | string == d.id | string }}>{{ d.name }}{% if d.doc_date %} · {{ d.doc_date | day }}{% endif %}</option>{% endfor %}</select>
 {% endmacro %}
 {% block content %}
-{% set can = user.has("verwalter") %}
 <header class="page-head">
   <div>
-    <p class="text-sm text-muted"><a class="link" href="/zaehler?haus={{ meter.house_id }}">Zähler</a> › {{ meter.house_name }}{% if meter.unit_id %} › <a class="link" href="/wohnungen/{{ meter.unit_id }}">{{ meter.unit_label }}</a>{% endif %}</p>
+    <p class="text-sm text-muted"><a class="link" href="/zaehler?haus={{ meter.house_id }}">Zähler</a> › {{ meter.house_name }}{% if meter.unit_id %} › <a class="link" {{ place(meter.house_id, meter.unit_id) }}>{{ meter.unit_label }}</a>{% endif %}</p>
     <h1 class="page-title mt-2">{{ meter_title(meter) }}</h1>
     <p class="page-sub">{{ meter_kinds[meter.kind][0] }}{% if meter.unit %} in {{ meter.unit }}{% endif %}{% if meter.number %} · Nr. {{ meter.number }}{% endif %}{% if meter.installed_on %} · eingebaut {{ meter.installed_on | day }}{% endif %}{% if meter.removed_on %} · ausgebaut {{ meter.removed_on | day }}{% endif %}{% if meter.calibrated_until %} · Eichfrist bis {{ meter.calibrated_until | day }}{% endif %}{% if meter.note %} · {{ meter.note }}{% endif %}</p>
     {% if previous or successor %}
@@ -16,7 +15,7 @@
       {% if previous %}Vorgänger <a class="link" href="/zaehler/{{ previous.id }}">{{ ("Nr. " ~ previous.number) if previous.number else meter_title(previous) }}</a>{% if previous.removed_on %} bis {{ previous.removed_on | day }}{% endif %}{% endif %}
       {% if previous and successor %} · {% endif %}
       {% if successor %}Nachfolger <a class="link" href="/zaehler/{{ successor.id }}">{{ ("Nr. " ~ successor.number) if successor.number else meter_title(successor) }}</a>{% if successor.installed_on %} seit {{ successor.installed_on | day }}{% endif %}{% endif %}
-      {% if swap_document %}<a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="/dokumente?d={{ swap_document.id }}" title="Beleg des Wechsels: {{ swap_document.name }}" aria-label="Beleg des Wechsels {{ swap_document.name }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}
+      {% if swap_document %}<a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="{{ doc_href(swap_document.id, swap_document.house_id) }}" title="Beleg des Wechsels: {{ swap_document.name }}" aria-label="Beleg des Wechsels {{ swap_document.name }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}
     </p>
     {% endif %}
   </div>
@@ -109,7 +108,7 @@
         {% for r in rows %}
         <tr>
           <td class="whitespace-nowrap">{{ r.read_on | day }}{% if r.note %}<span class="block text-xs whitespace-normal text-muted md:hidden">{{ r.note }}</span>{% endif %}</td>
-          <td class="num font-medium">{{ r.value | stand }}{% if r.document_id %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="/dokumente?d={{ r.document_id }}" title="Beleg: {{ r.document_name }}" aria-label="Beleg {{ r.document_name }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}</td>
+          <td class="num font-medium">{{ r.value | stand }}{% if r.document_id %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="{{ doc_href(r.document_id, r.document_house_id) }}" title="Beleg: {{ r.document_name }}" aria-label="Beleg {{ r.document_name }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}</td>
           <td class="num {{ 'text-danger' if r.used is not none and r.used < 0 }}">{{ r.used | stand }}</td>
           <td class="num max-md:hidden">{{ r.days | num if r.days is not none else "–" }}</td>
           <td class="max-md:hidden">{{ r.note }}</td>

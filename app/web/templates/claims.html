@@ -2,7 +2,7 @@
 {% from "_macros.html" import icon, target_select %}
 {% block title %}Offene Posten{% endblock %}
 {% block content %}
-{% set can = user.has("verwalter") %}
+{% set can = user.edits("buchungen") %}
 <header class="page-head">
   <div>
     <p class="text-sm text-muted"><a class="link" href="/buchungen">Buchungen</a></p>
@@ -30,10 +30,10 @@
         {% for item in arrears %}
         {% set r = item.row %}
         <tr>
-          <td><a class="row-link" href="/wohnungen/{{ r.unit_id }}?tab=zahlungen">{{ r.tenant }}</a><span class="block text-xs text-muted">{{ r.house_name }} · {{ r.unit_label }}</span></td>
+          <td><a class="row-link" {{ place(r.house_id, r.unit_id, "?tab=zahlungen") }}>{{ r.tenant or r.unit_label }}</a><span class="block text-xs text-muted">{{ r.house_name }} · {{ r.unit_label }}</span></td>
           <td class="whitespace-nowrap"><a class="hover:underline" href="/buchungen/mieten?monat={{ r.month.strftime('%Y-%m') }}">{{ r.month | month_name }}</a></td>
           <td class="num font-medium">{{ r.rest | eur2 }}{% if r.paid %}<span class="block text-xs font-normal whitespace-nowrap text-muted">Rest von {{ r.total | eur2 }}</span>{% endif %}</td>
-          {% if can %}
+          {% if user.edits("buchungen", r.house_id) %}
           <td><select class="input-cell" name="level" form="m{{ loop.index }}" aria-label="Stufe, {{ r.tenant }}, {{ r.month | month_name }}">{% for key, label in levels.items() %}<option value="{{ key }}" {{ "selected" if item.level == key }}>{{ label }}</option>{% endfor %}</select></td>
           <td><input class="input-cell" name="note" form="m{{ loop.index }}" value="{{ item.note }}" maxlength="300" aria-label="Notiz, {{ r.tenant }}, {{ r.month | month_name }}"></td>
           <td class="text-right whitespace-nowrap">
@@ -61,14 +61,14 @@
         {% for c in open %}
         <tr>
           <td>{{ c.debtor }}<span class="block text-xs text-muted">{{ c.house_name }}{% if c.unit_label %} · {{ c.unit_label }}{% endif %}</span></td>
-          <td>{{ kinds[c.kind] }}{% if c.label %}<span class="block text-xs text-muted">{{ c.label }}{% if c.document_id %} · <a class="link" href="/dokumente?d={{ c.document_id }}">Dokument</a>{% endif %}</span>{% endif %}{% if c.reference or c.note %}<span class="block text-xs text-muted">{{ c.reference }}{{ " · " if c.reference and c.note }}{{ c.note }}</span>{% endif %}</td>
+          <td>{{ kinds[c.kind] }}{% if c.label %}<span class="block text-xs text-muted">{{ c.label }}{% if c.document_id and c.document_name %} · <a class="link" href="{{ doc_href(c.document_id, c.document_house_id) }}">Dokument</a>{% endif %}</span>{% endif %}{% if c.reference or c.note %}<span class="block text-xs text-muted">{{ c.reference }}{{ " · " if c.reference and c.note }}{{ c.note }}</span>{% endif %}</td>
           <td class="num">{{ c.amount | eur2 }}</td>
           <td class="num font-semibold">{{ c.rest | eur2 }}</td>
           <td class="whitespace-nowrap {{ 'text-danger' if c.due_on and c.due_on < today }}">{{ c.due_on | day if c.due_on else "–" }}</td>
           <td><span class="badge {{ 'badge-bad' if c.level == 4 else ('badge-warn' if c.level else 'badge-off') }}">{{ levels[c.level] }}</span></td>
-          <td class="text-right whitespace-nowrap">{% if can %}<a class="link text-sm" href="/buchungen/offen?forderung={{ c.id }}#neu">Ändern</a>{% endif %}</td>
+          <td class="text-right whitespace-nowrap">{% if user.edits("buchungen", c.house_id) %}<a class="link text-sm" href="/buchungen/offen?forderung={{ c.id }}#neu">Ändern</a>{% endif %}</td>
         </tr>
-        {% if can %}
+        {% if user.edits("buchungen", c.house_id) %}
         <tr class="text-sm">
           <td colspan="7" class="!pt-0">
             <form method="post" action="/buchungen/offen/{{ c.id }}/zahlung" class="flex flex-wrap items-center justify-end gap-3">
@@ -96,8 +96,8 @@
   <h2 class="heading text-lg">{{ "Forderung ändern" if edit else "Forderung eintragen" }}</h2>
   <div class="form-grid mt-4">
     <div><label class="field-label" for="kind">Art</label><select class="input" id="kind" name="kind">{% for key, label in kinds.items() %}<option value="{{ key }}" {{ "selected" if edit and edit.kind == key }}>{{ label }}</option>{% endfor %}</select></div>
-    <div><label class="field-label" for="lease_id">Mietverhältnis</label><select class="input" id="lease_id" name="lease_id"><option value="">–</option>{% for l in leases %}<option value="{{ l.id }}" {{ "selected" if edit and edit.lease_id == l.id }}>{{ l.house_name }} · {{ l.label }} · {{ l.tenant }} ({{ "bis " if l.start_unknown else l.start_on.year ~ "–" }}{{ l.end_on.year if l.end_on else "" }})</option>{% endfor %}</select></div>
-    <div><label class="field-label" for="target">sonst Haus oder Wohnung</label>{{ target_select(houses, units_by_house, (("u:" ~ edit.unit_id) if edit.unit_id else ("h:" ~ edit.house_id)) if edit else "", blank="–") }}</div>
+    {% if leases %}<div><label class="field-label" for="lease_id">Mietverhältnis</label><select class="input" id="lease_id" name="lease_id"><option value="">–</option>{% for l in leases %}<option value="{{ l.id }}" {{ "selected" if edit and edit.lease_id == l.id }}>{{ l.house_name }} · {{ l.label }} · {{ l.tenant }} ({{ "bis " if l.start_unknown else l.start_on.year ~ "–" }}{{ l.end_on.year if l.end_on else "" }})</option>{% endfor %}</select></div>{% endif %}
+    <div><label class="field-label" for="target">{{ "sonst Haus oder Wohnung" if leases else "Haus oder Wohnung" }}</label>{{ target_select(houses, units_by_house, (("u:" ~ edit.unit_id) if edit.unit_id else ("h:" ~ edit.house_id)) if edit else "", blank="–") }}</div>
     <div><label class="field-label" for="debtor">Schuldner</label><input class="input" id="debtor" name="debtor" value="{{ edit.debtor if edit }}" maxlength="160" placeholder="wie Mieter"></div>
     <div><label class="field-label" for="amount">Betrag in €</label><input class="input" id="amount" name="amount" value="{{ edit.amount | input_amount if edit }}" inputmode="decimal" required></div>
     <div><label class="field-label" for="due_on">Fällig am</label><input class="input" id="due_on" name="due_on" type="date" value="{{ edit.due_on or '' if edit }}"></div>
@@ -127,7 +127,7 @@
           <td>{{ kinds[c.kind] }}{% if c.label %}<span class="block text-xs text-muted">{{ c.label }}</span>{% endif %}</td>
           <td class="num">{{ c.amount | eur2 }}</td><td class="num">{{ c.paid | eur2 }}</td>
           <td class="whitespace-nowrap">{{ c.closed_on | day }}{% if c.written_off %} <span class="badge badge-off">ausgebucht</span>{% endif %}</td>
-          <td class="text-right">{% if can and c.written_off %}<form method="post" action="/buchungen/offen/{{ c.id }}/ausbuchen"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" name="zurueck" value="1" class="btn btn-quiet btn-small">Wieder öffnen</button></form>{% endif %}</td>
+          <td class="text-right">{% if c.written_off and user.edits("buchungen", c.house_id) %}<form method="post" action="/buchungen/offen/{{ c.id }}/ausbuchen"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" name="zurueck" value="1" class="btn btn-quiet btn-small">Wieder öffnen</button></form>{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>

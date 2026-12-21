@@ -1,5 +1,30 @@
 # ImmobilienCenter – Änderungen
 
+## 0.10.0 (20.12.2026)
+
+- Instandhaltung und Tätigkeiten: Jede Arbeit hat eine eigene Seite mit Rechnung, Dokumenten (ein Klick öffnet die
+  Datei) und Verzeichnissen; die Zeilen beider Übersichten und der Kachel auf der Hausseite führen dorthin. In den
+  Tätigkeiten zeigt eine Büroklammer mit Zahl, wie viele Unterlagen hinterlegt sind; lange Notizen stehen in den
+  Listen gekürzt, auf der Seite der Arbeit ganz
+- Diagramme sind anklickbar: Eine Säule des Verlaufs öffnet die Buchungen ihres Monats (über mehr als zwei Jahre:
+  ihres Jahres), im Vergleich die Buchungen des Hauses oder der Wohnung. Die Buchungsliste hat dafür den Filter
+  „Monat“, eine Spalte „Beleg“ (ein Klick öffnet die Datei auf der gebuchten Seite) und nennt Einnahmen und Ausgaben
+  getrennt, solange die Auswahl auf eine Seite passt
+- Berechtigung je Haus und Modul: In den Einstellungen (Benutzer, „Zugriff auf Häuser“) steht je Benutzer eine
+  Tabelle Häuser × Module mit den Stufen kein Recht, lesen, bearbeiten. Module: Objekt (Häuser, Wohnungen, Mieter,
+  Verträge, Termine), Buchungen (mit Mieten, offenen Posten, Bankimport, Statistiken), Nebenkosten, Zähler,
+  Dokumente, Instandhaltung (mit Tätigkeiten). Die Rolle bleibt Obergrenze: Leser schreiben nie. Bisherige
+  Zuweisungen gelten weiter für alle Module mit „bearbeiten“ (Migration 0013)
+- Ein Modul, das jemand an keinem Haus hat, fehlt in der Navigation und gibt „kein Zugriff“. Zusammengesetzte Seiten
+  (Übersicht, Hausseite, Wohnungsseite, Fristen, Schnellzugriff, Statistik) zeigen jeden Teil nur mit seinem Modul.
+  Ohne das Modul Objekt stehen Haus und Wohnung nur als Beschriftung da, Mieternamen gar nicht
+- Verlinkte Dokumente: Wer einen Eintrag lesen darf, öffnet die Dokumente, die daran hängen (Rechnung und Unterlagen
+  einer Arbeit, Belege einer Buchung, einer Abrechnung, eines Zählers, eines Vertrags, eines Termins), auch ohne das
+  Modul Dokumente. Dokumentenseite, Ordner, Suche und die Auswahl vorhandener Dokumente verlangen das Modul
+  Dokumente. „Als Ausgabe buchen“ an einer Arbeit verlangt Buchungen mit „bearbeiten“
+- Abrechnung: Abschließen und das PDF je Mietverhältnis verlangen zusätzlich das Modul Objekt (Namen und Anschrift
+  der Mieter)
+
 ## 0.9.0 (20.12.2026)
 
 - Berechtigung je Haus: Leser und Verwalter lassen sich in den Einstellungen (Benutzer, „Zugriff auf Häuser“) auf

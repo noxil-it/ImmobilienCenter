@@ -70,7 +70,8 @@ PAGES = ("/", "/?zeitraum=jahr", "/?zeitraum=5j", "/haeuser", "/haeuser/1", "/ha
          "/instandhaltung", "/instandhaltung?haus=1&art=wartung&q=heizung", "/instandhaltung?jahr=2020&seite=2",
          "/taetigkeiten", "/taetigkeiten?haus=1&leistung=fremd", "/taetigkeiten?leistung=eigen&q=hecke",
          "/taetigkeiten/export", "/instandhaltung/neu", "/instandhaltung/neu?haus=1", "/instandhaltung/neu?wohnung=3",
-         "/instandhaltung/1/bearbeiten", "/instandhaltung/9/bearbeiten", "/instandhaltung/auswahl?haus=1",
+         "/instandhaltung/1", "/instandhaltung/9?zurueck=/taetigkeiten", "/instandhaltung/1/bearbeiten",
+         "/instandhaltung/9/bearbeiten", "/instandhaltung/auswahl?haus=1",
          "/instandhaltung/auswahl?haus=1&alle=1")
 
 

@@ -79,7 +79,7 @@ async def test_nicht_gezahlt_und_doch_gezahlt(engine):
         assert month not in await booked(conn, lease_id) and await rents.unpaid_count(conn, scope=access.ALL) == 1
         found = [hint.title for hint in await hints.items(conn, TODAY, scope=access.ALL)]
         assert "1 Miete nicht gezahlt" in found
-        state = {row.month: row for row in await rents.month(conn, month, TODAY, scope=access.ALL)}[month]
+        state = {row.month: row for row in await rents.month(conn, month, TODAY, scope=access.ALL, tenants=access.ALL)}[month]
         assert state.unpaid and state.booking_id is None and state.total == D(700)
         # kommende Monate und Monate außerhalb des Vertrags lassen sich nicht kennzeichnen
         assert await rents.mark_unpaid(conn, lease_id, fmt.add_months(THIS, 1), None) is None
@@ -208,14 +208,14 @@ async def test_teilzahlung_laesst_den_rest_offen(engine):
         assert not row.auto and row.label.endswith("· Teilzahlung") and await marks(conn, lease_id) == [month]
         await rents.sync(conn)  # bleibt, wie sie ist
         assert (await booked(conn, lease_id))[month].amount == D(400)
-        state = (await rents.month(conn, month, TODAY, scope=access.ALL))[0]
+        state = (await rents.month(conn, month, TODAY, scope=access.ALL, tenants=access.ALL))[0]
         assert state.state == "partial" and state.rest == D(300) and state.total == D(700)
-        open_rent = (await rents.unpaid(conn, TODAY, scope=access.ALL))[0]
+        open_rent = (await rents.unpaid(conn, TODAY, scope=access.ALL, tenants=access.ALL))[0]
         assert (open_rent.total, open_rent.paid, open_rent.rest) == (D(700), D(400), D(300))
         assert await rents.unpaid_count(conn, scope=access.ALL) == 1
         # bei den offenen Posten mit Mahnstufe, und bei den Hinweisen mit dem Rest
         await claims.set_rent_level(conn, lease_id, month, 2, "gemahnt")
-        arrears = await claims.rent_arrears(conn, TODAY, scope=access.ALL)
+        arrears = await claims.rent_arrears(conn, TODAY, scope=access.ALL, tenants=access.ALL)
         assert [(item["row"].rest, item["level"], item["note"]) for item in arrears] == [(D(300), 2, "gemahnt")]
         found = {hint.title: hint.text for hint in await hints.items(conn, TODAY, scope=access.ALL)}
         assert "Rest 300,00" in found["1 Miete teilweise offen"] and "1 Miete nicht gezahlt" not in found
@@ -229,26 +229,26 @@ async def test_teilzahlung_laesst_den_rest_offen(engine):
         await ledger.save(conn, row.id, scope=access.ALL, booked_on=row.booked_on, house_id=unit.house_id, unit_id=unit.unit_id,
                           category="miete", amount=D(400), label=row.label, party="", rent_month=month,
                           rent_cold=row.rent_cold, rent_nk=row.rent_nk, rent_heat=row.rent_heat)
-        assert await marks(conn, lease_id) == [month] and (await rents.unpaid(conn, TODAY, scope=access.ALL))[0].rest == D(300)
+        assert await marks(conn, lease_id) == [month] and (await rents.unpaid(conn, TODAY, scope=access.ALL, tenants=access.ALL))[0].rest == D(300)
         # mehr als offen geht nicht; eine weitere Zahlung senkt den Rest und behält Mahnstufe und Notiz
         with pytest.raises(estate.Invalid, match="Offen sind nur noch 300,00"):
             await rents.pay(conn, lease_id, month, D("300.01"))
         with pytest.raises(estate.Invalid):
             await rents.pay(conn, lease_id, month, D(-5))
         assert await rents.pay(conn, lease_id, month, D(100)) == (D(100), D(200))
-        assert (await claims.rent_arrears(conn, TODAY, scope=access.ALL))[0]["level"] == 2
+        assert (await claims.rent_arrears(conn, TODAY, scope=access.ALL, tenants=access.ALL))[0]["level"] == 2
         row = (await booked(conn, lease_id))[month]
         assert row.amount == D(500) == row.rent_cold + row.rent_nk + row.rent_heat
         # eine Mieterhöhung ändert die Teilzahlung nicht, nur den Rest
         await estate.set_terms(conn, lease_id, valid_from=month, cold=D(550), nk=D(120), heat=D(80), note="")
         assert (await booked(conn, lease_id))[month].amount == D(500)
-        assert (await rents.unpaid(conn, TODAY, scope=access.ALL))[0].rest == D(250)
+        assert (await rents.unpaid(conn, TODAY, scope=access.ALL, tenants=access.ALL))[0].rest == D(250)
         # ohne Betrag: der ganze Rest; die Buchung folgt danach wieder dem Vertrag
         assert await rents.pay(conn, lease_id, month, None) == (D(250), D(0))
         row = (await booked(conn, lease_id))[month]
         assert (row.amount, row.rent_cold, row.rent_nk, row.auto, row.label) == (D(750), D(550), D(120), True,
                                                                               f"Miete {fmt.MONTHS[month.month - 1]}")
-        assert await marks(conn, lease_id) == [] and await rents.unpaid(conn, TODAY, scope=access.ALL) == []
+        assert await marks(conn, lease_id) == [] and await rents.unpaid(conn, TODAY, scope=access.ALL, tenants=access.ALL) == []
         with pytest.raises(estate.Invalid, match="nichts offen"):
             await rents.pay(conn, lease_id, month, D(750))  # das wäre die ganze Miete
         with pytest.raises(estate.Invalid, match="keine Miete fällig"):
@@ -273,7 +273,7 @@ async def test_teilzahlung_laesst_den_rest_offen(engine):
         assert (await booked(conn, lease_id))[other].label == "Miete gekürzt · Teilzahlung"
         # „nicht gezahlt“ verwirft die Teilzahlung
         await rents.mark_unpaid(conn, lease_id, other, None)
-        assert other not in await booked(conn, lease_id) and (await rents.unpaid(conn, TODAY, scope=access.ALL))[0].rest == D(700)
+        assert other not in await booked(conn, lease_id) and (await rents.unpaid(conn, TODAY, scope=access.ALL, tenants=access.ALL))[0].rest == D(700)
 
 
 async def test_verrechnung_mit_guthaben_und_kaution(engine):
@@ -295,7 +295,7 @@ async def test_verrechnung_mit_guthaben_und_kaution(engine):
         row = (await booked(conn, lease_id))[second]
         assert (row.amount, row.rent_cold, row.rent_credit, row.auto) == (D(700), D(500), D(300), False)
         assert "Teilzahlung" not in row.label and row.label.endswith(f"· verrechnet mit Guthaben {fmt.eur2(300)}")
-        assert await marks(conn, lease_id) == [] and await rents.unpaid(conn, TODAY, scope=access.ALL) == []
+        assert await marks(conn, lease_id) == [] and await rents.unpaid(conn, TODAY, scope=access.ALL, tenants=access.ALL) == []
         # gebuchte Miete: Der Betrag bleibt, vermerkt wird, wie viel davon verrechnet ist
         assert await rents.pay(conn, lease_id, third, D(200), "guthaben") == (D(200), D(0))
         assert await rents.pay(conn, lease_id, third, D(100), "kaution") == (D(100), D(0))
@@ -310,7 +310,7 @@ async def test_verrechnung_mit_guthaben_und_kaution(engine):
         assert (row.amount, row.rent_credit, row.rent_deposit) == (D(550), D(200), D(100))
         with pytest.raises(estate.Invalid):
             await rents.pay(conn, lease_id, third, D(100), "tausch")
-        state = {row.month: row for month in (first, third) for row in await rents.month(conn, month, TODAY, scope=access.ALL)}
+        state = {row.month: row for month in (first, third) for row in await rents.month(conn, month, TODAY, scope=access.ALL, tenants=access.ALL)}
         assert (state[first].state, state[first].deposit) == ("booked", D(700))
         assert (state[third].state, state[third].rest, state[third].credit) == ("partial", D(150), D(200))
         # die Kaution im Vertrag bleibt; der Hinweis nach dem Auszug nennt, was verrechnet ist
@@ -337,7 +337,7 @@ async def test_zahltag_bestimmt_den_buchungstag(engine):
         assert sorted(rows) == [fmt.month_start(start), middle]
         assert rows[fmt.month_start(start)].booked_on == start  # im ersten Monat frühestens der Mietbeginn
         assert rows[middle].booked_on == middle.replace(day=15)
-        state = (await rents.month(conn, THIS, THIS.replace(day=14), scope=access.ALL))[0]
+        state = (await rents.month(conn, THIS, THIS.replace(day=14), scope=access.ALL, tenants=access.ALL))[0]
         assert (state.state, state.due_on, state.booking_id, state.total) == ("due", THIS.replace(day=15), None, D(700))
         assert await rents.mark_unpaid(conn, lease_id, THIS, None, THIS.replace(day=14)) is None
         assert await rents.mark_unpaid_range(conn, lease_id, middle, THIS, None, THIS.replace(day=14)) == (1, 0)
@@ -400,9 +400,9 @@ async def test_zahltag_gilt_ab_einem_monat(engine):
         rows = await booked(conn, lease_id)
         assert sorted(rows) == [start, second, third, late]
         assert all(row.booked_on == month.replace(day=10) and row.auto for month, row in rows.items())
-        state = (await rents.month(conn, THIS, THIS.replace(day=19), scope=access.ALL))[0]
+        state = (await rents.month(conn, THIS, THIS.replace(day=19), scope=access.ALL, tenants=access.ALL))[0]
         assert (state.state, state.due_on) == ("due", THIS.replace(day=20))
-        assert (await rents.month(conn, fmt.add_months(THIS, 1), end, scope=access.ALL))[0].due_on == fmt.add_months(THIS, 1).replace(day=20)
+        assert (await rents.month(conn, fmt.add_months(THIS, 1), end, scope=access.ALL, tenants=access.ALL))[0].due_on == fmt.add_months(THIS, 1).replace(day=20)
         assert await ledger.rent_months(conn, lease_id, start, end) == (4, 4 + (TODAY.day >= 20))
         await rents.sync(conn, end)
         assert (await booked(conn, lease_id))[THIS].booked_on == THIS.replace(day=20)
@@ -476,7 +476,7 @@ async def test_keine_buchung_mit_datum_in_der_zukunft(engine):
         lease_id = await lease(conn, start=THIS.replace(day=20))
         await rents.sync(conn, THIS.replace(day=19))
         assert await booked(conn, lease_id) == {}
-        state = (await rents.month(conn, THIS, THIS.replace(day=19), scope=access.ALL))[0]
+        state = (await rents.month(conn, THIS, THIS.replace(day=19), scope=access.ALL, tenants=access.ALL))[0]
         assert state.state == "due" and state.due_on == THIS.replace(day=20)
         await rents.sync(conn, THIS.replace(day=20))
         row = (await booked(conn, lease_id))[THIS]

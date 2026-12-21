@@ -1253,6 +1253,12 @@
   .row-link {
     @apply font-medium text-fg underline-offset-4 hover:underline;
   }
+  /* Beschriftung ohne Ziel: der Name eines Hauses oder einer Wohnung, deren Seite der Benutzer nicht öffnen darf */
+  a:not([href]) {
+    color: inherit;
+    cursor: default;
+    text-decoration: none;
+  }
   .link {
     @apply font-medium text-fg underline decoration-line underline-offset-4 hover:decoration-fg;
   }
@@ -1319,6 +1325,9 @@
     gap: 2px;
     border-radius: 0.5rem;
     outline-offset: -2px;
+  }
+  a.chart-group {
+    cursor: pointer;
   }
   .chart-group:hover,
   .chart-group:focus-visible {

@@ -127,16 +127,16 @@
           <span class="flex-1"></span>
           <button type="button" class="btn btn-quiet" data-print>{{ icon("printer", "h-4 w-4") }}Drucken</button>
           <a href="/fristen" class="icon-btn" title="Fristen und Hinweise" aria-label="Fristen und Hinweise">{{ icon("bell") }}</a>
-          {% if user.has("verwalter") %}
+          {% if user.edits("buchungen") or user.edits("instandhaltung") or user.edits("dokumente") or user.edits("nebenkosten") or user.edits("objekt") %}
           <div class="relative" x-data="{ open: false }" @keydown.escape="open = false" @click.outside="open = false">
             <button type="button" class="btn btn-primary" @click="open = !open" :aria-expanded="open.toString()" aria-expanded="false" aria-haspopup="true">{{ icon("plus", "h-4 w-4") }}Neu</button>
             <div class="menu pop" x-show="open" x-cloak>
-              <a class="menu-item" href="/buchungen/neu">{{ icon("bookings", "h-4 w-4") }}Buchung</a>
-              <a class="menu-item" href="/instandhaltung/neu">{{ icon("works", "h-4 w-4") }}Arbeit</a>
-              <a class="menu-item" href="/dokumente#hochladen">{{ icon("upload", "h-4 w-4") }}Dokument hochladen</a>
-              <a class="menu-item" href="/nebenkosten#neu">{{ icon("nk", "h-4 w-4") }}Nebenkostenabrechnung</a>
-              {% if not user.limited %}<a class="menu-item" href="/haeuser/neu">{{ icon("houses", "h-4 w-4") }}Haus</a>{% endif %}
-              <a class="menu-item" href="/fristen#neu">{{ icon("bell", "h-4 w-4") }}Termin</a>
+              {% if user.edits("buchungen") %}<a class="menu-item" href="/buchungen/neu">{{ icon("bookings", "h-4 w-4") }}Buchung</a>{% endif %}
+              {% if user.edits("instandhaltung") %}<a class="menu-item" href="/instandhaltung/neu">{{ icon("works", "h-4 w-4") }}Arbeit</a>{% endif %}
+              {% if user.edits("dokumente") %}<a class="menu-item" href="/dokumente#hochladen">{{ icon("upload", "h-4 w-4") }}Dokument hochladen</a>{% endif %}
+              {% if user.edits("nebenkosten") %}<a class="menu-item" href="/nebenkosten#neu">{{ icon("nk", "h-4 w-4") }}Nebenkostenabrechnung</a>{% endif %}
+              {% if user.has("verwalter") and not user.limited %}<a class="menu-item" href="/haeuser/neu">{{ icon("houses", "h-4 w-4") }}Haus</a>{% endif %}
+              {% if user.edits("objekt") %}<a class="menu-item" href="/fristen#neu">{{ icon("bell", "h-4 w-4") }}Termin</a>{% endif %}
             </div>
           </div>
           {% endif %}
@@ -157,16 +157,16 @@
   {# Leiste unten auf Handybreite #}
   <nav class="tab-bar" aria-label="Schnellwahl">
     <a href="/" {% if active == "overview" %}aria-current="page"{% endif %}>{{ icon("overview") }}Übersicht</a>
-    <a href="/haeuser" {% if active in ("houses", "units") %}aria-current="page"{% endif %}>{{ icon("houses") }}Objekte</a>
+    {% if user.can("objekt") %}<a href="/haeuser" {% if active in ("houses", "units") %}aria-current="page"{% endif %}>{{ icon("houses") }}Objekte</a>{% endif %}
     <button type="button" data-quick-open>{{ icon("search") }}Suche</button>
-    <a href="/nebenkosten" {% if active == "nk" %}aria-current="page"{% endif %}>{{ icon("nk") }}Nebenkosten</a>
+    {% if user.can("nebenkosten") %}<a href="/nebenkosten" {% if active == "nk" %}aria-current="page"{% endif %}>{{ icon("nk") }}Nebenkosten</a>{% endif %}
     <button type="button" @click="menu = !menu" :aria-expanded="menu.toString()" aria-expanded="false" aria-controls="seitenleiste">{{ icon("more") }}Mehr</button>
   </nav>
   {% endif %}
   </div>
   {% if user %}
   {# Schnellzugriff (app.js): Punkte der Seitenleiste, dazu Treffer von /schnellzugriff #}
-  <dialog class="quick" id="ic-quick" aria-label="Suche" data-search="/dokumente">
+  <dialog class="quick" id="ic-quick" aria-label="Suche" data-search="{{ '/dokumente' if user.can('dokumente') }}">
     <p hidden><span data-quick-text="pages">Seiten</span><span data-quick-text="ask">In allen Dokumenten suchen</span><span data-quick-text="none">Nichts gefunden.</span><span data-quick-text="account">Mein Konto</span></p>
     <div class="quick-head">
       {{ icon("search") }}

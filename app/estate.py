@@ -41,7 +41,7 @@ TERMS = ("LATERAL (SELECT t.cold + t.extra AS cold, t.extra, t.extra_label, t.nk
          "t.valid_from LIMIT 1) t")
 # Der Vertrag, der am Stichtag für die Wohnung `u` gilt; sonst der nächste, der noch beginnt
 CURRENT_LEASE = ("LATERAL (SELECT l.* FROM leases l WHERE l.unit_id = u.id AND (l.end_on IS NULL OR l.end_on >= :today) "
-                 "ORDER BY l.start_on LIMIT 1) l")
+                 "ORDER BY l.start_on, l.id LIMIT 1) l")
 
 
 NOTES_MAX = 4000  # Notizen an Haus und Mietverhältnis
@@ -62,10 +62,32 @@ async def houses(conn: AsyncConnection, today: date, *, scope: Scope) -> list:
           SELECT count(*) AS units, sum(u.area) AS area, count(c.id) AS occupied, sum(c.cold) AS cold
           FROM units u
           LEFT JOIN LATERAL (SELECT l.id, t.cold FROM leases l, {TERMS} WHERE l.unit_id = u.id AND {ACTIVE}
-                             ORDER BY l.start_on DESC LIMIT 1) c ON true
+                             ORDER BY l.start_on DESC, l.id DESC LIMIT 1) c ON true
           WHERE u.house_id = h.id) s ON true
         WHERE {scope.where("h.id", params)}
-        ORDER BY h.name"""), params)).all()
+        ORDER BY h.name, h.id"""), params)).all()
+
+
+async def choices(conn: AsyncConnection, today: date, *, scope: Scope, tenants: Scope) -> tuple[list, list]:
+    """(Häuser, Wohnungen) zur Auswahl in Filtern und Formularen der Module: nur Nummer und Bezeichnung, nichts sonst
+    vom Objekt. tenants: die Häuser, an denen der Benutzer das Modul Objekt hat; nur dort steht der Mieter an der
+    Wohnung (sonst leer)."""
+    params = {"today": today}
+    houses = (await conn.execute(text(
+        f"SELECT h.id, h.name FROM houses h WHERE {scope.where('h.id', params)} ORDER BY h.name, h.id"), params)).all()
+    units = (await conn.execute(text(f"""
+        SELECT u.id, u.house_id, u.label, h.name AS house_name,
+               {tenants.only("u.house_id", "l.tenant", params)} AS tenant
+        FROM units u JOIN houses h ON h.id = u.house_id
+        LEFT JOIN {CURRENT_LEASE} ON true
+        WHERE {scope.where("u.house_id", params)}
+        ORDER BY h.name, u.sort, u.label, u.id"""), params)).all()
+    return houses, units
+
+
+def by_house(houses: list, units: list) -> dict[int, list]:
+    """Wohnungen je Haus für das Auswahlfeld „Objekt“."""
+    return {house.id: [unit for unit in units if unit.house_id == house.id] for house in houses}
 
 
 async def house(conn: AsyncConnection, house_id: int):
@@ -99,7 +121,7 @@ async def units(conn: AsyncConnection, today: date, *, scope: Scope, house_id: i
         LEFT JOIN {CURRENT_LEASE} ON true
         LEFT JOIN {TERMS} ON l.id IS NOT NULL
         WHERE {' AND '.join(where)}
-        ORDER BY h.name, u.sort, u.label"""), params)).all()
+        ORDER BY h.name, u.sort, u.label, u.id"""), params)).all()
 
 
 async def unit(conn: AsyncConnection, unit_id: int, today: date):
@@ -113,7 +135,7 @@ async def unit(conn: AsyncConnection, unit_id: int, today: date):
 
 async def leases(conn: AsyncConnection, unit_id: int) -> list:
     """Alle Verträge einer Wohnung, der neueste zuerst."""
-    return (await conn.execute(text("SELECT * FROM leases WHERE unit_id = :u ORDER BY start_on DESC"),
+    return (await conn.execute(text("SELECT * FROM leases WHERE unit_id = :u ORDER BY start_on DESC, id DESC"),
                                {"u": unit_id})).all()
 
 
@@ -128,7 +150,7 @@ async def terms(conn: AsyncConnection, lease_ids: list[int]) -> dict[int, list]:
     """Mietstände je Vertrag, zeitlich geordnet."""
     result: dict[int, list] = {lease_id: [] for lease_id in lease_ids}
     if lease_ids:
-        rows = await conn.execute(text("SELECT * FROM lease_terms WHERE lease_id = ANY(:ids) ORDER BY valid_from"),
+        rows = await conn.execute(text("SELECT * FROM lease_terms WHERE lease_id = ANY(:ids) ORDER BY valid_from, id"),
                                   {"ids": lease_ids})
         for row in rows:
             result[row.lease_id].append(row)
@@ -539,7 +561,7 @@ async def vacancies(conn: AsyncConnection, today: date, *, scope: Scope) -> list
         FROM units u JOIN houses h ON h.id = u.house_id
         WHERE NOT EXISTS (SELECT 1 FROM leases l WHERE l.unit_id = u.id AND {ACTIVE})
           AND {scope.where("u.house_id", params)}
-        ORDER BY h.name, u.sort, u.label"""), params)).all()
+        ORDER BY h.name, u.sort, u.label, u.id"""), params)).all()
 
 
 def vacant_since(row) -> date | None:

@@ -391,7 +391,7 @@ async def statements(conn: AsyncConnection, *, scope: Scope) -> list:
                 AND p.document_id IS NULL) AS missing
         FROM nk_statements s JOIN houses h ON h.id = s.house_id
         WHERE {scope.where("s.house_id", params)}
-        ORDER BY s.status DESC, s.period_end DESC, h.name"""), params)).all()
+        ORDER BY s.status DESC, s.period_end DESC, h.name, s.id"""), params)).all()
 
 
 async def statement(conn: AsyncConnection, statement_id: int):
@@ -410,7 +410,7 @@ async def positions(conn: AsyncConnection, statement_id: int, *, scope: Scope) -
     document_id bleibt, wie es gespeichert ist."""
     params = {"s": statement_id}
     return (await conn.execute(text(
-        "SELECT p.*, d.name AS document_name, c.builtin FROM nk_positions p "
+        "SELECT p.*, d.name AS document_name, d.house_id AS document_house_id, c.builtin FROM nk_positions p "
         f"LEFT JOIN documents d ON d.id = p.document_id AND {scope.where('d.house_id', params)} "
         "LEFT JOIN cost_types c ON c.id = p.cost_type_id WHERE p.statement_id = :s ORDER BY p.sort, p.id"),
         params)).all()
@@ -441,7 +441,7 @@ async def create(conn: AsyncConnection, *, scope: Scope, house_id: int, start: d
     previous = (await conn.execute(text(
         # die letzte mit Positionen: auch eine nacherfasste, die aus einem Entwurf entstanden ist
         "SELECT s.id FROM nk_statements s WHERE s.house_id = :h AND s.id <> :id "
-        "AND EXISTS (SELECT 1 FROM nk_positions p WHERE p.statement_id = s.id) ORDER BY s.period_end DESC LIMIT 1"),
+        "AND EXISTS (SELECT 1 FROM nk_positions p WHERE p.statement_id = s.id) ORDER BY s.period_end DESC, s.id DESC LIMIT 1"),
         {"h": house_id, "id": statement_id})).scalar_one_or_none()
     if previous is not None:
         await conn.execute(text(
@@ -787,7 +787,7 @@ async def compute(conn: AsyncConnection, row) -> Result:
     """Die Abrechnung `row` (aus statement) mit dem Stand der Datenbank rechnen."""
     unit_rows = (await conn.execute(text(
         # umgelegt wird nach der Umlagefläche, wo sie von der Vertragsfläche abweicht
-        "SELECT id, label, coalesce(area_alloc, area) AS area, mea FROM units WHERE house_id = :h ORDER BY sort, label"),
+        "SELECT id, label, coalesce(area_alloc, area) AS area, mea FROM units WHERE house_id = :h ORDER BY sort, label, id"),
         {"h": row.house_id})).all()
     units = [UnitIn(u.id, u.label, fmt.dec(u.area), u.mea) for u in unit_rows]
     lease_rows = (await conn.execute(text(

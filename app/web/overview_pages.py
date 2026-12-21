@@ -1,7 +1,13 @@
-"""Übersicht, Statistiken, Fristen und der Schnellzugriff."""
+"""Übersicht, Statistiken, Fristen und der Schnellzugriff.
+
+Übersicht, Fristen und Schnellzugriff sind zusammengesetzt (access.MIXED): Geldzahlen und Diagramm gehören zu den
+Buchungen, „Vermietet“, Häuser, Wohnungen, Mieter und die eigenen Termine zum Objekt, Dokumente zu den Dokumenten,
+jeder Hinweis zu seinem Modul (app/hints.py). Die Statistiken sind Modul buchungen; Fläche, Belegung und Mieter stehen
+dort nur mit dem Modul Objekt am Haus."""
 
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -10,45 +16,61 @@ from sqlalchemy import text
 
 from app import access, charts, docs, estate, fmt, hints, ledger
 from app.auth.deps import csrf_protect
-from app.web.common import Manager, OptInt, Reader, csv_response, redirect, render
+from app.web.common import Manager, OptInt, Reader, _query, csv_response, redirect, render
 
 router = APIRouter(include_in_schema=False)
 ZERO = Decimal(0)
 CHART_YEARS = 3
 CHART_GROUPS = 12
+BOOKINGS = "/buchungen"  # dorthin führt ein Klick auf eine Säule
 
 
 async def _trend(conn, own: access.Scope, period: ledger.Period, *, house_id=None, unit_id=None) -> dict:
     """Einnahmen und Ausgaben über den Zeitraum: je Monat, bei mehr als zwei Jahren je Jahr."""
     months = fmt.months_in(period.start, period.end)
+    place = {"haus": house_id if not unit_id else None, "wohnung": unit_id}  # ein Klick öffnet die Buchungen dazu
     if len(months) <= 24:
         rows = await ledger.by_month(conn, period.start, period.end, scope=own, house_id=house_id, unit_id=unit_id)
         long = len(months) > 12
         groups = [(fmt.MONTHS_SHORT[month.month - 1] + (f" {month:%y}" if long and month.month == 1 else ""),
-                   fmt.month_name(month), [totals.income, totals.expenses]) for month, totals in rows]
+                   fmt.month_name(month), [totals.income, totals.expenses],
+                   BOOKINGS + _query(place, jahr=month.year, monat=month.month)) for month, totals in rows]
         unit = "Monat"
     else:
         rows = await ledger.by_year(conn, scope=own, house_id=house_id, unit_id=unit_id, first=period.start.year,
                                     last=period.end.year)
-        groups = [(str(year), str(year), [totals.income, totals.expenses]) for year, totals in rows]
+        groups = [(str(year), str(year), [totals.income, totals.expenses], BOOKINGS + _query(place, jahr=year))
+                  for year, totals in rows]
         unit = "Jahr"
     return {**charts.bars(groups, ["Einnahmen", "Ausgaben"]), "unit": unit}
 
 
+def _label_only(row, **blank):
+    """Ein Haus oder eine Wohnung als bloße Beschriftung: Was zum Modul Objekt gehört (blank), ist geleert."""
+    return SimpleNamespace(**{**row._mapping, **blank})
+
+
 @router.get("/")
 async def overview(request: Request, session: Reader, zeitraum: str = "12m"):
-    today, own = date.today(), session.user.scope
+    today, user = date.today(), session.user
+    own, objects = user.scope_of("buchungen"), user.scope_of("objekt")  # Geld und Diagramm; Häuser und Belegung
     async with request.app.state.engine.connect() as conn:
         period = ledger.period(zeitraum, today, await ledger.earliest(conn, scope=own))
         now = await ledger.totals(conn, period.start, period.end, scope=own)
         before = await ledger.totals(conn, *period.before, scope=own) if period.before else None
-        counts = await estate.counts(conn, today, scope=own)
-        houses = await estate.houses(conn, today, scope=own)
+        counts = await estate.counts(conn, today, scope=objects)
+        # die Tabelle der Häuser: jedes, an dem er Buchungen oder das Objekt hat; je Zeile nur, was dazugehört
+        houses = [house if objects.allows(house.id) else _label_only(house, units=0, occupied=0, cold=ZERO, zip="", city="")
+                  for house in await estate.houses(conn, today, scope=user.scope)
+                  if objects.allows(house.id) or own.allows(house.id)]
         per_house = await ledger.by_house(conn, period.start, period.end, scope=own)
         trend = await _trend(conn, own, period)
-        notes = await hints.items(conn, today, scope=own)
+        notes = await hints.items(conn, today, scope=user.scope, of=user.scope_of)
+        params: dict = {}
+        any_house = (await conn.execute(text(
+            f"SELECT EXISTS (SELECT 1 FROM houses h WHERE {user.scope.where('h.id', params)})"), params)).scalar_one()
     return await render(request, "overview.html", {
-        "period": period, "now": now, "before": before, "counts": counts, "trend": trend,
+        "period": period, "now": now, "before": before, "counts": counts, "trend": trend, "any_house": any_house,
         "change": {key: ledger.change(getattr(now, key), getattr(before, key)) if before else None
                   for key in ("income", "expenses", "result")},
         "houses": [(house, per_house.get(house.id, ledger.Totals())) for house in houses],
@@ -57,13 +79,18 @@ async def overview(request: Request, session: Reader, zeitraum: str = "12m"):
     }, session=session, active="overview")
 
 
-async def _stats(conn, own: access.Scope, today: date, zeitraum: str, haus: int | None, wohnung: int | None) -> dict:
-    houses = await estate.houses(conn, today, scope=own)
+async def _stats(conn, user, today: date, zeitraum: str, haus: int | None, wohnung: int | None) -> dict:
+    own, objects = user.scope_of("buchungen"), user.scope_of("objekt")
+    # ohne das Modul Objekt am Haus bleiben Haus und Wohnung Beschriftung: keine Fläche, Belegung, Miete, kein Mieter
+    houses = [item if objects.allows(item.id) else _label_only(item, area=ZERO, units=0, occupied=0, cold=ZERO)
+              for item in await estate.houses(conn, today, scope=own)]
     unit = await estate.unit(conn, wohnung, today) if wohnung else None
     if unit is not None and not own.allows(unit.house_id):
         unit = None
     if unit is not None:
         haus = unit.house_id
+        if not objects.allows(haus):
+            unit = _label_only(unit, area=ZERO, tenant=None)
     house = next((item for item in houses if item.id == haus), None)
     if house is None:
         haus = wohnung = unit = None
@@ -76,6 +103,9 @@ async def _stats(conn, own: access.Scope, today: date, zeitraum: str, haus: int 
     last_year = today.year
     years = list(range(last_year - CHART_YEARS + 1, last_year + 1))
     units = await estate.units(conn, today, scope=own, house_id=haus) if house else []
+    if house and not objects.allows(haus):
+        units = [_label_only(item, area=ZERO, tenant=None, occupied=False, cold=None) for item in units]
+    named = bool(house) and objects.allows(haus)
     compare_chart = None
     rows: list[dict] = []
     if scope == "gesamt":
@@ -83,25 +113,27 @@ async def _stats(conn, own: access.Scope, today: date, zeitraum: str, haus: int 
         per_year = await ledger.by_house_year(conn, years[0], years[-1], scope=own)
         per_house = await ledger.by_house(conn, period.start, period.end, scope=own)
         compare_chart = charts.bars(
-            [(item.name, item.name, [per_year.get((item.id, year), ledger.Totals()).result for year in years])
-             for item in houses[:CHART_GROUPS]], [str(year) for year in years])
+            [(item.name, item.name, [per_year.get((item.id, year), ledger.Totals()).result for year in years],
+              f"{BOOKINGS}?haus={item.id}") for item in houses[:CHART_GROUPS]], [str(year) for year in years])
         for item in houses:
             sums = per_house.get(item.id, ledger.Totals())
             rows.append({"href": f"/statistiken?haus={item.id}&zeitraum={period.key}", "name": item.name,
-                         "sub": f"{item.units} Wohnungen", "area": item.area, "totals": sums,
+                         "sub": f"{item.units} Wohnungen" if objects.allows(item.id) else "", "area": item.area,
+                         "totals": sums,
                          "per_area": sums.result / item.area if item.area else None,
-                         "occupied": item.occupied, "units": item.units})
+                         "occupied": item.occupied, "units": item.units, "named": objects.allows(item.id)})
     elif scope == "haus":
         area = house.area
         per_unit = await ledger.by_unit(conn, haus, period.start, period.end)
         yearly = {year: await ledger.by_unit(conn, haus, date(year, 1, 1), date(year, 12, 31)) for year in years}
         compare_chart = charts.bars(
-            [(item.label, item.label, [yearly[year].get(item.id, ledger.Totals()).result for year in years])
-             for item in units[:CHART_GROUPS]], [str(year) for year in years])
+            [(item.label, item.label, [yearly[year].get(item.id, ledger.Totals()).result for year in years],
+              f"{BOOKINGS}?wohnung={item.id}") for item in units[:CHART_GROUPS]], [str(year) for year in years])
         for item in units:
             sums = per_unit.get(item.id, ledger.Totals())
             rows.append({"href": f"/statistiken?wohnung={item.id}&zeitraum={period.key}", "name": item.label,
-                         "sub": item.tenant if item.occupied else "Leerstand", "area": item.area, "totals": sums,
+                         "sub": (item.tenant if item.occupied else "Leerstand") if named else "", "area": item.area,
+                         "totals": sums,
                          "per_area": sums.result / item.area if item.area else None,
                          "cold_area": item.cold / item.area if item.occupied and item.cold and item.area else None})
         shared = per_unit.get(None)
@@ -127,7 +159,7 @@ async def _stats(conn, own: access.Scope, today: date, zeitraum: str, haus: int 
 @router.get("/statistiken")
 async def stats(request: Request, session: Reader, zeitraum: str = "12m", haus: OptInt = None, wohnung: OptInt = None):
     async with request.app.state.engine.connect() as conn:
-        context = await _stats(conn, session.user.scope, date.today(), zeitraum, haus, wohnung)
+        context = await _stats(conn, session.user, date.today(), zeitraum, haus, wohnung)
     return await render(request, "stats.html", context, session=session, active="stats")
 
 
@@ -135,7 +167,7 @@ async def stats(request: Request, session: Reader, zeitraum: str = "12m", haus: 
 async def stats_export(request: Request, session: Reader, zeitraum: str = "12m", haus: OptInt = None,
                        wohnung: OptInt = None):
     async with request.app.state.engine.connect() as conn:
-        data = await _stats(conn, session.user.scope, date.today(), zeitraum, haus, wohnung)
+        data = await _stats(conn, session.user, date.today(), zeitraum, haus, wohnung)
     head = ["Kaltmiete", "Sonstige Einnahmen", "Instandhaltung", "Modernisierung", "Reparaturen",
             "Verwaltung und nicht umlagefähig", "Ergebnis"]
 
@@ -158,37 +190,42 @@ async def reminders(request: Request, session: Reader, dokument: OptInt = None, 
                     bearbeiten: OptInt = None):
     """Hinweise und eigene Termine. dokument, wohnung: das Formular für einen neuen Termin ist damit vorbelegt;
     bearbeiten: das Formular zeigt diesen Termin zum Ändern."""
-    today, scope, params = date.today(), session.user.scope, {}
+    today, user, params = date.today(), session.user, {}
+    scope = user.scope_of("objekt")  # die eigenen Termine gehören zum Objekt
     async with request.app.state.engine.connect() as conn:
-        notes = await hints.items(conn, today, scope=scope)
-        # Termine der Häuser des Benutzers (die ohne Haus nur für alle Häuser); das Dokument nur, wenn er es sehen darf
+        notes = await hints.items(conn, today, scope=user.scope, of=user.scope_of)
+        # Termine der Häuser des Benutzers (die ohne Haus nur für alle Häuser); das Dokument ist ein Verweis
         own = (await conn.execute(text(
             "SELECT r.id, r.title, r.due_on, r.house_id, r.unit_id, r.repeat_months, r.note, r.done_at, "
-            "d.id AS document_id, h.name AS house_name, u.label AS unit_label, d.name AS document_name FROM reminders r "
+            "d.id AS document_id, h.name AS house_name, u.label AS unit_label, d.name AS document_name, "
+            "d.house_id AS document_house_id FROM reminders r "
             "LEFT JOIN houses h ON h.id = r.house_id LEFT JOIN units u ON u.id = r.unit_id "
             f"LEFT JOIN documents d ON d.id = r.document_id AND {scope.where('d.house_id', params)} "
             f"WHERE {scope.where('r.house_id', params)} "
-            "ORDER BY (r.done_at IS NOT NULL), r.due_on LIMIT 200"), params)).all()
-        houses = await estate.houses(conn, today, scope=scope)
-        units = await estate.units(conn, today, scope=scope)
-        edit = next((row for row in own if row.id == bearbeiten), None) if session.user.has("verwalter") else None
+            "ORDER BY (r.done_at IS NOT NULL), r.due_on, r.id LIMIT 200"), params)).all()
+        write = user.scope_of("objekt", write=True)
+        houses, units = (await estate.choices(conn, today, scope=write, tenants=write) if user.edits("objekt")
+                         else ([], []))
+        edit = next((row for row in own if row.id == bearbeiten and user.edits("objekt", row.house_id)), None)
+        # ein neuer Termin zu einem Dokument: Modul Dokumente (dokument hat need() geprüft)
         params = {"id": dokument or (edit.document_id if edit else None)}
         document = (await conn.execute(text(
             "SELECT d.id, d.name, d.house_id, d.unit_id FROM documents d WHERE d.id = :id "
-            f"AND {scope.where('d.house_id', params)}"), params)).one_or_none() \
-            if dokument or (edit and edit.document_id) else None
-        # zum Verknüpfen: die Dokumente des Hauses, an dem der Termin hängt
+            f"AND {(user.scope_of('dokumente') if dokument else scope).where('d.house_id', params)}"),
+            params)).one_or_none() if dokument or (edit and edit.document_id) else None
+        # zum Verknüpfen: die Dokumente des Hauses, an dem der Termin hängt – mit dem Modul Dokumente dort
         choices = (await conn.execute(text(
             "SELECT d.id, d.name FROM documents d WHERE d.house_id = :h AND (CAST(:u AS bigint) IS NULL OR d.unit_id = :u "
             "OR d.unit_id IS NULL) ORDER BY coalesce(d.doc_date, d.mtime::date, d.added_at::date) DESC NULLS LAST, "
-            "d.name LIMIT 400"), {"h": edit.house_id, "u": edit.unit_id})).all() if edit and edit.house_id else []
+            "d.name, d.id LIMIT 400"), {"h": edit.house_id, "u": edit.unit_id})).all() \
+            if edit and edit.house_id and user.can("dokumente", edit.house_id) else []
     if edit:
         unit_id, house_id = edit.unit_id, edit.house_id
     else:
         unit_id, house_id = (document.unit_id, document.house_id) if document else (wohnung, None)
     return await render(request, "reminders.html", {
         "hints": notes, "own": own, "houses": houses, "document": document, "edit": edit, "choices": choices,
-        "units_by_house": {house.id: [unit for unit in units if unit.house_id == house.id] for house in houses},
+        "units_by_house": estate.by_house(houses, units),
         "target": f"u:{unit_id}" if unit_id else (f"h:{house_id}" if house_id else "")}, session=session,
         active="overview")
 
@@ -233,7 +270,7 @@ def _reminder_error(session) -> str:
 async def reminder_create(request: Request, session: Manager):
     form = await request.form()
     async with request.app.state.engine.begin() as conn:
-        values = await _reminder_values(conn, session.user.scope, form)
+        values = await _reminder_values(conn, session.user.scope_of("objekt", write=True), form)
         if values is None:
             return redirect("/fristen", error=_reminder_error(session))
         await conn.execute(text(
@@ -248,7 +285,7 @@ async def reminder_update(request: Request, session: Manager, reminder_id: int):
     """Einen bestehenden Termin ändern: Bezeichnung, Datum, Wiederholung, Notiz, Haus oder Wohnung, Dokument."""
     form = await request.form()
     async with request.app.state.engine.begin() as conn:
-        values = await _reminder_values(conn, session.user.scope, form, reminder_id)
+        values = await _reminder_values(conn, session.user.scope_of("objekt", write=True), form, reminder_id)
         if values is None:
             return redirect(f"/fristen?bearbeiten={reminder_id}#neu", error=_reminder_error(session))
         changed = await conn.execute(text(
@@ -291,11 +328,13 @@ async def quick(request: Request, session: Reader, q: str = ""):
     if len(query) < 2:
         return JSONResponse({"groups": []})
     like = f"%{query}%"
-    groups, scope, params = [], session.user.scope, {"q": like}
+    user = session.user
+    groups, scope, params = [], user.scope_of("objekt"), {"q": like}  # Häuser, Wohnungen und Mieter: Modul Objekt
+    library = user.scope_of("dokumente")
     async with request.app.state.engine.connect() as conn:
         found = (await conn.execute(text(
             "SELECT h.id, h.name, h.street, h.city FROM houses h WHERE (h.name ILIKE :q OR h.street ILIKE :q "
-            f"OR h.city ILIKE :q) AND {scope.where('h.id', params)} ORDER BY h.name LIMIT 5"), params)).all()
+            f"OR h.city ILIKE :q) AND {scope.where('h.id', params)} ORDER BY h.name, h.id LIMIT 5"), params)).all()
         if found:
             groups.append({"label": "Häuser", "items": [
                 {"title": row.name, "sub": ", ".join(part for part in (row.street, row.city) if part and part != row.name),
@@ -305,7 +344,7 @@ async def quick(request: Request, session: Reader, q: str = ""):
             groups.append({"label": "Wohnungen & Mieter", "items": [
                 {"title": f"{row.tenant} · {row.label}" if row.tenant else row.label, "sub": row.house_name,
                  "href": f"/wohnungen/{row.id}"} for row in found]})
-        result = await docs.search(conn, query, scope=scope, limit=6)
+        result = await docs.search(conn, query, scope=library, limit=6, bookings=user.scope_of("buchungen"))
         if result["rows"]:
             groups.append({"label": f"Dokumente ({fmt.number(result['total'])})", "items": [
                 {"title": row.name, "sub": " · ".join(part for part in (row.house_name, row.unit_label) if part),
