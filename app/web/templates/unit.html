@@ -9,13 +9,13 @@
     <h1 class="page-title mt-2">{{ unit.label }}{% if unit.tenant and unit.occupied %} <span class="text-muted">· {{ unit.tenant }}</span>{% endif %}</h1>
     <p class="page-sub">{{ unit_kinds[unit.kind] ~ " · " if unit.kind != "wohnung" }}{{ unit.position ~ " · " if unit.position }}{{ unit.area | area }}{% if unit.area_alloc is not none and unit.area_alloc != unit.area %} (Umlage {{ unit.area_alloc | area }}){% endif %}{% if unit.parent_label %} · zu <a class="link" href="/wohnungen/{{ unit.parent_id }}">{{ unit.parent_label }}</a>{% endif %}{% if unit.rooms %} · {{ unit.rooms | num(1) | replace(",0", "") }} Zimmer{% endif %}{% if unit.features %} · {{ unit.features }}{% endif %}{% if unit.extras %} · {{ unit.extras }}{% endif %}</p>
   </div>
-  <div class="flex flex-wrap gap-3">
+  <div class="head-actions flex flex-wrap gap-3">
     {% if can %}<a class="btn btn-quiet" href="/wohnungen/{{ unit.id }}/bearbeiten">Bearbeiten</a>{% endif %}
     {% if user.edits("buchungen", unit.house_id) %}<a class="btn btn-primary" href="/buchungen/neu?wohnung={{ unit.id }}&zurueck=/wohnungen/{{ unit.id }}">{{ icon("plus", "h-4 w-4") }}Buchung</a>{% endif %}
   </div>
 </header>
 <div class="mt-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-  <nav aria-label="Bereiche der Wohnung" class="flex flex-wrap gap-2.5">
+  <nav aria-label="Bereiche der Wohnung" class="tabs flex flex-wrap gap-2.5 max-md:w-[calc(100%+2rem)]">
     {% for key, label in tabs %}{% set q = query({}, tab=key if key != "ueberblick", zeitraum=period.key if period.key != "12m") %}<a class="chip {{ 'chip-on' if key == tab }}" href="/wohnungen/{{ unit.id }}{{ q if q != '?' }}" {% if key == tab %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
   </nav>
   {% if tab in ("ueberblick", "zahlungen") and has.buchungen %}{{ period_switch(period, {"tab": tab if tab != "ueberblick"}) }}{% endif %}
@@ -27,7 +27,7 @@
     <h2 class="heading text-lg">Mieter</h2>
     {% if unit.lease_id %}
     <p class="mt-4 font-heading text-xl font-semibold">{{ unit.tenant }}</p>
-    <p class="mt-1 text-sm text-muted">{{ unit.persons }} {{ "Person" if unit.persons == 1 else "Personen" }}{% if unit.phone %} · {{ unit.phone }}{% endif %}{% if unit.email %} · <a class="link" href="mailto:{{ unit.email }}">{{ unit.email }}</a>{% endif %}</p>
+    <p class="mt-1 text-sm text-muted">{{ unit.persons }} {{ "Person" if unit.persons == 1 else "Personen" }}{% if unit.phone %} · <a class="link" href="tel:{{ unit.phone | tel }}">{{ unit.phone }}</a>{% endif %}{% if unit.email %} · <a class="link" href="mailto:{{ unit.email }}">{{ unit.email }}</a>{% endif %}</p>
     {% if timeline %}
     <div class="mt-7">
       <div class="flex items-baseline justify-between text-sm"><span class="text-muted">Mietdauer</span><span class="font-heading text-lg font-semibold">{{ duration(unit.start_on, timeline.end) }}</span></div>
@@ -82,7 +82,7 @@
       <a class="link text-sm" href="/wohnungen/{{ unit.id }}/ergebnis.csv">CSV</a>
     </div>
     {% if by_year %}
-    <div class="table-wrap">
+    <div class="table-wrap table-keep">
       <table class="data-table">
         <thead><tr><th>Jahr</th><th class="num">Kaltmiete</th><th class="num">Sonstige</th><th class="num">Instandh.</th><th class="num">Modern.</th><th class="num">Reparat.</th><th class="num">Verwaltung</th><th class="num">Ergebnis</th></tr></thead>
         <tbody>
@@ -111,7 +111,7 @@
       <div class="flex items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Dokumente</h2><a class="link text-sm" href="/wohnungen/{{ unit.id }}?tab=dokumente">alle {{ document_count }}</a></div>
       {% if documents %}
       <ul class="px-3 pb-3">
-        {% for d in documents %}<li><a class="flex items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-accent-surface" href="/dokumente?wohnung={{ unit.id }}&d={{ d.id }}"><span class="ext">{{ d.ext | ext }}</span><span class="min-w-0 flex-1 truncate">{{ d.name }}</span><span class="shrink-0 text-xs text-muted">{{ (d.doc_date or d.mtime) | day }}</span></a></li>{% endfor %}
+        {% for d in documents %}<li><a class="flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-accent-surface" href="/dokumente?wohnung={{ unit.id }}&d={{ d.id }}"><span class="ext">{{ d.ext | ext }}</span><span class="min-w-0 flex-1 truncate">{{ d.name }}</span><span class="shrink-0 text-xs text-muted">{{ (d.doc_date or d.mtime) | day }}</span></a></li>{% endfor %}
       </ul>
       {% else %}<p class="empty px-6 pb-6 text-sm">Noch keine Dokumente.</p>{% endif %}
     </div>
@@ -154,19 +154,19 @@
       {% if lease.terminated_on or lease.end_reason %}<div><dt>Kündigung</dt><dd>{% if lease.terminated_on %}vom {{ lease.terminated_on | day }}{% endif %}{% if lease.terminated_by %} · durch {{ terminated_by[lease.terminated_by] }}{% endif %}{% if lease.end_reason %} · {{ lease.end_reason }}{% endif %}</dd></div>{% endif %}
       {% if lease.legal_ref %}<div><dt>Rechtsstreit</dt><dd>{{ lease.legal_ref }}</dd></div>{% endif %}
       {% if increase.get(lease.id) %}<div><dt>Mieterhöhung frühestens</dt><dd>{{ "jetzt möglich" if increase[lease.id] <= today else "ab " ~ (increase[lease.id] | day) }}</dd></div>{% endif %}
-      <div><dt>Kontakt</dt><dd>{{ lease.phone or "–" }}{% if lease.email %} · {{ lease.email }}{% endif %}</dd></div>
+      <div><dt>Kontakt</dt><dd>{% if lease.phone %}<a class="link" href="tel:{{ lease.phone | tel }}">{{ lease.phone }}</a>{% else %}–{% endif %}{% if lease.email %} · <a class="link" href="mailto:{{ lease.email }}">{{ lease.email }}</a>{% endif %}</dd></div>
       {% if lease.iban %}<div><dt>Konto des Mieters</dt><dd>{{ lease.iban }}{% if lease.bank %} · {{ lease.bank }}{% endif %}</dd></div>{% endif %}
       {% if lease.new_address %}<div><dt>Neue Anschrift</dt><dd>{{ lease.new_address }}</dd></div>{% endif %}
       {% if lease.notes %}<div><dt>Notizen</dt><dd class="whitespace-pre-line">{{ lease.notes }}</dd></div>{% endif %}
     </dl>
     <div class="min-w-0">
       <p class="label-quiet">Miete im Verlauf</p>
-      <div class="table-wrap mt-2"><table class="data-table">
+      <div class="table-wrap mt-2"><table class="data-table cards">
         <thead><tr><th>Gültig ab</th><th class="num">Kaltmiete</th><th class="num">Nebenkosten</th><th class="num">Heizung</th><th>Anlass</th><th></th></tr></thead>
         <tbody>
           {% for term in terms[lease.id] | reverse %}
-          <tr><td class="whitespace-nowrap">{{ term.valid_from | day }}</td><td class="num">{{ term.cold | eur2 }}{% if term.extra %}<span class="block text-xs text-muted">+ {{ term.extra | eur2 }} {{ term.extra_label }}</span>{% endif %}</td><td class="num">{{ term.nk | eur2 }}</td><td class="num">{{ term.heat | eur2 }}</td><td class="text-muted">{{ term.note }}{% if term.document_id in term_documents %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="{{ doc_href(term.document_id, unit.house_id) }}" target="_blank" rel="noopener" title="{{ term_documents[term.document_id] }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}</td>
-            <td class="text-right">{% if can and not loop.last %}<form method="post" action="/vertraege/{{ lease.id }}/miete/{{ term.id }}/loeschen"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-remove btn-small" data-frage="Die Anpassung ab {{ term.valid_from | day }} zurücknehmen?" aria-label="Anpassung löschen">{{ icon("trash", "h-4 w-4") }}</button></form>{% endif %}</td></tr>
+          <tr><td class="c-title whitespace-nowrap"><span class="font-normal text-muted md:hidden">ab </span>{{ term.valid_from | day }}</td><td class="c-value num">{{ term.cold | eur2 }}{% if term.extra %}<span class="block text-xs font-normal text-muted">+ {{ term.extra | eur2 }} {{ term.extra_label }}</span>{% endif %}</td><td class="num" data-label="Nebenkosten">{{ term.nk | eur2 }}</td><td class="num" data-label="Heizung">{{ term.heat | eur2 }}</td><td class="c-wide text-muted">{{ term.note }}{% if term.document_id in term_documents %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="{{ doc_href(term.document_id, unit.house_id) }}" target="_blank" rel="noopener" title="{{ term_documents[term.document_id] }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}</td>
+            <td class="c-end text-right">{% if can and not loop.last %}<form method="post" action="/vertraege/{{ lease.id }}/miete/{{ term.id }}/loeschen"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-remove btn-small" data-frage="Die Anpassung ab {{ term.valid_from | day }} zurücknehmen?" aria-label="Anpassung löschen">{{ icon("trash", "h-4 w-4") }}</button></form>{% endif %}</td></tr>
           {% endfor %}
         </tbody>
       </table></div>
@@ -198,7 +198,7 @@
       <div class="table-wrap mt-2"><table class="data-table">
         <tbody>
           {% for t in tenants[lease.id] %}
-          <tr><td>{{ t.name }}<span class="block text-xs text-muted">{{ "Vertragspartner" if t.party else "im Haushalt" }}{% if t.born_on %} · geb. {{ t.born_on | day }}{% endif %}{% if t.note %} · {{ t.note }}{% endif %}</span></td><td class="text-sm text-muted">{{ t.phone }}{{ " · " if t.phone and t.email }}{{ t.email }}</td>
+          <tr><td>{{ t.name }}<span class="block text-xs text-muted">{{ "Vertragspartner" if t.party else "im Haushalt" }}{% if t.born_on %} · geb. {{ t.born_on | day }}{% endif %}{% if t.note %} · {{ t.note }}{% endif %}</span></td><td class="text-sm text-muted">{% if t.phone %}<a class="link" href="tel:{{ t.phone | tel }}">{{ t.phone }}</a>{% endif %}{{ " · " if t.phone and t.email }}{{ t.email }}</td>
             <td class="text-right">{% if can %}<form method="post" action="/vertraege/{{ lease.id }}/personen"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" name="loeschen" value="{{ t.id }}" class="btn btn-remove btn-small" data-frage="{{ t.name }} entfernen?" aria-label="Person entfernen">{{ icon("trash", "h-4 w-4") }}</button></form>{% endif %}</td></tr>
           {% endfor %}
         </tbody>
@@ -211,7 +211,7 @@
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <div><label class="field-label" for="pn{{ lease.id }}">Name</label><input class="input" id="pn{{ lease.id }}" name="name" maxlength="160" required></div>
           <div><label class="field-label" for="pb{{ lease.id }}">Geboren am</label><input class="input" id="pb{{ lease.id }}" name="born_on" type="date"></div>
-          <div><label class="field-label" for="pp{{ lease.id }}">Telefon</label><input class="input" id="pp{{ lease.id }}" name="phone" maxlength="60"></div>
+          <div><label class="field-label" for="pp{{ lease.id }}">Telefon</label><input class="input" id="pp{{ lease.id }}" name="phone" type="tel" maxlength="60"></div>
           <div><label class="field-label" for="pe{{ lease.id }}">E-Mail</label><input class="input" id="pe{{ lease.id }}" name="email" type="email" maxlength="160"></div>
           <div class="sm:col-span-2"><label class="field-label" for="po{{ lease.id }}">Anmerkung</label><input class="input" id="po{{ lease.id }}" name="note" maxlength="300" placeholder="früherer Name, ausgezogen am …"></div>
           <label class="flex items-center gap-2.5 text-sm"><input type="checkbox" name="party" value="1" checked> Vertragspartner</label>
@@ -268,12 +268,14 @@
   <div class="flex flex-wrap items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Buchungen{% if period.bounded %} · {{ period.title }}{% endif %}</h2><span class="text-sm text-muted">{{ booking_count }} · Summe {{ total | signed(2) }}</span></div>
   {% if bookings %}
   <div class="table-wrap">
-    <table class="data-table">
+    <table class="data-table cards" data-more="25">
       <thead><tr><th>Datum</th><th>Art</th><th>Bezeichnung</th><th>Empfänger / Zahler</th><th class="num">Betrag</th><th></th></tr></thead>
       <tbody>
+        {% set seen = namespace(month=none) %}
         {% for b in bookings %}
-        <tr><td class="whitespace-nowrap">{{ b.booked_on | day }}</td><td>{{ booking_categories[b.category][0] }}</td><td>{{ b.label }}{% if b.document_id and b.document_name is not none %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="{{ doc_href(b.document_id, b.document_house_id) }}" target="_blank" rel="noopener" title="Beleg: {{ b.document_name }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}</td><td>{{ b.party }}</td><td class="num font-medium">{{ money(b.amount, 2) }}</td>
-          <td class="text-right">{% if user.edits("buchungen", unit.house_id) %}<a class="link text-sm" href="/buchungen/{{ b.id }}/bearbeiten?zurueck=/wohnungen/{{ unit.id }}?tab=zahlungen">Ändern</a>{% endif %}</td></tr>
+        {% if (b.booked_on.year, b.booked_on.month) != seen.month %}{% set seen.month = (b.booked_on.year, b.booked_on.month) %}<tr class="group-row"><th colspan="6" scope="colgroup">{{ b.booked_on | month_name }}</th></tr>{% endif %}
+        <tr><td class="whitespace-nowrap">{{ b.booked_on | day }}</td><td>{{ booking_categories[b.category][0] }}</td><td class="c-title">{{ b.label }}{% if not b.label %}<span class="md:hidden">{{ booking_categories[b.category][0] }}</span>{% endif %}{% if b.document_id and b.document_name is not none %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="{{ doc_href(b.document_id, b.document_house_id) }}" target="_blank" rel="noopener" title="Beleg: {{ b.document_name }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}</td><td>{{ b.party }}</td><td class="c-value num font-medium">{{ money(b.amount, 2) }}</td>
+          <td class="c-go text-right">{% if user.edits("buchungen", unit.house_id) %}<a class="link row-go text-sm" href="/buchungen/{{ b.id }}/bearbeiten?zurueck=/wohnungen/{{ unit.id }}?tab=zahlungen">Ändern</a>{% endif %}</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -286,13 +288,13 @@
   <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Abrechnungen</h2></div>
   {% if results %}
   <div class="table-wrap">
-    <table class="data-table">
+    <table class="data-table cards">
       <thead><tr><th>Zeitraum</th><th>Mieter</th><th class="num">Tage</th><th class="num">Kosten</th><th class="num">Vorauszahlungen</th><th class="num">Ergebnis</th><th></th></tr></thead>
       <tbody>
         {% for r in results %}
-        <tr><td class="whitespace-nowrap"><a class="row-link" href="/nebenkosten/{{ r.statement_id }}">{{ r.period_start | day }} – {{ r.period_end | day }}</a></td><td>{{ r.tenant }}</td><td class="num">{{ r.days }}</td><td class="num">{{ r.costs | eur2 }}</td><td class="num">{{ r.advances | eur2 if r.lease_id is not none else "–" }}</td>
-          <td class="num font-semibold">{% if r.lease_id is none %}<span class="font-normal text-muted">Eigentümer</span>{% else %}<span class="{{ 'gain' if r.balance >= 0 else 'loss' }}">{{ "Guthaben" if r.balance >= 0 else "Nachzahlung" }} {{ (r.balance | abs) | eur2 }}</span>{% endif %}</td>
-          <td class="text-right">{% if r.document_id %}<a class="link text-sm" href="/dokumente/{{ r.document_id }}/datei" target="_blank" rel="noopener">PDF</a>{% endif %}</td></tr>
+        <tr><td class="c-title whitespace-nowrap"><a class="row-link" href="/nebenkosten/{{ r.statement_id }}">{{ r.period_start | day }} – {{ r.period_end | day }}</a></td><td>{{ r.tenant }}</td><td class="num" data-label="Tage">{{ r.days }}</td><td class="num" data-label="Kosten">{{ r.costs | eur2 }}</td><td class="num {{ 'c-off' if r.lease_id is none }}" data-label="Vorauszahlungen">{{ r.advances | eur2 if r.lease_id is not none else "–" }}</td>
+          <td class="c-wide num font-semibold">{% if r.lease_id is none %}<span class="font-normal text-muted">Eigentümer</span>{% else %}<span class="{{ 'gain' if r.balance >= 0 else 'loss' }}">{{ "Guthaben" if r.balance >= 0 else "Nachzahlung" }} {{ (r.balance | abs) | eur2 }}</span>{% endif %}</td>
+          <td class="c-value text-right">{% if r.document_id %}<a class="link text-sm" href="/dokumente/{{ r.document_id }}/datei" target="_blank" rel="noopener">PDF</a>{% endif %}</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -305,12 +307,12 @@
   <div class="flex flex-wrap items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Dokumente zur Wohnung</h2><a class="link text-sm" href="/dokumente?wohnung={{ unit.id }}">In der Suche öffnen</a></div>
   {% if documents %}
   <div class="table-wrap">
-    <table class="data-table">
+    <table class="data-table cards">
       <thead><tr><th>Dokument</th><th>Art</th><th>Datum</th><th class="num">Seiten</th><th></th></tr></thead>
       <tbody>
         {% for d in documents %}
-        <tr><td><a class="row-link inline-flex items-center gap-3" href="/dokumente?wohnung={{ unit.id }}&d={{ d.id }}"><span class="ext">{{ d.ext | ext }}</span>{{ d.name }}</a></td><td>{{ doc_category.get(d.category, d.category) }}{% if d.lease_tenant %}<span class="block text-xs text-muted">{{ d.lease_tenant }}</span>{% endif %}</td><td class="whitespace-nowrap">{{ (d.doc_date or d.mtime) | day }}</td><td class="num">{{ d.pages or "–" }}</td>
-          <td class="text-right"><a class="link text-sm" href="/dokumente/{{ d.id }}/datei" target="_blank" rel="noopener">Öffnen</a></td></tr>
+        <tr><td class="c-wide"><a class="row-link row-go inline-flex items-center gap-3 max-md:text-[0.9375rem]" href="/dokumente?wohnung={{ unit.id }}&d={{ d.id }}"><span class="ext">{{ d.ext | ext }}</span>{{ d.name }}</a></td><td>{{ doc_category.get(d.category, d.category) }}{% if d.lease_tenant %}<span class="block text-xs text-muted">{{ d.lease_tenant }}</span>{% endif %}</td><td class="whitespace-nowrap">{{ (d.doc_date or d.mtime) | day }}</td><td class="c-off num">{{ d.pages or "–" }}</td>
+          <td class="c-end text-right"><a class="link text-sm" href="/dokumente/{{ d.id }}/datei" target="_blank" rel="noopener">Öffnen</a></td></tr>
         {% endfor %}
       </tbody>
     </table>

@@ -19,7 +19,7 @@
 <nav aria-label="Schritte" class="steps mt-6">
   {% for n, label in steps %}
   <a class="step {{ 'step-on' if n == step else ('step-done' if n < statement.step or n < step) }}" href="/nebenkosten/{{ statement.id }}?schritt={{ n }}" {% if n == step %}aria-current="step"{% endif %}>
-    <span class="step-n">{% if n < step %}<svg class="tick tick-still" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8" pathLength="1"/></svg>{% else %}{{ n }}{% endif %}</span>{{ label }}
+    <span class="step-n">{% if n < step %}<svg class="tick tick-still" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8" pathLength="1"/></svg>{% else %}{{ n }}{% endif %}</span>{{ label }}{% if n == step %}<span class="step-of">Schritt {{ n }} von {{ steps | length }}</span>{% endif %}
   </a>
   {% endfor %}
 </nav>
@@ -67,11 +67,11 @@
     <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Mietverhältnisse im Zeitraum</h2></div>
     {% if result.shares %}
     <div class="table-wrap">
-      <table class="data-table">
+      <table class="data-table cards">
         <thead><tr><th>Wohnung</th><th>Mieter</th><th>Von</th><th>Bis</th><th class="num">Tage</th><th class="num">Personen</th></tr></thead>
         <tbody>
           {% for s in result.shares %}
-          <tr><td>{{ s.unit_label }}</td><td>{% if s.lease_id %}{{ s.tenant }}{% else %}<span class="badge badge-warn">Leerstand</span>{% endif %}</td><td class="whitespace-nowrap">{{ s.start | day }}</td><td class="whitespace-nowrap">{{ s.end | day }}</td><td class="num">{{ s.days }}</td><td class="num">{{ s.persons if s.lease_id else "–" }}</td></tr>
+          <tr><td class="c-title">{{ s.unit_label }}</td><td class="c-value [overflow-wrap:anywhere]">{% if s.lease_id %}{{ s.tenant }}{% else %}<span class="badge badge-warn">Leerstand</span>{% endif %}</td><td class="whitespace-nowrap">{{ s.start | day }}</td><td class="whitespace-nowrap" data-label="–">{{ s.end | day }}</td><td class="num" data-label="Tage">{{ s.days }}</td><td class="num {{ 'c-off' if not s.lease_id }}" data-label="Personen">{{ s.persons if s.lease_id else "–" }}</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -102,25 +102,26 @@
         <span x-show="state === 'error'" x-cloak class="text-danger">Nicht gespeichert. <button type="button" class="link" @click="save()">Noch einmal</button></span>
       </p>
     </div>
+    {# am Telefon eine Karte je Kostenposition: Kostenart und Beleg, Umlageschlüssel und Betrag nebeneinander #}
     <div class="table-wrap">
-      <table class="data-table">
+      <table class="data-table cards cards-form">
         <thead><tr><th class="min-w-56">Kostenart und Beleg</th><th class="min-w-44">Umlageschlüssel</th><th class="num min-w-32">Betrag in €</th><th>Umlagefähig</th><th></th></tr></thead>
         <tbody>
           <template x-for="(item, index) in items" :key="index">
             <tr>
               <td>
                 <input class="input-cell" x-model="item.name" maxlength="120" aria-label="Kostenart" data-position-name {{ "disabled" if not can }}>
-                <button type="button" class="mt-1 flex max-w-full items-center gap-1.5 text-xs" :class="item.document_id ? 'text-fg' : 'text-muted hover:text-fg'" @click="pick(item, $el)" {{ "disabled" if not can }}>
+                <button type="button" class="mt-1 flex max-w-full items-center gap-1.5 text-xs max-md:min-h-11 max-md:text-sm" :class="item.document_id ? 'text-fg' : 'text-muted hover:text-fg'" @click="pick(item, $el)" {{ "disabled" if not can }}>
                   {{ icon("clip", "h-3.5 w-3.5") }}<span class="truncate" x-text="item.document_name || 'Beleg wählen'"></span>
                 </button>
               </td>
-              <td><select class="input-cell" x-model="item.key" aria-label="Umlageschlüssel" {{ "disabled" if not can }}>{% for key, label in nk_keys.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></td>
-              <td>
+              <td class="c-half" data-label="Umlageschlüssel"><select class="input-cell" x-model="item.key" aria-label="Umlageschlüssel" {{ "disabled" if not can }}>{% for key, label in nk_keys.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></td>
+              <td class="c-half" data-label="Betrag in €">
                 <input class="input-cell num" x-model="item.amount" inputmode="decimal" aria-label="Betrag" :disabled="item.key === 'direkt'" :placeholder="item.key === 'direkt' ? 'je Wohnung' : ''" {{ "disabled" if not can }}>
-                <button type="button" class="mt-1 block w-full text-right text-xs whitespace-nowrap text-muted hover:text-fg" x-show="item.booked && item.booked !== item.amount && item.key !== 'direkt'" x-cloak @click="item.amount = item.booked" {{ "disabled" if not can }}>gebucht: <span x-text="item.booked"></span> €</button>
+                <button type="button" class="mt-1 block w-full text-right text-xs whitespace-nowrap text-muted hover:text-fg max-md:min-h-9 max-md:text-sm" x-show="item.booked && item.booked !== item.amount && item.key !== 'direkt'" x-cloak @click="item.amount = item.booked" {{ "disabled" if not can }}>gebucht: <span x-text="item.booked"></span> €</button>
               </td>
-              <td><input type="checkbox" class="switch mt-2" x-model="item.allocable" aria-label="umlagefähig" {{ "disabled" if not can }}></td>
-              <td>
+              <td class="c-fit"><label class="flex items-center gap-2.5 max-md:min-h-11"><input type="checkbox" class="switch md:mt-2" x-model="item.allocable" aria-label="umlagefähig" {{ "disabled" if not can }}><span class="md:hidden">umlagefähig</span></label></td>
+              <td class="c-end">
                 {% if can %}
                 <span class="flex justify-end gap-1">
                   <button type="button" class="btn btn-remove btn-small !px-2" @click="move(index, -1)" :disabled="index === 0" aria-label="Nach oben">{{ icon("up", "h-4 w-4") }}</button>
@@ -132,7 +133,7 @@
             </tr>
           </template>
         </tbody>
-        <tfoot><tr><td colspan="2">Umlagefähig gesamt</td><td class="num" x-text="total"></td><td colspan="2" class="text-sm font-normal text-muted"><span x-show="missing" x-cloak><span x-text="missing"></span> ohne Beleg</span></td></tr></tfoot>
+        <tfoot><tr><td colspan="2" class="c-half">Umlagefähig gesamt</td><td class="c-half num max-md:text-right" x-text="total"></td><td colspan="2" class="text-sm font-normal text-muted" :class="missing ? '' : 'c-off'"><span x-show="missing" x-cloak><span x-text="missing"></span> ohne Beleg</span></td></tr></tfoot>
       </table>
     </div>
     <div class="flex flex-wrap items-center gap-3 border-t border-line px-6 py-4">
@@ -145,8 +146,13 @@
         </div>
       </div>
       {% endif %}
-      <span class="flex-1"></span>
-      <a class="btn btn-primary" href="/nebenkosten/{{ statement.id }}?schritt=3" @click="proceed($event)">Weiter zur Verteilung</a>
+      <span class="flex-1 max-md:hidden"></span>
+      <a class="btn btn-primary max-md:hidden" href="/nebenkosten/{{ statement.id }}?schritt=3" @click="proceed($event)">Weiter zur Verteilung</a>
+    </div>
+    {# am Telefon bleibt „Weiter“ mit der Summe über der Leiste unten stehen, solange die Positionen zu sehen sind #}
+    <div class="stick-actions flex items-center gap-3 md:hidden">
+      <p class="min-w-0 flex-1 text-sm leading-tight"><span class="block font-semibold tabular-nums" x-text="total"></span><span class="block text-xs text-muted"><span x-show="state === 'saved'">gespeichert</span><span x-show="state === 'dirty' || state === 'saving'" x-cloak>speichert …</span><span x-show="state === 'error'" x-cloak class="text-danger">nicht gespeichert</span></span></p>
+      <a class="btn btn-primary !flex-none" href="/nebenkosten/{{ statement.id }}?schritt=3" @click="proceed($event)">Weiter</a>
     </div>
     {% if has_booked and can %}
     <form method="post" action="/nebenkosten/{{ statement.id }}/uebernehmen" class="flex flex-wrap items-center justify-between gap-3 border-t border-line px-6 py-4">
@@ -191,7 +197,7 @@
       <div class="rounded-xl border border-line p-4" x-data="icNkMeter" data-kind="{{ p.meter_kind if p.meter_kind in meter_kinds else '' }}" data-scale="{{ p.meter_scale or '' }}">
         <h3 class="text-sm font-medium">{{ p.name }}</h3>
         <div class="mt-3 grid grid-cols-2 gap-x-3 gap-y-3">
-          <div><label class="field-label" for="u_{{ p.id }}">Einheit</label><input class="input-cell" id="u_{{ p.id }}" name="u_{{ p.id }}" value="{{ p.unit }}" maxlength="12" placeholder="m³" {{ "disabled" if not can }}></div>
+          <div><label class="field-label" for="u_{{ p.id }}">Einheit</label><input class="input-cell" id="u_{{ p.id }}" name="u_{{ p.id }}" value="{{ p.unit }}" maxlength="12" placeholder="m³" autocapitalize="off" {{ "disabled" if not can }}></div>
           {% if meter_kinds %}
           <div><label class="field-label" for="mk_{{ p.id }}">Zähler</label><select class="input-cell" id="mk_{{ p.id }}" name="mk_{{ p.id }}" x-model="kind" {{ "disabled" if not can }}><option value="">kein Zähler</option>{% for key, label in meter_kinds.items() %}<option value="{{ key }}" {{ "selected" if p.meter_kind == key }}>{{ label }}</option>{% endfor %}</select></div>
           <div class="col-span-2" x-show="kind" x-cloak><label class="field-label" for="ms_{{ p.id }}">Hochrechnung</label><select class="input-cell" id="ms_{{ p.id }}" name="ms_{{ p.id }}" x-model="scale" {{ "disabled" if not can }}>{% for key, label in meter_scales.items() %}<option value="{{ key }}" {{ "selected" if p.meter_scale == key }}>{{ label }}</option>{% endfor %}</select></div>
@@ -205,22 +211,23 @@
       {% endfor %}
     </div>
     {% endif %}
+    {# am Telefon eine Karte je Wohnung: jedes Feld mit dem Namen seiner Position darüber #}
     <div class="table-wrap">
-      <table class="data-table [&_th]:align-bottom">
+      <table class="data-table cards cards-form [&_th]:align-bottom">
         <thead><tr><th>Wohnung</th>{% for p in per_unit %}<th class="num min-w-36">{{ p.name }}<span class="block font-normal">{% if p.dist_key == "direkt" %}Betrag in €{% else %}Verbrauch{{ " in " ~ p.unit if p.unit }}{% endif %}</span></th>{% endfor %}</tr></thead>
         <tbody>
           {% for unit in units %}
-          <tr><td class="pt-4 font-medium">{{ unit.label }}</td>
-            {% for p in per_unit %}<td>{% if p.dist_key == "verbrauch" and p.meter_kind %}<span class="flex items-center gap-2"><input class="input-cell num min-w-0 flex-1" name="v_{{ p.id }}_{{ unit.id }}" value="{{ values.get((p.id, unit.id)) | input_number if values.get((p.id, unit.id)) is not none }}" inputmode="decimal" aria-label="{{ p.name }}, {{ unit.label }}" {{ "disabled" if not can }}><input class="input-cell num w-20 shrink-0" name="ud_{{ p.id }}_{{ unit.id }}" value="{{ unit_deducts.get((p.id, unit.id), '') }}" placeholder="Abzug" title="Abzug vom gemessenen Verbrauch: Menge oder Prozent, etwa 12 oder 10 %" aria-label="Abzug für {{ p.name }}, {{ unit.label }}" autocomplete="off" {{ "disabled" if not can }}></span>{% else %}<input class="input-cell num" name="v_{{ p.id }}_{{ unit.id }}" value="{{ values.get((p.id, unit.id)) | input_number if values.get((p.id, unit.id)) is not none }}" inputmode="decimal" aria-label="{{ p.name }}, {{ unit.label }}" {{ "disabled" if not can }}>{% endif %}</td>{% endfor %}
+          <tr><td class="c-title pt-4 font-medium">{{ unit.label }}</td>
+            {% for p in per_unit %}<td class="{{ 'c-half' if not (p.dist_key == 'verbrauch' and p.meter_kind) }}" data-label="{{ p.name }}{% if p.dist_key == 'direkt' %} in €{% elif p.unit %} in {{ p.unit }}{% endif %}">{% if p.dist_key == "verbrauch" and p.meter_kind %}<span class="flex items-center gap-2"><input class="input-cell num min-w-0 flex-1" name="v_{{ p.id }}_{{ unit.id }}" value="{{ values.get((p.id, unit.id)) | input_number if values.get((p.id, unit.id)) is not none }}" inputmode="decimal" aria-label="{{ p.name }}, {{ unit.label }}" {{ "disabled" if not can }}><input class="input-cell num w-20 shrink-0" name="ud_{{ p.id }}_{{ unit.id }}" value="{{ unit_deducts.get((p.id, unit.id), '') }}" placeholder="Abzug" title="Abzug vom gemessenen Verbrauch: Menge oder Prozent, etwa 12 oder 10 %" aria-label="Abzug für {{ p.name }}, {{ unit.label }}" autocomplete="off" {{ "disabled" if not can }}></span>{% else %}<input class="input-cell num" name="v_{{ p.id }}_{{ unit.id }}" value="{{ values.get((p.id, unit.id)) | input_number if values.get((p.id, unit.id)) is not none }}" inputmode="decimal" aria-label="{{ p.name }}, {{ unit.label }}" {{ "disabled" if not can }}>{% endif %}</td>{% endfor %}
           </tr>
           {% for share in changes.get(unit.id, []) %}
           <tr class="text-sm"><td class="!pl-10 text-muted">davon {{ share.tenant }}<span class="block text-xs">{{ share.start | day }} – {{ share.end | day }}</span></td>
-            {% for p in per_unit %}<td><input class="input-cell num" name="lv_{{ p.id }}_{{ share.lease_id }}" value="{{ lease_values.get((p.id, share.lease_id)) | input_number if lease_values.get((p.id, share.lease_id)) is not none }}" inputmode="decimal" placeholder="nach Zeit" aria-label="{{ p.name }}, {{ share.tenant }}" {{ "disabled" if not can }}></td>{% endfor %}
+            {% for p in per_unit %}<td class="c-half" data-label="{{ p.name }}"><input class="input-cell num" name="lv_{{ p.id }}_{{ share.lease_id }}" value="{{ lease_values.get((p.id, share.lease_id)) | input_number if lease_values.get((p.id, share.lease_id)) is not none }}" inputmode="decimal" placeholder="nach Zeit" aria-label="{{ p.name }}, {{ share.tenant }}" {{ "disabled" if not can }}></td>{% endfor %}
           </tr>
           {% endfor %}
           {% if unit.id in vacant %}
           <tr class="text-sm"><td class="!pl-10 text-muted">davon Leerstand<span class="block text-xs">{% for share in vacant[unit.id] %}{{ share.start | day }} – {{ share.end | day }}{{ ", " if not loop.last }}{% endfor %}</span></td>
-            {% for p in per_unit %}<td><input class="input-cell num" name="vv_{{ p.id }}_{{ unit.id }}" value="{{ vacancy_values.get((p.id, unit.id)) | input_number if vacancy_values.get((p.id, unit.id)) is not none }}" inputmode="decimal" placeholder="nach Zeit" aria-label="{{ p.name }}, Leerstand {{ unit.label }}" {{ "disabled" if not can }}></td>{% endfor %}
+            {% for p in per_unit %}<td class="c-half" data-label="{{ p.name }}"><input class="input-cell num" name="vv_{{ p.id }}_{{ unit.id }}" value="{{ vacancy_values.get((p.id, unit.id)) | input_number if vacancy_values.get((p.id, unit.id)) is not none }}" inputmode="decimal" placeholder="nach Zeit" aria-label="{{ p.name }}, Leerstand {{ unit.label }}" {{ "disabled" if not can }}></td>{% endfor %}
           </tr>
           {% endif %}
           {% endfor %}
@@ -235,7 +242,7 @@
   {% if shared and units | length > 1 %}
   <details class="card" {{ "open" if only }}>
     <summary class="flex cursor-pointer flex-wrap items-baseline justify-between gap-3 px-6 py-5"><span class="heading text-lg">Beteiligte Wohnungen</span><span class="text-sm text-muted">{% if only %}{{ only | length }} {{ "Position" if only | length == 1 else "Positionen" }} nur für einen Teil{% else %}alle Positionen für alle Wohnungen{% endif %}</span></summary>
-    <div class="table-wrap">
+    <div class="table-wrap table-keep">
       <table class="data-table">
         <thead><tr><th>Kostenart</th>{% for unit in units %}<th class="text-center">{{ unit.label }}</th>{% endfor %}</tr></thead>
         <tbody>
@@ -254,7 +261,7 @@
       <h2 class="heading text-lg">Verteilung</h2>
       <p class="text-sm text-muted">Anteil je Mietverhältnis nach Schlüssel und {{ "Monaten" if statement.time_mode == "monate" else "Tagen" }}</p>
     </div>
-    <div class="table-wrap">
+    <div class="table-wrap table-keep">
       <table class="data-table">
         <thead><tr><th>Kostenart</th><th>Schlüssel</th><th class="num">Gesamt</th>{% for s in result.shares %}<th class="num">{{ s.unit_label }}<span class="block font-normal">{{ s.tenant }}{% if s.days != result.days %} · {% if result.mode == "monate" %}{{ s.weight | input_number }} Mon.{% else %}{{ s.days }} T.{% endif %}{% endif %}</span></th>{% endfor %}</tr></thead>
         <tbody>
@@ -290,14 +297,23 @@
         {% for unit in vacant_units %}<label class="flex items-center gap-2 text-muted">{{ unit.label }} <input class="input-cell w-16" name="vp_{{ unit.id }}" value="{{ vacancy[unit.id] if unit.id in vacancy }}" inputmode="numeric" maxlength="2" placeholder="{{ statement.vacancy_persons }}" {{ "disabled" if not can }}></label>{% endfor %}
       </div>
     </fieldset>
-    <span class="flex-1"></span>
+    <span class="flex-1 max-md:hidden"></span>
     {% if can %}
-    <button type="submit" class="btn btn-quiet">Speichern und neu rechnen</button>
-    <button type="submit" name="weiter" value="1" class="btn btn-primary">Weiter zur Vorschau</button>
+    <button type="submit" class="btn btn-quiet max-md:hidden">Speichern und neu rechnen</button>
+    <button type="submit" name="weiter" value="1" class="btn btn-primary max-md:hidden">Weiter zur Vorschau</button>
     {% else %}
-    <a class="btn btn-primary" href="/nebenkosten/{{ statement.id }}?schritt=4">Weiter zur Vorschau</a>
+    <a class="btn btn-primary max-md:hidden" href="/nebenkosten/{{ statement.id }}?schritt=4">Weiter zur Vorschau</a>
     {% endif %}
   </section>
+  {# am Telefon bleiben „Speichern“ und „Weiter“ über der Leiste unten stehen, solange das Formular zu sehen ist #}
+  <div class="stick-actions flex gap-3 md:hidden">
+    {% if can %}
+    <button type="submit" class="btn btn-quiet">Speichern</button>
+    <button type="submit" name="weiter" value="1" class="btn btn-primary">Weiter</button>
+    {% else %}
+    <a class="btn btn-primary" href="/nebenkosten/{{ statement.id }}?schritt=4">Weiter</a>
+    {% endif %}
+  </div>
 </form>
 
 {% else %}
@@ -306,25 +322,25 @@
   <div class="card xl:col-span-2">
     <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">{{ "Ergebnis je Mietverhältnis" if closed else "Vorschau je Mietverhältnis" }}</h2></div>
     <div class="table-wrap">
-      <table class="data-table">
+      <table class="data-table cards">
         {% set with_new = statement.advance_from is not none %}
-        <thead><tr><th>Wohnung</th><th>Mieter</th><th class="num max-md:hidden">Tage</th><th class="num">Kosten</th><th class="num max-md:hidden">Vorauszahlungen</th><th class="num">Ergebnis</th>{% if with_new %}<th class="num">Vorauszahlung neu</th>{% endif %}<th></th></tr></thead>
+        <thead><tr><th>Wohnung</th><th>Mieter</th><th class="num">Tage</th><th class="num">Kosten</th><th class="num">Vorauszahlungen</th><th class="num">Ergebnis</th>{% if with_new %}<th class="num">Vorauszahlung neu</th>{% endif %}<th></th></tr></thead>
         <tbody>
           {% if closed %}
           {% for r in results %}
-          <tr><td><a class="row-link" {{ place(statement.house_id, r.unit_id, "?tab=nebenkosten") }}>{{ r.unit_label }}</a></td><td>{{ r.tenant if names or r.lease_id is none else "vermietet" }}</td><td class="num max-md:hidden">{{ r.days }}</td><td class="num">{{ r.costs | eur2 }}</td><td class="num max-md:hidden">{{ r.advances | eur2 if r.lease_id is not none else "–" }}</td>
-            <td class="num font-semibold">{% if r.lease_id is none %}<span class="font-normal text-muted">Eigentümer</span>{% else %}<span class="{{ 'gain' if r.balance >= 0 else 'loss' }}">{{ "Guthaben" if r.balance >= 0 else "Nachzahlung" }} {{ (r.balance | abs) | eur2 }}</span>{% endif %}</td>
-            {% if with_new %}<td class="num">{% if r.advance_new %}{{ r.advance_new | eur2 }}{% if names %}<span class="block text-xs text-muted">bisher {{ advance_now.get(r.lease_id, 0) | eur2 }}</span>{% endif %}{% else %}–{% endif %}</td>{% endif %}
-            <td class="text-right">{% if r.document_id %}<a class="link text-sm" href="/dokumente/{{ r.document_id }}/datei" target="_blank" rel="noopener">PDF</a>{% endif %}</td></tr>
+          <tr><td class="c-title"><a class="row-link" {{ place(statement.house_id, r.unit_id, "?tab=nebenkosten") }}>{{ r.unit_label }}</a></td><td class="c-wide">{{ r.tenant if names or r.lease_id is none else "vermietet" }}</td><td class="c-off num">{{ r.days }}</td><td class="num" data-label="Kosten">{{ r.costs | eur2 }}</td><td class="num {{ 'c-off' if r.lease_id is none }}" data-label="Vorauszahlungen">{{ r.advances | eur2 if r.lease_id is not none else "–" }}</td>
+            <td class="c-value num font-semibold">{% if r.lease_id is none %}<span class="font-normal text-muted">Eigentümer</span>{% else %}<span class="{{ 'gain' if r.balance >= 0 else 'loss' }}">{{ "Guthaben" if r.balance >= 0 else "Nachzahlung" }} {{ (r.balance | abs) | eur2 }}</span>{% endif %}</td>
+            {% if with_new %}<td class="num {{ 'c-off' if not r.advance_new }}" data-label="Vorauszahlung neu">{% if r.advance_new %}{{ r.advance_new | eur2 }}{% if names %}<span class="block text-xs text-muted max-md:inline"> bisher {{ advance_now.get(r.lease_id, 0) | eur2 }}</span>{% endif %}{% else %}–{% endif %}</td>{% endif %}
+            <td class="c-end text-right">{% if r.document_id %}<a class="link text-sm" href="/dokumente/{{ r.document_id }}/datei" target="_blank" rel="noopener">PDF</a>{% endif %}</td></tr>
           {% endfor %}
           {% else %}
           {% for s in result.tenants %}
-          <tr><td><a class="row-link" {{ place(statement.house_id, s.unit_id) }}>{{ s.unit_label }}</a></td><td>{{ s.tenant }}</td><td class="num max-md:hidden">{{ s.days }}</td><td class="num">{{ s.costs | eur2 }}</td><td class="num max-md:hidden">{{ s.advances | eur2 }}</td>
-            <td class="num font-semibold"><span class="{{ 'gain' if s.balance >= 0 else 'loss' }}">{{ "Guthaben" if s.balance >= 0 else "Nachzahlung" }} {{ (s.balance | abs) | eur2 }}</span></td>
-            {% if with_new %}<td class="num">{% if s.advance_new %}{{ s.advance_new | eur2 }}{% if names %}<span class="block text-xs text-muted">bisher {{ advance_now.get(s.lease_id, 0) | eur2 }}</span>{% endif %}{% else %}–{% endif %}</td>{% endif %}
-            <td class="text-right">{% if names %}<a class="link text-sm" href="/nebenkosten/{{ statement.id }}/pdf/{{ s.lease_id }}" target="_blank" rel="noopener">PDF ansehen</a>{% endif %}</td></tr>
+          <tr><td class="c-title"><a class="row-link" {{ place(statement.house_id, s.unit_id) }}>{{ s.unit_label }}</a></td><td class="c-wide">{{ s.tenant }}</td><td class="c-off num">{{ s.days }}</td><td class="num" data-label="Kosten">{{ s.costs | eur2 }}</td><td class="num" data-label="Vorauszahlungen">{{ s.advances | eur2 }}</td>
+            <td class="c-value num font-semibold"><span class="{{ 'gain' if s.balance >= 0 else 'loss' }}">{{ "Guthaben" if s.balance >= 0 else "Nachzahlung" }} {{ (s.balance | abs) | eur2 }}</span></td>
+            {% if with_new %}<td class="num {{ 'c-off' if not s.advance_new }}" data-label="Vorauszahlung neu">{% if s.advance_new %}{{ s.advance_new | eur2 }}{% if names %}<span class="block text-xs text-muted max-md:inline"> bisher {{ advance_now.get(s.lease_id, 0) | eur2 }}</span>{% endif %}{% else %}–{% endif %}</td>{% endif %}
+            <td class="c-end text-right">{% if names %}<a class="link text-sm" href="/nebenkosten/{{ statement.id }}/pdf/{{ s.lease_id }}" target="_blank" rel="noopener">PDF ansehen</a>{% endif %}</td></tr>
           {% else %}
-          <tr><td colspan="8" class="text-muted">Im Zeitraum gibt es kein Mietverhältnis.</td></tr>
+          <tr><td colspan="8" class="c-wide text-muted">Im Zeitraum gibt es kein Mietverhältnis.</td></tr>
           {% endfor %}
           {% endif %}
         </tbody>
@@ -367,10 +383,16 @@
       </div>
       {% if missing %}<p class="text-warning">{{ missing }} {{ "Position" if missing == 1 else "Positionen" }} ohne Beleg.</p>{% endif %}
       {% if can %}
-      <div class="mt-auto grid gap-2.5 pt-2">
-        <button type="submit" name="nur_speichern" value="1" class="btn btn-quiet w-full">Speichern</button>
-        {% if names %}<button type="submit" class="btn btn-primary w-full" data-frage="Die Abrechnung abschließen?">Abrechnung abschließen</button>{% endif %}
+      {# „Speichern“ gehört zu den Angaben darüber; der Abschluss steht für sich darunter, damit ihn niemand
+         versehentlich trifft #}
+      <div class="mt-auto pt-2"><button type="submit" name="nur_speichern" value="1" class="btn btn-quiet w-full">Speichern</button></div>
+      {% if names %}
+      <div class="mt-4 border-t border-line pt-5">
+        <p class="label-quiet">Abschluss</p>
+        <p class="mt-1 text-xs text-muted">Erzeugt die PDFs und schließt die Abrechnung.</p>
+        <button type="submit" class="btn btn-primary mt-3 w-full" data-frage="Die Abrechnung abschließen?">Abrechnung abschließen</button>
       </div>
+      {% endif %}
       {% endif %}
     </form>
     {% endif %}

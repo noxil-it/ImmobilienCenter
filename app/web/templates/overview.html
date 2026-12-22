@@ -18,7 +18,7 @@
   {% if user.has("verwalter") and not user.limited %}<p class="mt-5"><a class="btn btn-primary" href="/haeuser/neu">Haus anlegen</a></p>{% endif %}
 </section>
 {% else %}
-<section class="mt-6 grid gap-5 sm:grid-cols-2 xl:grid-cols-4" aria-label="Kennzahlen">
+<section class="mt-6 kpi-grid" aria-label="Kennzahlen">
   {% if cash %}
   <div class="card kpi">
     <p class="label-quiet">Einnahmen · {{ period.title }}</p>
@@ -82,26 +82,27 @@
     {% if cash %}<a class="link text-sm" href="/statistiken?zeitraum={{ period.key }}">Statistiken</a>{% endif %}
   </div>
   <div class="table-wrap">
-    <table class="data-table">
+    {# am Telefon Karten: Haus und Ergebnis, darunter Vermietung und Einnahmen #}
+    <table class="data-table cards">
       <thead><tr><th>Haus</th><th>Vermietet</th><th class="num">Einnahmen</th><th class="num">Instandhaltung</th><th class="num">Modernisierung</th><th class="num">Reparaturen</th><th class="num">Verwaltung</th><th class="num">Ergebnis</th></tr></thead>
       <tbody>
         {% for house, t in houses %}
         <tr>
-          <td><a class="row-link" {{ place(house.id, none, period.link) }}>{{ house.name }}</a><span class="block text-xs text-muted">{{ house.zip }} {{ house.city }}</span></td>
-          <td class="whitespace-nowrap">{% if user.can("objekt", house.id) %}{{ meter(house.occupied, house.units) }}{{ house.occupied }} / {{ house.units }}{% else %}–{% endif %}</td>
+          <td class="c-title"><a class="row-link row-go" {{ place(house.id, none, period.link) }}>{{ house.name }}</a><span class="block text-xs font-normal text-muted">{{ house.zip }} {{ house.city }}</span></td>
+          <td class="whitespace-nowrap {{ 'c-off' if not user.can('objekt', house.id) }}">{% if user.can("objekt", house.id) %}{{ meter(house.occupied, house.units) }}{{ house.occupied }} / {{ house.units }}{% else %}–{% endif %}</td>
           {% if user.can("buchungen", house.id) %}
-          <td class="num">{{ t.income | eur }}</td>
-          <td class="num">{{ t.instandhaltung | eur }}</td>
-          <td class="num">{{ t.modernisierung | eur }}</td>
-          <td class="num">{{ t.reparatur | eur }}</td>
-          <td class="num">{{ t.verwaltung | eur }}</td>
-          <td class="num font-semibold">{{ money(t.result) }}</td>
-          {% else %}<td class="num" colspan="6">–</td>{% endif %}
+          <td class="num" data-label="Einnahmen">{{ t.income | eur }}</td>
+          <td class="c-off num">{{ t.instandhaltung | eur }}</td>
+          <td class="c-off num">{{ t.modernisierung | eur }}</td>
+          <td class="c-off num">{{ t.reparatur | eur }}</td>
+          <td class="c-off num">{{ t.verwaltung | eur }}</td>
+          <td class="c-value num font-semibold">{{ money(t.result) }}</td>
+          {% else %}<td class="c-off num" colspan="6">–</td>{% endif %}
         </tr>
         {% endfor %}
       </tbody>
       {% if houses | length > 1 %}
-      <tfoot><tr><td>Gesamt</td><td class="whitespace-nowrap">{% if user.can("objekt") %}{{ counts.occupied }} / {{ counts.units }}{% else %}–{% endif %}</td><td class="num">{{ now.income | eur }}</td><td class="num">{{ now.instandhaltung | eur }}</td><td class="num">{{ now.modernisierung | eur }}</td><td class="num">{{ now.reparatur | eur }}</td><td class="num">{{ now.verwaltung | eur }}</td><td class="num">{{ money(now.result) }}</td></tr></tfoot>
+      <tfoot><tr><td class="c-title">Gesamt</td><td class="c-off whitespace-nowrap">{% if user.can("objekt") %}{{ counts.occupied }} / {{ counts.units }}{% else %}–{% endif %}</td><td class="num" data-label="Einnahmen">{{ now.income | eur }}</td><td class="c-off num">{{ now.instandhaltung | eur }}</td><td class="c-off num">{{ now.modernisierung | eur }}</td><td class="c-off num">{{ now.reparatur | eur }}</td><td class="c-off num">{{ now.verwaltung | eur }}</td><td class="c-value num">{{ money(now.result) }}</td></tr></tfoot>
       {% endif %}
     </table>
   </div>

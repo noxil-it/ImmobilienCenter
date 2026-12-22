@@ -12,7 +12,7 @@
   <div class="form-grid mt-4">
     <div class="sm:col-span-2"><label class="field-label" for="tenant">Name</label><input class="input" id="tenant" name="tenant" value="{{ f.tenant }}" maxlength="160" placeholder="Vorname Nachname" required autofocus></div>
     <div><label class="field-label" for="email">E-Mail</label><input class="input" id="email" name="email" type="email" value="{{ f.email }}" maxlength="160"></div>
-    <div><label class="field-label" for="phone">Telefon</label><input class="input" id="phone" name="phone" value="{{ f.phone }}" maxlength="60"></div>
+    <div><label class="field-label" for="phone">Telefon</label><input class="input" id="phone" name="phone" type="tel" value="{{ f.phone }}" maxlength="60" autocomplete="off"></div>
     <div><label class="field-label" for="persons">Personen im Haushalt</label><input class="input" id="persons" name="persons" value="{{ f.persons }}" inputmode="numeric" maxlength="2"></div>
     <div><label class="field-label" for="iban">IBAN des Mieters</label><input class="input" id="iban" name="iban" value="{{ f.iban }}" maxlength="42"></div>
     <div><label class="field-label" for="bank">Bank</label><input class="input" id="bank" name="bank" value="{{ f.bank }}" maxlength="80"></div>
@@ -25,7 +25,7 @@
     <div><label class="field-label" for="rent_type">Mietart</label><select class="input" id="rent_type" name="rent_type">{% for key, label in rent_types.items() %}<option value="{{ key }}" {{ "selected" if f.rent_type == key }}>{{ label }}</option>{% endfor %}</select></div>
     <div><label class="field-label" for="notice_months">Kündigungsfrist in Monaten</label><input class="input" id="notice_months" name="notice_months" value="{{ f.notice_months }}" inputmode="numeric" maxlength="2"></div>
     <div><label class="field-label" for="pay_day">Zahltag im Monat</label><input class="input" id="pay_day" name="pay_day" value="{{ f.pay_day }}" inputmode="numeric" maxlength="2" placeholder="1–28" aria-describedby="pay_day_hint"><p class="mt-2 text-sm text-muted" id="pay_day_hint">Ab diesem Tag gilt die Miete als eingegangen.</p></div>
-    <div><label class="field-label" for="pay_day_from">Zahltag gültig ab</label><input class="input" id="pay_day_from" name="pay_day_from" value="{{ f.pay_day_from }}" inputmode="numeric" maxlength="10" placeholder="MM.JJJJ" aria-describedby="pay_day_from_hint"><p class="mt-2 text-sm text-muted" id="pay_day_from_hint">{% if lease %}Leer: Ein geänderter Zahltag gilt ab dem laufenden Monat.{% if lease.pay_day_from %} Bisher ab {{ lease.pay_day_from | month_year }}.{% endif %}{% else %}Leer: für alle Monate.{% endif %}</p></div>
+    <div><label class="field-label" for="pay_day_from">Zahltag gültig ab</label><input class="input" id="pay_day_from" name="pay_day_from" value="{{ f.pay_day_from }}" inputmode="numeric" maxlength="10" placeholder="MM.JJJJ" data-maske="monat" aria-describedby="pay_day_from_hint"><p class="mt-2 text-sm text-muted" id="pay_day_from_hint">{% if lease %}Leer: Ein geänderter Zahltag gilt ab dem laufenden Monat.{% if lease.pay_day_from %} Bisher ab {{ lease.pay_day_from | month_year }}.{% endif %}{% else %}Leer: für alle Monate.{% endif %}</p></div>
     <div><label class="field-label" for="min_term_until">Kündigungsausschluss bis</label><input class="input" id="min_term_until" name="min_term_until" type="date" value="{{ f.min_term_until }}"></div>
   </div>
   <h2 class="heading mt-8 text-lg">Kündigung und Ende</h2>

@@ -114,8 +114,8 @@
   <h2 class="heading text-lg">Zeitraum nicht gezahlt</h2>
   <div class="form-grid mt-4">
     <div><label class="field-label" for="range_lease">Vertrag</label><select class="input" id="range_lease" name="lease" required><option value="">–</option>{% for l in leases %}<option value="{{ l.id }}" {{ "selected" if l.id == lease_id }}>{{ l.house_name }} · {{ l.label }}{% if l.tenant %} · {{ l.tenant }}{% endif %} ({{ l.start_on.year }}–{{ l.end_on.year if l.end_on else "" }})</option>{% endfor %}</select></div>
-    <div><label class="field-label" for="range_from">Von Monat</label><input class="input" id="range_from" name="from" value="{{ month.strftime('%m.%Y') }}" placeholder="MM.JJJJ" inputmode="numeric" maxlength="10" required></div>
-    <div><label class="field-label" for="range_to">Bis Monat</label><input class="input" id="range_to" name="to" value="{{ month.strftime('%m.%Y') }}" placeholder="MM.JJJJ" inputmode="numeric" maxlength="10" required></div>
+    <div><label class="field-label" for="range_from">Von Monat</label><input class="input" id="range_from" name="from" value="{{ month.strftime('%m.%Y') }}" placeholder="MM.JJJJ" inputmode="numeric" maxlength="10" data-maske="monat" required></div>
+    <div><label class="field-label" for="range_to">Bis Monat</label><input class="input" id="range_to" name="to" value="{{ month.strftime('%m.%Y') }}" placeholder="MM.JJJJ" inputmode="numeric" maxlength="10" data-maske="monat" required></div>
   </div>
   <div class="form-actions">
     <button type="submit" class="btn btn-primary">Nicht gezahlt</button>

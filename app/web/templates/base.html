@@ -8,7 +8,9 @@
   <meta name="csrf-token" content="{{ csrf_token }}">
   <title>{% block title %}Übersicht{% endblock %} – ImmobilienCenter</title>
   <link rel="icon" type="image/svg+xml" href="/static/img/favicon.svg">
-  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/static/img/icon-180.png">
+  <link rel="manifest" href="/static/manifest.webmanifest?v={{ v }}">
+  <meta name="apple-mobile-web-app-title" content="ImmobilienCenter">
   <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   {# Vor dem ersten Zeichnen (ohne defer): Farbmodus – Wahl aus dem Benutzerprofil, sonst die im Browser gemerkte,
@@ -22,7 +24,7 @@
 </head>
 <body class="font-sans antialiased">
   <a href="#inhalt" class="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-[60] focus:rounded focus:bg-surface focus:px-3 focus:py-2 focus:text-fg">Zum Inhalt springen</a>
-  <div class="flex min-h-screen flex-col md:flex-row" {% if user %}x-data="icShell" @keydown.escape.window="menu = false" x-effect="mark()"{% endif %}>
+  <div class="flex min-h-screen flex-col md:flex-row" {% if user %}x-data="icShell" @keydown.escape.window="close()" x-effect="mark()"{% endif %}>
 
     {% if user %}
     {# Handybreite: schmale Leiste oben mit Suche und Hinweisen; das Menü öffnet „Mehr“ in der Leiste unten #}
@@ -177,7 +179,22 @@
       </div>
     </main>
   {% if user %}
-  {# Leiste unten auf Handybreite #}
+  {% set creates = not is_tenant and not user.must_change_password and (user.edits("buchungen") or user.edits("instandhaltung") or user.edits("dokumente") or user.edits("nebenkosten") or user.edits("objekt")) %}
+  {% if creates %}
+  {# „Neu“ am Telefon: dieselben Ziele wie der Knopf über der Seite, als Feld über der Leiste unten #}
+  <div class="sheet-back sheet-back-new" x-show="neu" x-cloak @click="close()"></div>
+  <div class="sheet sheet-new print:hidden" id="neu-menue" role="dialog" aria-label="Neu anlegen" x-show="neu" x-cloak>
+    <p class="sheet-head">Neu anlegen</p>
+    {% if user.edits("buchungen") %}<a class="sheet-item" href="/buchungen/neu">{{ icon("bookings") }}Buchung</a>{% endif %}
+    {% if user.edits("instandhaltung") %}<a class="sheet-item" href="/instandhaltung/neu">{{ icon("works") }}Arbeit</a>{% endif %}
+    {% if user.edits("dokumente") %}<a class="sheet-item" href="/dokumente#hochladen">{{ icon("upload") }}Dokument hochladen</a>{% endif %}
+    {% if user.edits("nebenkosten") %}<a class="sheet-item" href="/nebenkosten#neu">{{ icon("nk") }}Nebenkostenabrechnung</a>{% endif %}
+    {% if user.has("verwalter") and not user.limited %}<a class="sheet-item" href="/haeuser/neu">{{ icon("houses") }}Haus</a>{% endif %}
+    {% if user.edits("objekt") %}<a class="sheet-item" href="/fristen#neu">{{ icon("bell") }}Termin</a>{% endif %}
+  </div>
+  {% endif %}
+  {# Leiste unten auf Handybreite: Übersicht, Objekte, Neu, Nebenkosten, Mehr. Die Suche steht in der Leiste oben;
+     wer nichts anlegen darf, hat sie hier statt „Neu“ #}
   <nav class="tab-bar" aria-label="Schnellwahl">
     {% if is_tenant %}
     <a href="/mein" {% if active == "t-home" %}aria-current="page"{% endif %}>{{ icon("overview") }}Übersicht</a>
@@ -187,10 +204,14 @@
     {% else %}
     <a href="/" {% if active == "overview" %}aria-current="page"{% endif %}>{{ icon("overview") }}Übersicht</a>
     {% if user.can("objekt") %}<a href="/haeuser" {% if active in ("houses", "units") %}aria-current="page"{% endif %}>{{ icon("houses") }}Objekte</a>{% endif %}
+    {% if creates %}
+    <button type="button" class="tab-new" @click="toggleNew()" :aria-expanded="neu.toString()" aria-expanded="false" aria-controls="neu-menue" aria-haspopup="dialog"><span class="tab-new-mark">{{ icon("plus", "h-4.5 w-4.5") }}</span>Neu</button>
+    {% else %}
     <button type="button" data-quick-open>{{ icon("search") }}Suche</button>
+    {% endif %}
     {% if user.can("nebenkosten") %}<a href="/nebenkosten" {% if active == "nk" %}aria-current="page"{% endif %}>{{ icon("nk") }}Nebenkosten</a>{% endif %}
     {% endif %}
-    <button type="button" @click="menu = !menu" :aria-expanded="menu.toString()" aria-expanded="false" aria-controls="seitenleiste">{{ icon("more") }}Mehr</button>
+    <button type="button" @click="toggleMenu()" :aria-expanded="menu.toString()" aria-expanded="false" aria-controls="seitenleiste">{{ icon("more") }}Mehr</button>
   </nav>
   {% endif %}
   </div>
@@ -200,9 +221,9 @@
     <p hidden><span data-quick-text="pages">Seiten</span><span data-quick-text="ask">In allen Dokumenten suchen</span><span data-quick-text="none">Nichts gefunden.</span><span data-quick-text="account">Mein Konto</span></p>
     <div class="quick-head">
       {{ icon("search") }}
-      <input type="text" enterkeyhint="go" class="quick-input" placeholder="Haus, Mieter, Dokument …" maxlength="200" autocomplete="off" spellcheck="false"
+      <input type="text" enterkeyhint="go" class="quick-input" placeholder="Haus, Mieter, Dokument" maxlength="200" autocomplete="off" spellcheck="false"
              role="combobox" aria-expanded="true" aria-controls="ic-quick-list" aria-autocomplete="list" aria-label="Suche">
-      <button type="button" class="quick-close" data-quick-close aria-label="Schließen">Esc</button>
+      <button type="button" class="quick-close" data-quick-close aria-label="Schließen"><span class="md:hidden">Schließen</span><span class="max-md:hidden">Esc</span></button>
     </div>
     <div class="quick-list" id="ic-quick-list" role="listbox" aria-label="Treffer"></div>
   </dialog>

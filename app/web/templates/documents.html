@@ -28,7 +28,7 @@
 <form method="get" class="mt-6 flex flex-wrap items-center gap-3" role="search">
   <div class="relative min-w-64 flex-1">
     <span class="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-muted">{{ icon("search") }}</span>
-    <input class="input !pl-11" name="q" value="{{ filters.q }}" type="search" placeholder="Volltextsuche in allen Dokumenten" aria-label="Volltextsuche" {{ "autofocus" if not filters.q and not selected }}>
+    <input class="input !pl-11" name="q" value="{{ filters.q }}" type="search" placeholder="Dokumente durchsuchen" aria-label="Volltextsuche" {{ "autofocus" if not filters.q and not selected }}>
   </div>
   {% for house_id in filters.haus %}<input type="hidden" name="haus" value="{{ house_id }}">{% endfor %}
   {% for a in filters.art %}<input type="hidden" name="art" value="{{ a }}">{% endfor %}

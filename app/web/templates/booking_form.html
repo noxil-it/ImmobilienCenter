@@ -7,7 +7,7 @@
   <h1 class="page-title mt-2">{{ "Buchung ändern" if booking else "Buchung erfassen" }}</h1>
 </header>
 {% if error %}<p role="alert" class="notice notice-error mt-6">{{ error }}</p>{% endif %}
-<form method="post" class="card mt-6 p-6" x-data="icBooking" data-config="{{ {'category': f.category or 'instandhaltung', 'income': income_categories} | tojson | forceescape }}">
+<form method="post" enctype="multipart/form-data" class="card mt-6 p-6" x-data="icBooking" data-config="{{ {'category': f.category or 'instandhaltung', 'income': income_categories} | tojson | forceescape }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="back" value="{{ back }}">
   <div class="form-grid">
@@ -22,7 +22,7 @@
     <div x-show="category === 'miete'" x-cloak><label class="field-label" for="rent_cold">Kaltmiete in €</label><input class="input" id="rent_cold" name="rent_cold" value="{{ f.rent_cold }}" inputmode="decimal"></div>
     <div x-show="category === 'miete'" x-cloak><label class="field-label" for="rent_nk">Nebenkosten in €</label><input class="input" id="rent_nk" name="rent_nk" value="{{ f.rent_nk }}" inputmode="decimal"></div>
     <div x-show="category === 'miete'" x-cloak><label class="field-label" for="rent_heat">Heizung in €</label><input class="input" id="rent_heat" name="rent_heat" value="{{ f.rent_heat }}" inputmode="decimal"></div>
-    <div x-show="category === 'miete'" x-cloak><label class="field-label" for="rent_month">Für Monat</label><input class="input" id="rent_month" name="rent_month" value="{{ f.rent_month }}" placeholder="MM.JJJJ" inputmode="numeric" maxlength="7"></div>
+    <div x-show="category === 'miete'" x-cloak><label class="field-label" for="rent_month">Für Monat</label><input class="input" id="rent_month" name="rent_month" value="{{ f.rent_month }}" placeholder="MM.JJJJ" inputmode="numeric" maxlength="7" data-maske="monat"></div>
     <div x-show="category === 'miete'" x-cloak><label class="field-label" for="amount_rent">oder Gesamtbetrag in €</label><input class="input" id="amount_rent" value="{{ f.amount if f.category == 'miete' }}" inputmode="decimal" @input="mirror()"></div>
     <div x-show="category === 'betriebskosten'" x-cloak><label class="field-label" for="cost_type_id">Kostenart</label><select class="input" id="cost_type_id" name="cost_type_id"><option value="">Keine</option>{% for c in cost_types %}<option value="{{ c.id }}" {{ "selected" if f.cost_type_id | string == c.id | string }}>{{ c.name }}</option>{% endfor %}</select></div>
     <div x-show="category === 'betriebskosten'" x-cloak><label class="field-label" for="cost_year">Abrechnungsjahr</label><input class="input" id="cost_year" name="cost_year" value="{{ f.cost_year }}" inputmode="numeric" maxlength="4" placeholder="wie Datum"></div>
@@ -39,6 +39,14 @@
     <label class="flex items-center gap-2 text-muted"><input type="checkbox" name="document_remove" value="1"> Beleg lösen</label>
   </div>
   {% endif %}
+  <div class="mt-5">
+    <label class="field-label" for="receipt">{{ "Weiterer Beleg" if document else "Beleg" }} (bis {{ upload_max_mb }} MB)</label>
+    <div class="flex flex-wrap items-center gap-3">
+      <label class="btn btn-quiet md:hidden">{{ icon("camera", "h-4 w-4") }}Beleg fotografieren<input class="sr-only" type="file" name="receipt_photo" accept="image/*" capture="environment" data-foto="receipt-photo-name"></label>
+      <span class="min-w-0 flex-1 truncate text-sm text-muted empty:hidden md:hidden" id="receipt-photo-name" aria-live="polite"></span>
+      <input class="file-input min-w-0 flex-1 basis-64 max-md:basis-full" id="receipt" name="receipt" type="file">
+    </div>
+  </div>
   {% if parts %}
   <div class="mt-5 text-sm">
     <p class="label-quiet">Weitere Buchungen aus diesem Beleg</p>
@@ -50,16 +58,16 @@
   <details class="mt-5" x-show="category !== 'miete'" {{ "open" if f.part_amount_1 }}>
     <summary class="link cursor-pointer text-sm">Beleg auf mehrere Kostenarten aufteilen</summary>
     <div class="table-wrap mt-3">
-      <table class="data-table [&_td]:align-middle">
+      <table class="data-table cards cards-form [&_td]:align-middle">
         <thead><tr><th class="min-w-48">Art</th><th class="min-w-44">Kostenart</th><th class="num min-w-28">Betrag in €</th><th class="min-w-44">Bezeichnung</th><th class="num w-20">Seite</th></tr></thead>
         <tbody>
           {% for i in range(1, 5) %}
           <tr>
-            <td><select class="input-cell" name="part_category_{{ i }}" aria-label="Art, Teil {{ i + 1 }}">{% for key, entry in booking_categories.items() if key != "miete" %}<option value="{{ key }}" {{ "selected" if (f["part_category_" ~ i] or "betriebskosten") == key }}>{{ entry[0] }}</option>{% endfor %}</select></td>
-            <td><select class="input-cell" name="part_cost_type_{{ i }}" aria-label="Kostenart, Teil {{ i + 1 }}"><option value="">Keine</option>{% for c in cost_types %}<option value="{{ c.id }}" {{ "selected" if f["part_cost_type_" ~ i] | string == c.id | string }}>{{ c.name }}</option>{% endfor %}</select></td>
-            <td><input class="input-cell num" name="part_amount_{{ i }}" value="{{ f['part_amount_' ~ i] }}" inputmode="decimal" aria-label="Betrag, Teil {{ i + 1 }}"></td>
-            <td><input class="input-cell" name="part_label_{{ i }}" value="{{ f['part_label_' ~ i] }}" maxlength="200" placeholder="wie oben" aria-label="Bezeichnung, Teil {{ i + 1 }}"></td>
-            <td><input class="input-cell num" name="part_page_{{ i }}" value="{{ f['part_page_' ~ i] }}" inputmode="numeric" maxlength="4" aria-label="Seite, Teil {{ i + 1 }}"></td>
+            <td class="c-half" data-label="Art"><select class="input-cell" name="part_category_{{ i }}" aria-label="Art, Teil {{ i + 1 }}">{% for key, entry in booking_categories.items() if key != "miete" %}<option value="{{ key }}" {{ "selected" if (f["part_category_" ~ i] or "betriebskosten") == key }}>{{ entry[0] }}</option>{% endfor %}</select></td>
+            <td class="c-half" data-label="Kostenart"><select class="input-cell" name="part_cost_type_{{ i }}" aria-label="Kostenart, Teil {{ i + 1 }}"><option value="">Keine</option>{% for c in cost_types %}<option value="{{ c.id }}" {{ "selected" if f["part_cost_type_" ~ i] | string == c.id | string }}>{{ c.name }}</option>{% endfor %}</select></td>
+            <td class="c-half" data-label="Betrag in €"><input class="input-cell num" name="part_amount_{{ i }}" value="{{ f['part_amount_' ~ i] }}" inputmode="decimal" aria-label="Betrag, Teil {{ i + 1 }}"></td>
+            <td class="max-md:order-1" data-label="Bezeichnung"><input class="input-cell" name="part_label_{{ i }}" value="{{ f['part_label_' ~ i] }}" maxlength="200" placeholder="wie oben" aria-label="Bezeichnung, Teil {{ i + 1 }}"></td>
+            <td class="c-half" data-label="Seite"><input class="input-cell num" name="part_page_{{ i }}" value="{{ f['part_page_' ~ i] }}" inputmode="numeric" maxlength="4" aria-label="Seite, Teil {{ i + 1 }}"></td>
           </tr>
           {% endfor %}
         </tbody>

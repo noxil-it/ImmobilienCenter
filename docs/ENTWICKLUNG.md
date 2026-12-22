@@ -284,6 +284,32 @@ Jede Seite ist zugleich ihr Bericht; eigene Druckvorlagen gibt es nicht. Die Reg
   `app/web/common.py`; der Knopf lädt die Seite dann mit `?druck=1` und druckt sie sofort.
 - Prüfen: Druckvorschau des Browsers, oder mit Playwright `page.pdf(prefer_css_page_size=True)`.
 
+## Handy
+
+Unter 768 px (`width < 48rem`) gilt der Abschnitt „Handy“ in `input.css`; die Vorlagen sind dieselben. Wer eine Liste
+oder ein Formular baut, nimmt die Bausteine von dort:
+
+- Tabelle als Karten: `class="data-table cards"`. Je Zelle: `c-title` (erste Zeile links), `c-value` (erste Zeile
+  rechts), ohne Klasse eine kleine Angabe der zweiten Zeile (`data-label="…"` stellt eine Beschriftung davor),
+  `c-wide` eigene Zeile, `c-off` fehlt in der Karte, `c-end` rückt nach rechts. Ein Verweis mit `row-go` macht die
+  ganze Karte antippbar; steht er allein in seiner Zelle („Ändern“), bekommt die Zelle `c-go`. Für Zeilen mit
+  Feldern `cards cards-form` (`c-half`, `c-fit`, `data-label` über dem Feld).
+- `data-more="25"` an der Tabelle zeigt am Handy so viele Zeilen und „Mehr laden“ (alle Zeilen stehen in der Seite,
+  Druck und breite Schirme zeigen sie). Eine Zeile `class="group-row"` ist die Überschrift einer Gruppe (Monat) und
+  nur in den Karten zu sehen.
+- Tabelle, die Tabelle bleibt (Jahresvergleich): `class="table-wrap table-keep"` – die erste Spalte steht.
+- Filter: Makro `filter_form` (`{% call(part) filter_form(aktive) %}`), Teil `main` für die Suche, alles andere
+  öffnet „Filter“ von unten. Knöpfe im Seitenkopf in `head-actions`, Kennzahlen in `kpi-grid`, Knöpfe am Ende eines
+  langen Formulars in `stick-actions`.
+- Breiten und Abstände der Vorlage (`min-w-…`, `flex-wrap`, `p-6`) schlagen die Regeln aus `@layer components`;
+  wo das Handy sie anders braucht, steht dort `!important` mit dem Grund dabei.
+- Monatsfelder (`MM.JJJJ`) bekommen `data-maske="monat"`, Datumsfelder setzen ihre Punkte selbst.
+- `/sw.js` (Quelle `static/js/sw.js`) hebt nur `/offline` und deren Aussehen auf. Seiten mit Daten gehören nie in
+  seinen Zwischenspeicher.
+- Prüfen: mit Playwright (`is_mobile=True`, 402, 360 und 320 px breit) auf jeder Seite
+  `document.documentElement.scrollWidth` gegen `clientWidth` – ist die Seite breiter als der Schirm, zoomt das Handy
+  heraus, und die Leiste unten sitzt nicht mehr.
+
 ## Diagramme
 
 Gezeichnet wird ohne Diagramm-Bibliothek: `app/charts.py` rechnet Skala und Lage in Prozent, die Makros in

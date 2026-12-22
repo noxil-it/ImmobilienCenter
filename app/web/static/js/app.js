@@ -726,13 +726,16 @@ document.addEventListener("DOMContentLoaded", () => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), now.getDate());
   };
-  // 17.12.2026, 17.12.26, 17.12. (dieses Jahr), 17/12/2026, 2026-12-17
+  // 17.12.2026, 17.12.26, 17.12. (dieses Jahr), 17/12/2026, 2026-12-17; ohne Trennzeichen 17122026 und 171226 (die
+  // Zifferntastatur des iPhones hat keinen Punkt)
   function parseDate(text) {
     const t = text.trim();
     if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(t)) {
       const [y, m, d] = t.split("-").map(Number);
       return make(y, m, d);
     }
+    const plain = /^(\d{2})(\d{2})(\d{2}|\d{4})$/.exec(t);
+    if (plain) return make(plain[3].length === 2 ? 2000 + Number(plain[3]) : Number(plain[3]), Number(plain[2]), Number(plain[1]));
     const m = /^(\d{1,2})[./\-\s](\d{1,2})(?:[./\-\s](\d{2}|\d{4}))?\.?$/.exec(t);
     if (!m) return null;
     const year = m[3] ? (m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3])) : new Date().getFullYear();
@@ -742,7 +745,8 @@ document.addEventListener("DOMContentLoaded", () => {
   // gemeint ist dessen erster oder letzter Tag
   function read(input) {
     const edge = input.dataset.rand;
-    const m = edge ? /^(?:(\d{1,2})[./\-\s])?(\d{4})$/.exec(input.value.trim()) : null;
+    // 032025 ist dort der März 2025, solange die letzten vier Ziffern ein Jahr sein können (sonst ein Tag: 010325)
+    const m = edge ? /^(?:(\d{1,2})[./\-\s])?(\d{4})$/.exec(input.value.trim()) || /^(\d{2})((?:19|20|21)\d{2})$/.exec(input.value.trim()) : null;
     if (!m) return parseDate(input.value);
     const month = m[1] ? Number(m[1]) : edge === "ende" ? 12 : 1;
     if (month < 1 || month > 12) return null;
@@ -754,6 +758,40 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!m || Number(m[1]) > 23 || Number(m[2] || 0) > 59) return null;
     return `${pad(Number(m[1]))}:${m[2] || "00"}`;
   }
+
+  // Beim Tippen setzt das Feld die Punkte selbst: 24122026 wird 24.12.2026, und nach zwei Ziffern für Tag oder Monat
+  // steht der Punkt schon da. Nur am Ende der Eingabe und nicht beim Löschen; wer selbst Punkte oder eine andere
+  // Schreibweise tippt (1.2.26, 17/12, 2026-12-17), wird nicht umgeschrieben. Felder einer Zeitspanne nehmen auch
+  // ein Jahr oder einen Monat und bleiben darum, wie getippt.
+  function mask(input, event) {
+    if (input.dataset.rand || event.isComposing || (event.inputType || "").startsWith("delete")) return;
+    const text = input.value;
+    if (!/^[\d.]+$/.test(text) || input.selectionStart !== text.length) return;
+    if (text.endsWith("..")) {
+      // der Punkt steht schon da: wer ihn aus Gewohnheit trotzdem tippt, bekommt keinen zweiten
+      input.value = text.slice(0, -1);
+      return;
+    }
+    const parts = text.split(".");
+    if (parts.length > 3) return;
+    let next = text;
+    if (parts.slice(0, -1).every((part) => part.length === 2)) {
+      // bis hierher einheitlich: die Ziffern neu auf Tag, Monat, Jahr verteilen (auch eingefügte acht am Stück)
+      const digits = parts.join("").slice(0, 8);
+      next = digits.slice(0, 2);
+      if (digits.length >= 2) next += "." + digits.slice(2, 4);
+      if (digits.length >= 4) next += "." + digits.slice(4);
+    } else if (parts.length < 3 && parts[parts.length - 1].length === 2) next = text + ".";
+    if (next !== text) input.value = next;
+  }
+  // Monat als MM.JJJJ (data-maske="monat"): der Punkt nach dem Monat kommt von selbst, 122026 wird 12.2026
+  document.addEventListener("input", (event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || input.dataset.maske !== "monat") return;
+    if (event.isComposing || (event.inputType || "").startsWith("delete") || input.selectionStart !== input.value.length) return;
+    if (/^\d{2}\.\.$/.test(input.value)) input.value = input.value.slice(0, -1);
+    else if (/^\d{2,6}$/.test(input.value)) input.value = input.value.slice(0, 2) + "." + input.value.slice(2);
+  });
 
   const state = new WeakMap(); // Textfeld -> { hidden, time }
   const limits = (input) => ({ min: fromIso(input.dataset.min), max: fromIso(input.dataset.max) });
@@ -1000,7 +1038,8 @@ document.addEventListener("DOMContentLoaded", () => {
     } else input.after(hidden);
     state.set(input, { hidden, time });
     check(input, false);
-    input.addEventListener("input", () => {
+    input.addEventListener("input", (event) => {
+      mask(input, event);
       check(input, false);
       const typed = read(input);
       if (field === input && typed) {
@@ -1135,10 +1174,38 @@ document.addEventListener("alpine:init", () => {
   };
 
   // Seite mit Seitenleiste: „Mehr“ in der Leiste unten öffnet sie am Telefon als Schublade
+  // „Neu“ daneben öffnet ein Feld mit dem, was sich anlegen lässt. Offen ist immer nur eines von beiden.
   Alpine.data("icShell", () => ({
     menu: false,
+    neu: false,
     mark() {
       document.documentElement.classList.toggle("menu-open", this.menu);
+    },
+    toggleMenu() {
+      this.neu = false;
+      this.menu = !this.menu;
+    },
+    toggleNew() {
+      this.menu = false;
+      this.neu = !this.neu;
+    },
+    close() {
+      this.menu = false;
+      this.neu = false;
+    },
+  }));
+
+  // Filter über einer Liste: am Telefon öffnet „Filter“ die Felder als Feld von unten (.filters in input.css).
+  // Die Seite dahinter rollt solange nicht mit.
+  Alpine.data("icSheet", () => ({
+    open: false,
+    show() {
+      this.open = true;
+      document.documentElement.classList.add("sheet-lock");
+    },
+    hide() {
+      this.open = false;
+      document.documentElement.classList.remove("sheet-lock");
     },
   }));
 
@@ -1841,3 +1908,114 @@ document.addEventListener("alpine:init", () => {
     window.addEventListener("load", () => window.setTimeout(() => window.print(), 300));
   }
 })();
+
+// Lange Listen am Telefon: Eine Tabelle mit data-more="25" zeigt dort zuerst so viele Einträge, „Mehr laden“ darunter
+// die nächsten. Die Zeilen stehen alle in der Seite – ab Tabletbreite und auf Papier sind sie zu sehen wie bisher.
+// Überschriften von Gruppen (.group-row, Monate) erscheinen mit ihrer ersten Zeile.
+(() => {
+  const narrow = window.matchMedia("(width < 48rem)");
+  const lists = [];
+  function apply(list) {
+    const limit = narrow.matches && !list.all ? list.shown : Infinity;
+    let count = 0;
+    let head = null;
+    for (const row of list.rows) {
+      if (row.classList.contains("group-row")) {
+        head = row;
+        row.hidden = true;
+        continue;
+      }
+      count += 1;
+      row.hidden = count > limit;
+      if (!row.hidden && head) {
+        head.hidden = false;
+        head = null;
+      }
+    }
+    const left = Math.max(0, list.total - limit);
+    list.box.hidden = !left;
+    list.note.textContent = `${Math.min(limit, list.total)} ${icText("von")} ${list.total}`;
+  }
+  document.addEventListener("DOMContentLoaded", () => {
+    document.querySelectorAll("table[data-more]").forEach((table) => {
+      const step = Number(table.dataset.more) || 25;
+      const rows = Array.from(table.tBodies).flatMap((body) => Array.from(body.rows));
+      const total = rows.filter((row) => !row.classList.contains("group-row")).length;
+      if (total <= step) return;
+      const box = document.createElement("div");
+      box.className = "more-row";
+      box.dataset.printSkip = "";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-quiet w-full";
+      const note = document.createElement("span");
+      note.className = "font-normal text-muted";
+      button.append(icText("Mehr laden"), note);
+      box.append(button);
+      (table.closest(".table-wrap") || table).after(box);
+      const list = { rows, total, step, shown: step, all: false, box, note };
+      button.addEventListener("click", () => {
+        list.shown += list.step;
+        apply(list);
+      });
+      lists.push(list);
+      apply(list);
+    });
+    // ein Ziel in der Adresse (#…) in einer verborgenen Zeile: alles zeigen
+    const target = location.hash.length > 1 ? document.getElementById(decodeURIComponent(location.hash.slice(1))) : null;
+    lists.forEach((list) => {
+      if (target && list.rows.some((row) => row.contains(target))) {
+        list.all = true;
+        apply(list);
+        target.scrollIntoView();
+      }
+    });
+  });
+  narrow.addEventListener("change", () => lists.forEach(apply));
+  window.addEventListener("beforeprint", () => lists.forEach((list) => { list.all = true; apply(list); }));
+})();
+
+// Breite Tabellen und Reihen zum Wischen am Telefon: Solange rechts noch etwas folgt, läuft der Rand aus
+// (.more-right, input.css). Der gewählte Punkt einer Reihe aus Chips oder Reitern steht beim Laden im Bild.
+(() => {
+  const narrow = window.matchMedia("(width < 48rem)");
+  const mark = (box) => box.classList.toggle("more-right", narrow.matches && box.scrollWidth - box.clientWidth - box.scrollLeft > 4);
+  function scan() {
+    document.querySelectorAll("#inhalt .table-wrap").forEach((box) => {
+      if (!box.icWisch) {
+        box.icWisch = true;
+        box.addEventListener("scroll", () => mark(box), { passive: true });
+      }
+      mark(box);
+    });
+  }
+  document.addEventListener("DOMContentLoaded", () => {
+    scan();
+    document.querySelectorAll("#inhalt :is(.chip-row, .tabs)").forEach((bar) => {
+      const on = bar.querySelector(":scope > .chip-on");
+      if (!on || bar.scrollWidth <= bar.clientWidth) return;
+      const box = bar.getBoundingClientRect();
+      const item = on.getBoundingClientRect();
+      if (item.left < box.left + 16 || item.right > box.right - 16) bar.scrollLeft += item.left - box.left - (box.width - item.width) / 2;
+    });
+  });
+  window.addEventListener("load", scan);
+  window.addEventListener("resize", scan);
+  narrow.addEventListener("change", scan);
+})();
+
+// Beleg fotografieren (data-foto am Dateifeld mit capture): Der Knopf daneben nennt danach den Namen der Aufnahme.
+document.addEventListener("change", (event) => {
+  const field = event.target;
+  if (!(field instanceof HTMLInputElement) || field.type !== "file" || !field.dataset.foto) return;
+  const note = document.getElementById(field.dataset.foto);
+  if (note) note.textContent = field.files.length ? field.files[0].name : "";
+});
+
+// Ohne Verbindung: Ein kleiner Service Worker (/sw.js) zeigt dann statt der Fehlerseite des Browsers die Seite
+// „Keine Verbindung“. Er hebt sonst nichts auf – Seiten mit Daten kommen immer vom Server.
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
+}

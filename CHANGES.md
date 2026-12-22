@@ -1,5 +1,40 @@
 # ImmobilienCenter – Änderungen
 
+## 0.15.0 (22.12.2026)
+
+Bedienung auf dem Handy. Ab Tabletbreite und auf Papier bleibt alles, wie es war.
+
+- Menü: Unter „Mehr“ ließ sich nicht bis „Abmelden“ rollen – das Ende des Menüs lag hinter der Leiste unten. Es
+  endet jetzt über ihr
+- Listen als Karten: Buchungen, Instandhaltung und Tätigkeiten, Wohnungen, Häuser der Übersicht, im Haus Wohnungen
+  und Eigentümer, in der Wohnung Zahlungen, Mietverlauf, Nebenkosten und Dokumente. Oben stehen Bezeichnung und
+  Betrag, darunter klein das Übrige; die ganze Karte öffnet den Eintrag. Jahresvergleiche bleiben Tabellen: Die
+  erste Spalte steht, der rechte Rand läuft aus, solange dort noch etwas folgt
+- Lange Listen zeigen 25 Einträge und „Mehr laden“, Buchungen, Arbeiten und Zahlungen unter dem Monat
+- „Neu“ steht in der Mitte der Leiste unten (Buchung, Arbeit, Dokument, Nebenkostenabrechnung, Haus, Termin) für
+  alle, die etwas anlegen dürfen; die Suche bleibt oben. Die Beschriftung der Leiste ist 12 statt 11 px groß
+- Filter: Über der Liste bleibt die Suche, alles Weitere öffnet „Filter“ von unten. Zeitraum, Reiter und die Knöpfe
+  im Kopf einer Seite stehen in einer Zeile zum Wischen; Reiter sehen anders aus als die Wahl des Zeitraums.
+  Kennzahlen stehen zu zweit nebeneinander, das Haus hat Sprungmarken zu seinen Abschnitten
+- Nebenkosten: je Kostenposition eine Karte, der laufende Schritt als „Schritt 2 von 4“, „Weiter“ und „Speichern“
+  bleiben über der Leiste unten stehen, „Abrechnung abschließen“ steht abgesetzt unter „Speichern“
+- Felder sind am Handy 16 px groß und 44 px hoch (das iPhone vergrößert die Seite sonst beim Antippen), Verweise
+  und kleine Knöpfe haben eine Tippfläche von 44 px
+- Datum ohne Punkte: `24122026` wird beim Tippen zu `24.12.2026`, ein Monat `122026` zu `12.2026`
+- Buchung erfassen: „Beleg fotografieren“ öffnet am Handy die Kamera, daneben lässt sich eine Datei wählen. Der
+  Beleg liegt am Haus der Buchung; eine Aufnahme heißt nach Bezeichnung und Tag. Hat die Buchung schon einen Beleg,
+  kommt die Datei zu den weiteren Belegen
+- Diagramme: Über viele Jahre stehen die Jahre zweistellig und nur unter jeder zweiten oder dritten Säule
+  (12, 15, 18 …), lange Hausnamen als Kürzel in zwei Zeilen. Die Tabelle hinter einem Diagramm (für
+  Vorleseprogramme) machte Übersicht und Statistiken bei 360 px breiter als den Schirm
+- Als App auf dem Startbildschirm: eigenes Symbol (180, 192 und 512 px, eins davon „maskable“). Ohne Verbindung
+  erscheint „Keine Verbindung“ mit „Erneut versuchen“ statt der Fehlerseite des Browsers; ein kleiner Service
+  Worker hebt dafür nur diese Seite auf, keine Seite mit Daten (nur über HTTPS)
+- Telefonnummern in der Wohnung wählen beim Antippen; Telefon, PLZ und Stunden öffnen die passende Tastatur
+- Kleinigkeiten: In der Häuserliste bricht die Adresse um, statt abgeschnitten zu werden; die Suche schließt am
+  Handy mit „Schließen“; von der nächsten Zählerkachel ist mehr zu sehen; die grünen, gelben und roten Marken
+  („Voll vermietet“) haben im hellen Modus genug Kontrast (mindestens 4,5:1)
+
 ## 0.14.1 (22.12.2026)
 
 Ergebnis einer Sicherheitsprüfung des Standes 0.14.0. Von außen und ohne Anmeldung war nichts zu erreichen; die

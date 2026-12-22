@@ -451,6 +451,8 @@ def _month(raw) -> date | None:
         return fmt.month_start(fmt.parse_date(value))
     except ValueError:
         pass
+    if value.isascii() and value.isdigit() and len(value) in (5, 6):  # ohne Trennzeichen: 062026
+        value = f"{value[:-4]}.{value[-4:]}"
     for sep in (".", "/", "-"):
         if sep in value:
             first, second = value.split(sep, 1)

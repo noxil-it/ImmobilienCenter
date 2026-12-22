@@ -10,7 +10,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import text
 
-from app import access, charts, claims, docs, estate, fmt, ledger, rents
+from app import access, audit, charts, claims, docs, estate, fmt, ledger, rents
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
 from app.web.common import Manager, OptInt, Reader, _query, csv_response, local_target, page_window, redirect, render
@@ -142,7 +142,8 @@ async def booking_new(request: Request, session: Manager, haus: OptInt = None, w
                        "target": f"u:{document.unit_id}" if document.unit_id else
                        (f"h:{document.house_id}" if document.house_id else values["target"])})
     return await render(request, "booking_form.html", {**context, "booking": None, "f": values, "document": document,
-                                                       "back": local_target(zurueck, "/buchungen")},
+                                                       "back": local_target(zurueck, "/buchungen"),
+                                                       "upload_max_mb": request.app.state.settings.upload_max_mb},
                         session=session, active="bookings")
 
 
@@ -298,15 +299,18 @@ async def booking_edit(request: Request, session: Manager, booking_id: int, zuru
                         "pick": await docs.pick_list(conn, row.house_id, scope=scope.documents, limit=150)})
     return await render(request, "booking_form.html", {**context, "booking": row, "f": _booking_form(row),
                                                        "document": document,
-                                                       "back": local_target(zurueck, "/buchungen")},
+                                                       "back": local_target(zurueck, "/buchungen"),
+                                                       "upload_max_mb": request.app.state.settings.upload_max_mb},
                         session=session, active="bookings")
 
 
 def _rent_month(raw) -> date | None:
-    """„03.2026“, „3/2026“ oder „2026-03“ -> Monatserster."""
+    """„03.2026“, „3/2026“, „2026-03“ oder ohne Trennzeichen „032026“ -> Monatserster."""
     value = str(raw or "").strip()
     if not value:
         return None
+    if value.isascii() and value.isdigit() and len(value) in (5, 6):
+        value = f"{value[:-4]}.{value[-4:]}"
     for sep in (".", "/", "-"):
         if sep in value:
             first, second = value.split(sep, 1)
@@ -315,13 +319,30 @@ def _rent_month(raw) -> date | None:
     raise ValueError(value)
 
 
+def _photo_name(filename: str, row) -> str:
+    """Eine Aufnahme heißt auf jedem Handy gleich („image.jpg“): hier nach Buchung und Tag benannt."""
+    ext = filename.rsplit(".", 1)[1].lower() if "." in filename else "jpg"
+    return f"{row.label or ledger.CATEGORIES[row.category][0]} {row.booked_on:%Y-%m-%d}.{ext}"
+
+
 async def _booking_save(request: Request, session, booking_id: int | None):
+    state = request.app.state
     form = await request.form()
     back = local_target(str(form.get("back") or ""), "/buchungen")
     house_id, unit_id = _target(form)
     category = str(form.get("category") or "")
     scope = session.user.scope_of("buchungen", write=True)
-    async with request.app.state.engine.begin() as conn:
+    # Beleg gleich im Formular: das Foto vom Handy und/oder eine gewählte Datei
+    receipts = [(name == "receipt_photo", item) for name in ("receipt_photo", "receipt")
+                for item in form.getlist(name) if getattr(item, "filename", "")]
+    if "multipart/form-data" in request.headers.get("content-type", ""):
+        # das Protokoll liest Formulare mit Dateien nicht mit: die Felder hier benennen
+        request.state.audit_details = audit.field_details(
+            [(name, value) for name, value in form.multi_items() if isinstance(value, str)]
+            + [("datei", item.filename) for _, item in receipts])
+    limit = state.settings.upload_max_mb
+    written: list = []  # abgelegte Belege: verschwinden wieder, wenn die Buchung nicht gespeichert wird
+    async with docs.undo_on_error(written), state.engine.begin() as conn:
         existing = await ledger.booking(conn, booking_id, scope=scope) if booking_id else None
         if booking_id and existing is None:
             raise HTTPException(404, "Diese Buchung gibt es nicht.")
@@ -332,6 +353,9 @@ async def _booking_save(request: Request, session, booking_id: int | None):
                       "party": str(form.get("party") or "")[:200], "user_id": session.user.id,
                       "document_id": None if form.get("document_remove") else fmt.parse_int(form.get("document_id")),
                       "cost_year": fmt.parse_int(form.get("cost_year"))}
+            for _, item in receipts:
+                if (item.size or 0) > limit << 20:
+                    raise Invalid(f"„{item.filename}“ ist größer als {limit} MB.")
             # alles oder nichts: scheitert ein Teil, bleibt auch die erste Buchung weg
             async with conn.begin_nested():
                 saved = await ledger.save(
@@ -346,6 +370,23 @@ async def _booking_save(request: Request, session, booking_id: int | None):
                     credit=bool(form.get("credit")), cost_year=fmt.parse_int(form.get("cost_year")),
                     document_page=fmt.parse_int(form.get("document_page")), tenants=session.user.scope_of("objekt"),
                     **(parts if category == "miete" else {}))
+                # die Buchung steht: ihre Belege in die Ablage, zum Haus der Buchung. Der erste steht an der Buchung
+                # selbst (hat sie schon einen, kommt er zu den weiteren Belegen)
+                row = await ledger.booking(conn, saved, scope=scope)
+                for photo, item in receipts:
+                    data = await item.read((limit << 20) + 1)
+                    if len(data) > limit << 20:
+                        raise Invalid(f"„{item.filename}“ ist größer als {limit} MB.")
+                    if data:
+                        stored = await docs.store(
+                            conn, state.settings.upload_dir, scope=scope, name=_photo_name(item.filename, row) if photo
+                            else item.filename, data=data,
+                            house_id=row.house_id, unit_id=row.unit_id, category="rechnung",
+                            doc_date=row.booked_on, user_id=session.user.id, written=written)
+                        await ledger.add_document(conn, saved, stored, None)
+                        if common["document_id"] is None:  # weitere Teile hängen am selben Beleg
+                            common.update({"document_id": stored, "document_linked": True})
+                    del data
                 # weitere Teile desselben Belegs: je Zeile eine eigene Buchung, an die erste gebunden
                 head = (existing.split_of if existing else None) or saved
                 added = 0
@@ -363,7 +404,10 @@ async def _booking_save(request: Request, session, booking_id: int | None):
                         document_page=fmt.parse_int(form.get(f"part_page_{index}")), split_of=head)
                     added += 1
         except (Invalid, ValueError) as exc:
+            docs.discard(written)  # die Buchung ist zurückgenommen: ihre Belege auch
             message = str(exc) if isinstance(exc, Invalid) else "Bitte die Eingaben prüfen (Betrag oder Datum nicht lesbar)."
+            if receipts and isinstance(exc, Invalid):
+                message += " Den Beleg bitte noch einmal wählen."
             context = await _form_context(conn, session.user, date.today())
             # Name des Belegs: hängt er schon an der Buchung, zeigt sie ihn; ein anderer verlangt das Modul Dokumente
             # (sonst nennte die Fehlerseite den Namen zu jeder geratenen Nummer)
@@ -376,8 +420,10 @@ async def _booking_save(request: Request, session, booking_id: int | None):
                                 "more": await ledger.documents(conn, existing.id, scope=scope),
                                 "pick": await docs.pick_list(conn, existing.house_id, scope=scope.documents,
                                                              limit=150)})
-            return await render(request, "booking_form.html", {**context, "booking": existing, "f": dict(form),
-                                                               "document": document, "back": back, "error": message},
+            values = {name: value for name, value in form.items() if isinstance(value, str)}
+            return await render(request, "booking_form.html", {**context, "booking": existing, "f": values,
+                                                               "document": document, "back": back, "error": message,
+                                                               "upload_max_mb": limit},
                                 session=session, active="bookings", status_code=422)
     return redirect(back, ok="Die Buchung ist gespeichert." if not added else
                     f"Der Beleg ist auf {added + 1} Buchungen aufgeteilt.")

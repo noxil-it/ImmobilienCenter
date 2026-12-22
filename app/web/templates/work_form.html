@@ -25,7 +25,7 @@
   </div>
   <div class="form-grid mt-4">
     <div class="sm:col-span-2"><label class="field-label" for="party" x-text="external ? 'Firma' : 'Ausgeführt von'">{{ "Firma" if f.external else "Ausgeführt von" }}</label><input class="input" id="party" name="party" value="{{ f.party }}" maxlength="200"></div>
-    <div x-show="!external" {{ "x-cloak" if f.external }}><label class="field-label" for="hours">Dauer in Stunden</label><input class="input" id="hours" name="hours" value="{{ f.hours }}" placeholder="1,5 oder 1:30" maxlength="12"></div>
+    <div x-show="!external" {{ "x-cloak" if f.external }}><label class="field-label" for="hours">Dauer in Stunden</label><input class="input" id="hours" name="hours" value="{{ f.hours }}" placeholder="1,5 oder 1:30" maxlength="12" inputmode="decimal"></div>
     <div x-show="!external" {{ "x-cloak" if f.external }}><label class="field-label" for="rate">Stundensatz in €</label><input class="input" id="rate" name="rate" value="{{ f.rate }}" inputmode="decimal"></div>
     <div x-show="external" {{ "x-cloak" if not f.external }}><label class="field-label" for="amount">Rechnungsbetrag in €</label><input class="input" id="amount" name="amount" value="{{ f.amount }}" inputmode="decimal"></div>
     <div x-show="external" {{ "x-cloak" if not f.external }} class="flex items-end">

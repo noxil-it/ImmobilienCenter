@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -27,7 +27,7 @@ from app.web.audit_pages import router as audit_router
 from app.web.auth_pages import router as auth_router
 from app.web.booking_pages import router as booking_router
 from app.web.claim_pages import router as claim_router
-from app.web.common import STATIC_DIR, render
+from app.web.common import STATIC_DIR, STATIC_VERSION, render
 from app.web.doc_pages import router as doc_router
 from app.web.estate_pages import router as estate_router
 from app.web.import_pages import router as import_router
@@ -92,6 +92,7 @@ CSP = "; ".join((
 ))
 
 
+SERVICE_WORKER = (STATIC_DIR / "js" / "sw.js").read_text(encoding="utf-8")
 _HOST = re.compile(r"[A-Za-z0-9.-]{1,253}(:\d{1,5})?|\[[0-9A-Fa-f:.]{2,45}\](:\d{1,5})?")
 
 
@@ -239,6 +240,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def favicon():
         return FileResponse(STATIC_DIR / "img" / "favicon.svg", media_type="image/svg+xml",
                             headers={"Cache-Control": "public, max-age=86400"})
+
+    @app.get("/sw.js", include_in_schema=False)
+    async def service_worker():
+        """Der Service Worker gilt für alles unter seinem Ort, deshalb liegt er nicht unter /static. Er hebt nur die
+        Seite „Keine Verbindung“ und ihr Aussehen auf, keine Seite mit Daten."""
+        return Response(SERVICE_WORKER.replace("__VERSION__", STATIC_VERSION), media_type="text/javascript",
+                        headers={"Cache-Control": "no-cache"})
+
+    @app.get("/offline", include_in_schema=False)
+    async def offline(request: Request):
+        """„Keine Verbindung“: für alle gleich und ohne Daten; der Service Worker zeigt sie, wenn das Netz fehlt."""
+        return await render(request, "offline.html")
 
     @app.get("/api/health", include_in_schema=False)
     async def health(request: Request) -> JSONResponse:

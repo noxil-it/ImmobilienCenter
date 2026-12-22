@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, tab_bar, pager %}
+{% from "_macros.html" import filter_form, icon, tab_bar, pager %}
 {% block title %}{{ "Instandhaltung" if maintenance else "Tätigkeiten" }}{% endblock %}
 {% block content %}
 {% set can = user.edits("instandhaltung") %}
@@ -8,21 +8,23 @@
     <h1 class="page-title">{{ "Instandhaltung" if maintenance else "Tätigkeiten" }}</h1>
     <p class="page-sub">{{ count | num }} {{ "Eintrag" if count == 1 else "Einträge" }} · Kosten {{ total.total | eur2 }}</p>
   </div>
-  <div class="flex flex-wrap gap-3">
+  <div class="head-actions flex flex-wrap gap-3">
     {% if not maintenance %}<a class="btn btn-quiet" href="/taetigkeiten/export{{ query(filters) }}">{{ icon("download", "h-4 w-4") }}CSV</a>{% endif %}
     {% if can %}<a class="btn btn-primary" href="/instandhaltung/neu{{ query({'haus': filters.haus, 'wohnung': filters.wohnung, 'zurueck': here}) }}">{{ icon("plus", "h-4 w-4") }}Arbeit</a>{% endif %}
   </div>
 </header>
 <div class="mt-6">{{ tab_bar(tabs, view, "Ansicht") }}</div>
 {% if not maintenance %}
-<section class="mt-5 grid gap-5 sm:grid-cols-3" aria-label="Kennzahlen">
+<section class="kpi-grid kpi-grid-3 mt-5 sm:grid-cols-3" aria-label="Kennzahlen">
   <div class="card kpi"><p class="label-quiet">Stunden</p><p class="kpi-value">{{ total.hours | hours }}</p><p class="kpi-note">{{ total.n_own }} in Eigenleistung</p></div>
   <div class="card kpi"><p class="label-quiet">Eigenleistung</p><p class="kpi-value">{{ total.own | eur2 }}</p><p class="kpi-note">Stunden × Stundensatz</p></div>
   <div class="card kpi"><p class="label-quiet">Fremdleistung</p><p class="kpi-value">{{ total.external | eur2 }}</p><p class="kpi-note">{{ total.n_external }} {{ "Eintrag" if total.n_external == 1 else "Einträge" }}{% if total.missing %} · {{ total.missing }} ohne Rechnung{% endif %}</p></div>
 </section>
 {% endif %}
-<form method="get" class="mt-5 flex flex-wrap items-end gap-3">
-  <div class="min-w-56 flex-1"><label class="field-label" for="q">Suche</label><input class="input" id="q" name="q" value="{{ filters.q }}" placeholder="Arbeit, Notiz, Firma" type="search"></div>
+{% call(part) filter_form((1 if filters.haus else 0) + (1 if filters.art else 0) + (1 if filters.leistung else 0) + (1 if filters.jahr else 0), "mt-5") %}
+{% if part == "main" %}
+  <div class="min-w-56 flex-1"><label class="field-label" for="q">Suche</label><input class="input" id="q" name="q" value="{{ filters.q }}" placeholder="Arbeit, Notiz, Firma" type="search" enterkeyhint="search"></div>
+{% else %}
   <div class="min-w-44"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" data-auto="submit"><option value="">Alle Häuser</option>{% for house in houses %}<option value="{{ house.id }}" {{ "selected" if filters.haus == house.id }}>{{ house.name }}</option>{% endfor %}</select></div>
   {% if maintenance %}
   <div class="min-w-44"><label class="field-label" for="art">Art</label><select class="input" id="art" name="art" data-auto="submit"><option value="">Alle Arten</option>{% for key in building %}<option value="{{ key }}" {{ "selected" if filters.art == key }}>{{ work_kinds[key] }}</option>{% endfor %}</select></div>
@@ -32,23 +34,28 @@
   <div class="min-w-32"><label class="field-label" for="jahr">Jahr</label><select class="input" id="jahr" name="jahr" data-auto="submit"><option value="">Alle</option>{% for year in years %}<option value="{{ year }}" {{ "selected" if filters.jahr == year }}>{{ year }}</option>{% endfor %}</select></div>
   {% if filters.wohnung %}<input type="hidden" name="wohnung" value="{{ filters.wohnung }}">{% endif %}
   <button type="submit" class="btn btn-quiet">Suchen</button>
-</form>
+{% endif %}
+{% endcall %}
 <section class="card mt-5">
   {% if rows %}
   <div class="table-wrap">
-    <table class="data-table">
+    {# am Telefon Karten: Arbeit und Kosten, darunter Datum und Haus; die Karte öffnet die Arbeit. Zuerst 25, nach
+       Monaten gruppiert #}
+    <table class="data-table cards" data-more="25">
+      {% set seen = namespace(month=none) %}
       {% if maintenance %}
       <thead><tr><th>Datum</th><th>Objekt</th><th class="min-w-56">Arbeit</th><th>Art</th><th>Ausgeführt von</th><th class="num">Kosten</th><th class="min-w-48">Unterlagen</th><th></th></tr></thead>
       <tbody>
         {% for w in rows %}
+        {% if (w.done_on.year, w.done_on.month) != seen.month %}{% set seen.month = (w.done_on.year, w.done_on.month) %}<tr class="group-row"><th colspan="8" scope="colgroup">{{ w.done_on | month_name }}</th></tr>{% endif %}
         <tr>
           <td class="whitespace-nowrap">{{ w.done_on | day }}</td>
           <td><a class="hover:underline" {{ place(w.house_id, w.unit_id) }}>{{ w.house_name }}{% if w.unit_label %} · {{ w.unit_label }}{% endif %}</a></td>
-          <td><a class="row-link" href="/instandhaltung/{{ w.id }}?zurueck={{ here | urlencode }}">{{ w.title }}</a>{% if w.note %}<span class="mt-0.5 line-clamp-3 text-xs text-muted">{{ w.note }}</span>{% endif %}</td>
-          <td>{{ work_kinds[w.kind] }}</td>
-          <td>{{ w.party or "–" }}<span class="block text-xs text-muted">{{ "Fremdleistung" if w.external else "Eigenleistung" }}</span></td>
-          <td class="num font-medium">{{ w.cost | eur2 }}{% if not w.external and w.hours is not none %}<span class="block text-xs font-normal whitespace-nowrap text-muted">{{ w.hours | hours }} Std.</span>{% endif %}</td>
-          <td class="text-sm">
+          <td class="c-title"><a class="row-link row-go" href="/instandhaltung/{{ w.id }}?zurueck={{ here | urlencode }}">{{ w.title }}</a>{% if w.note %}<span class="mt-0.5 line-clamp-3 text-xs font-normal text-muted max-md:line-clamp-2">{{ w.note }}</span>{% endif %}</td>
+          <td class="c-off">{{ work_kinds[w.kind] }}</td>
+          <td class="c-off">{{ w.party or "–" }}<span class="block text-xs text-muted">{{ "Fremdleistung" if w.external else "Eigenleistung" }}</span></td>
+          <td class="c-value num font-medium">{{ w.cost | eur2 }}{% if not w.external and w.hours is not none %}<span class="block text-xs font-normal whitespace-nowrap text-muted">{{ w.hours | hours }} Std.</span>{% endif %}</td>
+          <td class="c-wide text-sm">
             {% set more = documents.get(w.id, []) %}{% set dirs = folders.get(w.id, []) %}
             {% if w.external and not w.invoice_id %}<span class="badge badge-warn">Rechnung fehlt</span>{% endif %}
             {% if w.invoice_name is not none or more or dirs %}
@@ -57,9 +64,9 @@
               {% for d in more %}<li><a class="link inline-flex items-center gap-2" href="{{ doc_href(d.id, d.house_id) }}" title="Dokument">{{ icon("documents", "h-4 w-4") }}<span class="[overflow-wrap:anywhere]">{{ d.name }}</span></a></li>{% endfor %}
               {% for f in dirs %}<li><a class="link inline-flex items-center gap-2" href="/dokumente{{ query({'ort': f.root, 'pfad': f.folder}) }}" title="Ordner: {{ f.label }}">{{ icon("folder", "h-4 w-4") }}<span class="[overflow-wrap:anywhere]">{{ f.name }}</span></a></li>{% endfor %}
             </ul>
-            {% elif not w.external %}<span class="text-muted">–</span>{% endif %}
+            {% elif not w.external %}<span class="text-muted max-md:hidden">–</span>{% endif %}
           </td>
-          <td class="text-right">{% if user.edits("instandhaltung", w.house_id) %}<a class="link text-sm" href="/instandhaltung/{{ w.id }}/bearbeiten?zurueck={{ here | urlencode }}">Ändern</a>{% endif %}</td>
+          <td class="c-off text-right">{% if user.edits("instandhaltung", w.house_id) %}<a class="link text-sm" href="/instandhaltung/{{ w.id }}/bearbeiten?zurueck={{ here | urlencode }}">Ändern</a>{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -67,20 +74,21 @@
       <thead><tr><th>Datum</th><th class="min-w-56">Arbeit</th><th>Objekt</th><th>Ausgeführt von</th><th class="num">Dauer</th><th class="num">Stundensatz</th><th class="num">Betrag</th><th></th></tr></thead>
       <tbody>
         {% for w in rows %}
+        {% if (w.done_on.year, w.done_on.month) != seen.month %}{% set seen.month = (w.done_on.year, w.done_on.month) %}<tr class="group-row"><th colspan="8" scope="colgroup">{{ w.done_on | month_name }}</th></tr>{% endif %}
         <tr>
           <td class="whitespace-nowrap">{{ w.done_on | day }}</td>
           {% set attached = documents.get(w.id, []) | length + folders.get(w.id, []) | length + (1 if w.invoice_name is not none else 0) %}
-          <td><a class="row-link" href="/instandhaltung/{{ w.id }}?zurueck={{ here | urlencode }}">{{ w.title }}</a>{% if attached %}<span class="ml-2 inline-flex items-center gap-1 align-middle text-xs whitespace-nowrap text-muted" title="{{ attached }} {{ 'Unterlage' if attached == 1 else 'Unterlagen' }}">{{ icon("clip", "h-3.5 w-3.5") }}{{ attached }}</span>{% endif %}<span class="mt-0.5 line-clamp-3 text-xs text-muted">{{ work_kinds[w.kind] }}{% if w.note %} · {{ w.note }}{% endif %}</span></td>
+          <td class="c-title"><a class="row-link row-go" href="/instandhaltung/{{ w.id }}?zurueck={{ here | urlencode }}">{{ w.title }}</a>{% if attached %}<span class="ml-2 inline-flex items-center gap-1 align-middle text-xs whitespace-nowrap text-muted" title="{{ attached }} {{ 'Unterlage' if attached == 1 else 'Unterlagen' }}">{{ icon("clip", "h-3.5 w-3.5") }}{{ attached }}</span>{% endif %}<span class="mt-0.5 line-clamp-3 text-xs font-normal text-muted max-md:line-clamp-2">{{ work_kinds[w.kind] }}{% if w.note %} · {{ w.note }}{% endif %}</span></td>
           <td><a class="hover:underline" {{ place(w.house_id, w.unit_id) }}>{{ w.house_name }}{% if w.unit_label %} · {{ w.unit_label }}{% endif %}</a></td>
-          <td>{{ w.party or "–" }}</td>
+          <td class="{{ 'c-off' if not w.party }}">{{ w.party or "–" }}</td>
           {% if w.external %}
           <td colspan="2" class="text-right whitespace-nowrap">Fremdleistung{% if w.invoice_name is not none %} · <a class="link" href="{{ doc_href(w.invoice_id, w.invoice_house_id) }}" title="{{ w.invoice_name }}">Rechnung</a>{% elif not w.invoice_id %} <span class="badge badge-warn">Rechnung fehlt</span>{% endif %}{% if w.booking_id %}<span class="block text-xs text-muted">gebucht</span>{% endif %}</td>
           {% else %}
           <td class="num whitespace-nowrap">{{ (w.hours | hours) ~ " Std." if w.hours is not none else "–" }}</td>
-          <td class="num">{{ w.rate | eur2 }}</td>
+          <td class="num" data-label="je Std.">{{ w.rate | eur2 }}</td>
           {% endif %}
-          <td class="num font-medium">{{ w.cost | eur2 }}</td>
-          <td class="text-right">{% if user.edits("instandhaltung", w.house_id) %}<a class="link text-sm" href="/instandhaltung/{{ w.id }}/bearbeiten?zurueck={{ here | urlencode }}">Ändern</a>{% endif %}</td>
+          <td class="c-value num font-medium">{{ w.cost | eur2 }}</td>
+          <td class="c-off text-right">{% if user.edits("instandhaltung", w.house_id) %}<a class="link text-sm" href="/instandhaltung/{{ w.id }}/bearbeiten?zurueck={{ here | urlencode }}">Ändern</a>{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>

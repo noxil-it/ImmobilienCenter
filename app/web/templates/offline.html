@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Keine Verbindung{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-md pt-6 md:pt-16">
+  <h1 class="page-title">Keine Verbindung</h1>
+  <p class="mt-4 text-muted">Der Server ist gerade nicht erreichbar.</p>
+  {# leere Adresse: lädt die Seite neu, die eigentlich aufgerufen war #}
+  <p class="mt-8"><a class="btn btn-primary" href="">Erneut versuchen</a></p>
+</div>
+{% endblock %}

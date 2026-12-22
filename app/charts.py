@@ -3,6 +3,7 @@ Nulllinie, Werte nach oben und unten, eine Achse. Die Farben der Reihen stehen i
 (--ic-s1 … --ic-s3); mehr als drei Reihen gibt es in einem Diagramm nicht."""
 
 import math
+import re
 from decimal import Decimal
 
 from app import fmt
@@ -32,6 +33,37 @@ def short_eur(value: float) -> str:
     return fmt.number(Decimal(str(value)), 0) + " €"
 
 
+NARROW_LABELS = 8  # mehr Säulen haben auf einem Telefon keinen Platz für die ganze Beschriftung
+NARROW_YEARS = 6  # so viele Jahre werden dann höchstens beschriftet
+NARROW_NAME = 9  # längere Namen werden gekürzt
+
+
+def _abbreviate(name: str) -> str:
+    """Kürzel eines Namens für die Achse: „straße“ wird „str.“, sehr lange Wörter enden nach neun Buchstaben mit
+    einem Punkt, Zahlen bleiben („Bahnhofstraße 12“ wird „Bahnhofstr. 12“)."""
+    if len(name) <= NARROW_NAME:
+        return name
+    words = []
+    for word in name.split():
+        short = re.sub(r"(?i)stra(ß|ss)e$", "str.", word)
+        words.append(short if len(short) <= 11 or not short[0].isalpha() else short[:9] + ".")
+    return " ".join(words)
+
+
+def short_labels(labels: list[str]) -> tuple[list[str], str]:
+    """Beschriftung der Säulen auf schmalem Schirm und wie sie gesetzt wird ("" wie sonst, "tight": die Zahl darf über
+    ihre Säule hinausragen, "wrap": zwei Zeilen). Viele Jahre: zweistellig und nur jedes zweite oder dritte, damit
+    nicht unter jeder Säule dieselbe Ziffer steht; viele Monate: der Anfangsbuchstabe; wenige Säulen mit langen
+    Namen (Häuser): ein Kürzel."""
+    if len(labels) > NARROW_LABELS:
+        if all(len(label) == 4 and label.isdigit() for label in labels):
+            step = math.ceil(len(labels) / NARROW_YEARS)
+            return [label[2:] if index % step == 0 else "" for index, label in enumerate(labels)], "tight"
+        return [label[:1] for label in labels], ""
+    short = [_abbreviate(label) for label in labels]
+    return short, "wrap" if any(len(label) > NARROW_NAME for label in short) else ""
+
+
 def bars(groups: list[tuple], series: list[str]) -> dict:
     """groups: [(kurze Beschriftung, lange Beschriftung, [Wert je Reihe])], wahlweise mit einer Adresse als viertem
     Teil: Dann führt ein Klick auf die Gruppe dorthin. Liefert Skala, Nulllinie und je Säule Höhe und Lage in Prozent
@@ -50,15 +82,16 @@ def bars(groups: list[tuple], series: list[str]) -> dict:
         current += step
     zero = round((0 - bottom) / span * 100, 2)
     out = []
-    for label, title, row, *link in groups:
+    short, narrow = short_labels([group[0] for group in groups])
+    for (label, title, row, *link), brief in zip(groups, short, strict=True):
         marks = []
         for index, value in enumerate(row[:MAX_SERIES]):
             number = float(value)
             marks.append({"s": index + 1, "h": round(abs(number) / span * 100, 2), "neg": number < 0,
                           "text": fmt.eur(value), "name": series[index]})
-        out.append({"label": label, "title": title, "bars": marks, "href": link[0] if link else ""})
+        out.append({"label": label, "short": brief, "title": title, "bars": marks, "href": link[0] if link else ""})
     return {"series": [{"s": index + 1, "name": name} for index, name in enumerate(series)], "groups": out,
-            "ticks": ticks, "zero": zero, "empty": not any(values)}
+            "ticks": ticks, "zero": zero, "empty": not any(values), "narrow": narrow}
 
 
 def _smooth(points: list[tuple[float, float]]) -> str:

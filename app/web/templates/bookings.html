@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import bar_chart, icon, money, pager %}
+{% from "_macros.html" import bar_chart, filter_form, icon, money, pager %}
 {% block title %}Buchungen{% endblock %}
 {% block content %}
 <header class="page-head">
@@ -7,7 +7,7 @@
     <h1 class="page-title">Buchungen</h1>
     <p class="page-sub">{{ count | num }} {{ "Buchung" if count == 1 else "Buchungen" }}{% if income is not none and income and expenses %} · Einnahmen {{ income | signed(2) }} · Ausgaben {{ expenses | signed(2) }}{% endif %} · Summe {{ total | signed(2) }}</p>
   </div>
-  <div class="flex flex-wrap gap-3">
+  <div class="head-actions flex flex-wrap gap-3">
     <a class="btn btn-quiet" href="/buchungen/export{{ query(filters) }}">{{ icon("download", "h-4 w-4") }}CSV</a>
     <a class="btn btn-quiet" href="/buchungen/mieten">Mieten{% if unpaid %}<span class="badge badge-warn">{{ unpaid }} offen</span>{% endif %}</a>
     <a class="btn btn-quiet" href="/buchungen/offen">Offene Posten{% if open_claims %}<span class="badge badge-warn">{{ open_claims }}</span>{% endif %}</a>
@@ -15,15 +15,18 @@
     {% if user.edits("buchungen") %}<a class="btn btn-primary" href="/buchungen/neu{{ query({'haus': filters.haus, 'wohnung': filters.wohnung}) }}">{{ icon("plus", "h-4 w-4") }}Buchung</a>{% endif %}
   </div>
 </header>
-<form method="get" class="mt-6 flex flex-wrap items-end gap-3">
-  <div class="min-w-56 flex-1"><label class="field-label" for="q">Suche</label><input class="input" id="q" name="q" value="{{ filters.q }}" placeholder="Bezeichnung, Empfänger" type="search"></div>
+{% call(part) filter_form((1 if filters.haus else 0) + (1 if filters.art else 0) + (1 if filters.jahr else 0) + (1 if filters.monat else 0)) %}
+{% if part == "main" %}
+  <div class="min-w-56 flex-1"><label class="field-label" for="q">Suche</label><input class="input" id="q" name="q" value="{{ filters.q }}" placeholder="Bezeichnung, Empfänger" type="search" enterkeyhint="search"></div>
+{% else %}
   <div class="min-w-44"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" data-auto="submit"><option value="">Alle Häuser</option>{% for house in houses %}<option value="{{ house.id }}" {{ "selected" if filters.haus == house.id }}>{{ house.name }}</option>{% endfor %}</select></div>
   <div class="max-w-60 min-w-52"><label class="field-label" for="art">Art</label><select class="input" id="art" name="art" data-auto="submit"><option value="">Alle Arten</option>{% for key, label in groups %}<option value="{{ key }}" {{ "selected" if filters.art == key }}>{{ label }}</option>{% endfor %}<optgroup label="Einzelne Art">{% for key, entry in booking_categories.items() %}<option value="{{ key }}" {{ "selected" if filters.art == key }}>{{ entry[0] }}</option>{% endfor %}</optgroup></select></div>
   <div class="min-w-32"><label class="field-label" for="jahr">Jahr</label><select class="input" id="jahr" name="jahr" data-auto="submit"><option value="">Alle</option>{% for year in years %}<option value="{{ year }}" {{ "selected" if filters.jahr == year }}>{{ year }}</option>{% endfor %}</select></div>
   <div class="min-w-36"><label class="field-label" for="monat">Monat</label><select class="input" id="monat" name="monat" data-auto="submit"><option value="">Alle</option>{% for number, name in months %}<option value="{{ number }}" {{ "selected" if filters.monat == number }}>{{ name }}</option>{% endfor %}</select></div>
   {% if filters.wohnung %}<input type="hidden" name="wohnung" value="{{ filters.wohnung }}">{% endif %}
   <button type="submit" class="btn btn-quiet">Suchen</button>
-</form>
+{% endif %}
+{% endcall %}
 {% if trend %}
 <section class="card mt-5 p-6">
   <div class="flex flex-wrap items-baseline justify-between gap-3"><h2 class="heading text-lg">Verlauf</h2><p class="text-sm text-muted">je {{ trend.unit }}</p></div>
@@ -33,19 +36,23 @@
 <section class="card mt-5">
   {% if rows %}
   <div class="table-wrap">
-    <table class="data-table">
+    {# am Telefon Karten: Bezeichnung und Betrag, darunter Datum, Objekt und Art; die ganze Karte öffnet die Buchung.
+       Dort zuerst 25, nach Monaten gruppiert (group-row, data-more) #}
+    <table class="data-table cards" data-more="25">
       <thead><tr><th>Datum</th><th>Objekt</th><th>Art</th><th>Bezeichnung</th><th>Empfänger / Zahler</th><th class="max-lg:hidden">Beleg</th><th class="num">Betrag</th><th></th></tr></thead>
       <tbody>
+        {% set seen = namespace(month=none) %}
         {% for b in rows %}
+        {% if (b.booked_on.year, b.booked_on.month) != seen.month %}{% set seen.month = (b.booked_on.year, b.booked_on.month) %}<tr class="group-row"><th colspan="8" scope="colgroup">{{ b.booked_on | month_name }}</th></tr>{% endif %}
         <tr>
           <td class="whitespace-nowrap">{{ b.booked_on | day }}</td>
           <td><a class="hover:underline" {{ place(b.house_id, b.unit_id) }}>{{ b.house_name }}{% if b.unit_label %} · {{ b.unit_label }}{% endif %}</a></td>
           <td>{{ booking_categories[b.category][0] }}{% if b.cost_type %}<span class="block text-xs text-muted">{{ b.cost_type }}</span>{% endif %}</td>
-          <td>{{ b.label }}{% if b.cost_year %} <span class="text-muted">· für {{ b.cost_year }}</span>{% endif %}{% if b.document_id and b.document_name %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg lg:hidden" href="{{ doc_href(b.document_id, b.document_house_id) }}" title="Beleg: {{ b.document_name }}{{ ', Seite ' ~ b.document_page if b.document_page }}" aria-label="Beleg {{ b.document_name }}">{{ icon("clip", "h-4 w-4") }}</a>{% if b.more_documents %}<span class="text-xs text-muted lg:hidden">+{{ b.more_documents }}</span>{% endif %}{% endif %}{% if b.split_of %} <span class="text-xs text-muted">· Teil eines Belegs</span>{% endif %}</td>
+          <td class="c-title">{{ b.label }}{% if not b.label %}<span class="md:hidden">{{ booking_categories[b.category][0] }}</span>{% endif %}{% if b.cost_year %} <span class="text-muted">· für {{ b.cost_year }}</span>{% endif %}{% if b.document_id and b.document_name %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg lg:hidden" href="{{ doc_href(b.document_id, b.document_house_id) }}" title="Beleg: {{ b.document_name }}{{ ', Seite ' ~ b.document_page if b.document_page }}" aria-label="Beleg {{ b.document_name }}">{{ icon("clip", "h-4 w-4") }}</a>{% if b.more_documents %}<span class="text-xs text-muted lg:hidden">+{{ b.more_documents }}</span>{% endif %}{% endif %}{% if b.split_of %} <span class="text-xs text-muted">· Teil eines Belegs</span>{% endif %}</td>
           <td>{{ b.party }}</td>
-          <td class="max-lg:hidden">{% if b.document_id and b.document_name %}<a class="link inline-flex max-w-64 items-center gap-1.5 text-sm" href="/dokumente/{{ b.document_id }}/datei{{ '#page=' ~ b.document_page if b.document_page }}" target="_blank" rel="noopener" title="{{ b.document_name }}{{ ', Seite ' ~ b.document_page if b.document_page }}">{{ icon("clip", "h-4 w-4 shrink-0") }}<span class="truncate">{{ b.document_name }}</span></a>{% if b.more_documents %} {% if user.can("dokumente", b.document_house_id) %}<a class="text-xs text-muted hover:underline" href="/dokumente?d={{ b.document_id }}" title="weitere Belege">+{{ b.more_documents }}</a>{% else %}<span class="text-xs text-muted" title="weitere Belege">+{{ b.more_documents }}</span>{% endif %}{% endif %}{% endif %}</td>
-          <td class="num font-medium">{{ money(b.amount, 2) }}</td>
-          <td class="text-right">{% if user.edits("buchungen", b.house_id) %}<a class="link text-sm" href="/buchungen/{{ b.id }}/bearbeiten?zurueck={{ ('/buchungen' ~ query(filters, seite=page if page > 1 else none)) | urlencode }}">Ändern</a>{% endif %}</td>
+          <td class="c-off max-lg:hidden">{% if b.document_id and b.document_name %}<a class="link inline-flex max-w-64 items-center gap-1.5 text-sm" href="/dokumente/{{ b.document_id }}/datei{{ '#page=' ~ b.document_page if b.document_page }}" target="_blank" rel="noopener" title="{{ b.document_name }}{{ ', Seite ' ~ b.document_page if b.document_page }}">{{ icon("clip", "h-4 w-4 shrink-0") }}<span class="truncate">{{ b.document_name }}</span></a>{% if b.more_documents %} {% if user.can("dokumente", b.document_house_id) %}<a class="text-xs text-muted hover:underline" href="/dokumente?d={{ b.document_id }}" title="weitere Belege">+{{ b.more_documents }}</a>{% else %}<span class="text-xs text-muted" title="weitere Belege">+{{ b.more_documents }}</span>{% endif %}{% endif %}{% endif %}</td>
+          <td class="c-value num font-medium">{{ money(b.amount, 2) }}</td>
+          <td class="c-go text-right">{% if user.edits("buchungen", b.house_id) %}<a class="link row-go text-sm" href="/buchungen/{{ b.id }}/bearbeiten?zurueck={{ ('/buchungen' ~ query(filters, seite=page if page > 1 else none)) | urlencode }}">Ändern</a>{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>

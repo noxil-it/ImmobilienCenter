@@ -11,17 +11,17 @@
   <a class="btn btn-quiet" href="/statistiken/export{{ query(base, zeitraum=period.key) }}">{{ icon("download", "h-4 w-4") }}CSV</a>
 </header>
 <div class="mt-6 flex flex-wrap items-end justify-between gap-3">
-<form method="get" class="flex flex-wrap items-end gap-3">
+<form method="get" class="flex flex-wrap items-end gap-3 max-md:grid max-md:w-full max-md:grid-cols-2">
   <input type="hidden" name="zeitraum" value="{{ period.key }}">
-  <div class="min-w-52"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" data-auto="submit"><option value="">Alle Häuser</option>{% for h in houses %}<option value="{{ h.id }}" {{ "selected" if house and house.id == h.id }}>{{ h.name }}</option>{% endfor %}</select></div>
+  <div class="min-w-0 md:min-w-52"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" data-auto="submit"><option value="">Alle Häuser</option>{% for h in houses %}<option value="{{ h.id }}" {{ "selected" if house and house.id == h.id }}>{{ h.name }}</option>{% endfor %}</select></div>
   {% if house %}
-  <div class="min-w-52"><label class="field-label" for="wohnung">Wohnung</label><select class="input" id="wohnung" name="wohnung" data-auto="submit"><option value="">Alle Wohnungen</option>{% for u in units %}<option value="{{ u.id }}" {{ "selected" if unit and unit.id == u.id }}>{{ u.label }}{% if u.tenant %} · {{ u.tenant }}{% endif %}</option>{% endfor %}</select></div>
+  <div class="min-w-0 md:min-w-52"><label class="field-label" for="wohnung">Wohnung</label><select class="input" id="wohnung" name="wohnung" data-auto="submit"><option value="">Alle Wohnungen</option>{% for u in units %}<option value="{{ u.id }}" {{ "selected" if unit and unit.id == u.id }}>{{ u.label }}{% if u.tenant %} · {{ u.tenant }}{% endif %}</option>{% endfor %}</select></div>
   {% endif %}
 </form>
 {{ period_switch(period, base) }}
 </div>
 
-<section class="mt-5 grid gap-5 sm:grid-cols-2 xl:grid-cols-4" aria-label="Kennzahlen">
+<section class="mt-5 kpi-grid" aria-label="Kennzahlen">
   <div class="card kpi"><p class="label-quiet">Einnahmen</p><p class="kpi-value">{{ totals.income | eur }}</p><p class="kpi-note">{{ delta(change.income) }}</p></div>
   <div class="card kpi"><p class="label-quiet">Ausgaben</p><p class="kpi-value">{{ totals.expenses | eur }}</p><p class="kpi-note">{{ delta(change.expenses, good_up=false) }}</p></div>
   <div class="card kpi"><p class="label-quiet">Ergebnis</p><p class="kpi-value {{ 'loss' if totals.result < 0 }}">{{ totals.result | signed(0) if totals.result < 0 else totals.result | eur }}</p><p class="kpi-note">{% if totals.margin is not none %}{{ totals.margin | num(1) }} % der Einnahmen{% else %}{{ delta(change.result) }}{% endif %}</p></div>
@@ -67,7 +67,7 @@
 {% if rows %}
 <section class="card mt-5">
   <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">{{ "Häuser" if scope == "gesamt" else "Wohnungen" }} im Vergleich · {{ period.title }}</h2></div>
-  <div class="table-wrap">
+  <div class="table-wrap table-keep">
     <table class="data-table">
       <thead><tr><th>{{ "Haus" if scope == "gesamt" else "Wohnung" }}</th><th class="num">Fläche</th>{% if scope == "gesamt" %}<th>Vermietet</th>{% else %}<th class="num">Kaltmiete / m²</th>{% endif %}<th class="num">Einnahmen</th><th class="num">Instandh.</th><th class="num">Modern.</th><th class="num">Reparat.</th><th class="num">Verwaltung</th><th class="num">Ergebnis</th><th class="num">Ergebnis / m²</th></tr></thead>
       <tbody>
@@ -92,7 +92,7 @@
 <section class="card mt-5">
   <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Gewinn und Verlust je Jahr</h2></div>
   {% if by_year %}
-  <div class="table-wrap">
+  <div class="table-wrap table-keep">
     <table class="data-table">
       <thead><tr><th>Jahr</th><th class="num">Kaltmiete</th><th class="num">Sonstige Einnahmen</th><th class="num">Instandhaltung</th><th class="num">Modernisierung</th><th class="num">Reparaturen</th><th class="num">Verwaltung</th><th class="num">Ergebnis</th><th class="num">Marge</th></tr></thead>
       <tbody>

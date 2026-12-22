@@ -192,6 +192,8 @@ QUERY_FREE = {
 OPEN_ROUTES = {
     "/favicon.ico": "Bild ohne Daten",
     "/api/health": "Betriebszustand ohne Daten der Häuser",
+    "/sw.js": "Skript ohne Daten (zeigt „Keine Verbindung“)",
+    "/offline": "Seite „Keine Verbindung“ ohne Daten",
     "/static": "Dateien der Oberfläche",
     "/anmelden": "vor der Anmeldung",
     "/abmelden": "nur die eigene Sitzung",

@@ -97,6 +97,9 @@ env.filters.update({
     "day": fmt.day, "month_year": fmt.month_year, "month_name": fmt.month_name, "ago": fmt.ago,
     "filesize": fmt.filesize, "initials": _initials, "highlight": docs.highlight,
     "ext": lambda value: EXT_KIND.get((value or "").lower(), (value or "?").upper()[:5]),
+    # Telefonnummer für einen tel:-Verweis: nur Ziffern und ein führendes Plus („0171 / 23 45-6“ wird „017123456“)
+    "tel": lambda value: ("+" if str(value or "").strip().startswith("+") else "")
+    + "".join(c for c in str(value or "") if c.isascii() and c.isdigit()),
     "input_amount": lambda value: "" if value is None else fmt.number(value, 2),
     "input_number": lambda value: _input_number(value),
     "iso": lambda value: value.isoformat() if value else "",
