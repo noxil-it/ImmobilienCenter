@@ -173,7 +173,7 @@ def page_window(page: int, size: int, printing) -> tuple[int, int, int]:
     """Seite, Zeilen je Seite und Anfang für eine blätternde Liste; beim Druck alles auf einer Seite."""
     if printing:
         return 1, PRINT_ROWS, 0
-    page = max(1, page)
+    page = min(max(1, page), 1_000_000)  # mehr Seiten gibt es nie; größere Zahlen fasst OFFSET nicht
     return page, size, (page - 1) * size
 
 

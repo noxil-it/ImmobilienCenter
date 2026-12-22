@@ -66,11 +66,12 @@ async def bookings(request: Request, session: Reader, haus: OptInt = None, wohnu
     page, size, offset = page_window(seite, PAGE, druck)
     scope = session.user.scope_of("buchungen")
     async with request.app.state.engine.connect() as conn:
+        tenants = session.user.scope_of("objekt")  # der Name eines Mieters an seiner Buchung: nur mit Objekt
         rows, count, total = await ledger.listing(conn, scope=scope, house_id=haus, unit_id=wohnung, category=art,
                                                   year=jahr, query=q, limit=size, offset=offset, since=since,
-                                                  until=until)
+                                                  until=until, tenants=tenants)
         step, parts = await ledger.trend(conn, scope=scope, house_id=haus, unit_id=wohnung, category=art, year=jahr,
-                                         query=q, since=since, until=until) if count else ("month", [])
+                                         query=q, since=since, until=until, tenants=tenants) if count else ("month", [])
         houses, _ = await estate.choices(conn, today, scope=scope, tenants=access.NONE)
         years = await ledger.years(conn, scope=scope)
         month = fmt.month_start(today)
@@ -93,7 +94,8 @@ async def bookings_export(request: Request, session: Reader, haus: OptInt = None
     jahr, monat, since, until = _month_range(jahr, monat, date.today())
     async with request.app.state.engine.connect() as conn:
         rows, _, _ = await ledger.listing(conn, scope=session.user.scope_of("buchungen"), house_id=haus, unit_id=wohnung,
-                                          category=art, year=jahr, query=q, limit=50000, since=since, until=until)
+                                          category=art, year=jahr, query=q, limit=50000, since=since, until=until,
+                                          tenants=session.user.scope_of("objekt"))
     return csv_response(
         "Buchungen.csv",
         ["Datum", "Haus", "Wohnung", "Art", "Bezeichnung", "Empfänger/Zahler", "Betrag", "Kaltmiete", "Nebenkosten",
@@ -148,7 +150,7 @@ async def booking_new(request: Request, session: Manager, haus: OptInt = None, w
 async def rents_page(request: Request, session: Reader, monat: str = "", vertrag: OptInt = None):
     today = date.today()
     try:
-        month = date(int(monat[:4]), int(monat[5:7]), 1)
+        month = fmt.checked_date(date(int(monat[:4]), int(monat[5:7]), 1))
     except ValueError:
         month = fmt.month_start(today)
     scope, tenants, params = session.user.scope_of("buchungen"), session.user.scope_of("objekt"), {}
@@ -242,7 +244,7 @@ def _month(raw) -> date | None:
 async def rent_range(request: Request, session: Manager):
     """Die Mieten eines Vertrags von Monat bis Monat als nicht gezahlt kennzeichnen; mit „paid“ wieder zurücknehmen."""
     form = await request.form()
-    lease_id = fmt.parse_int(form.get("lease")) if str(form.get("lease") or "").isdigit() else None
+    lease_id = fmt.digits(form.get("lease"))
     back = f"/buchungen/mieten{f'?vertrag={lease_id}' if lease_id else ''}#zeitraum"
     try:
         if lease_id is None:
@@ -286,7 +288,7 @@ def _booking_form(row) -> dict:
 async def booking_edit(request: Request, session: Manager, booking_id: int, zurueck: str = ""):
     scope = session.user.scope_of("buchungen", write=True)
     async with request.app.state.engine.connect() as conn:
-        row = await ledger.booking(conn, booking_id, scope=scope)
+        row = await ledger.booking(conn, booking_id, scope=scope, tenants=session.user.scope_of("objekt"))
         if row is None:
             raise HTTPException(404, "Diese Buchung gibt es nicht.")
         context = await _form_context(conn, session.user, date.today())
@@ -309,7 +311,7 @@ def _rent_month(raw) -> date | None:
         if sep in value:
             first, second = value.split(sep, 1)
             month, year = (second, first) if len(first) == 4 else (first, second)
-            return date(int(year), int(month), 1)
+            return fmt.checked_date(date(int(year), int(month), 1))
     raise ValueError(value)
 
 
@@ -342,7 +344,8 @@ async def _booking_save(request: Request, session, booking_id: int | None):
                     user_id=session.user.id,
                     rent_month=_rent_month(form.get("rent_month")) if category == "miete" else None,
                     credit=bool(form.get("credit")), cost_year=fmt.parse_int(form.get("cost_year")),
-                    document_page=fmt.parse_int(form.get("document_page")), **(parts if category == "miete" else {}))
+                    document_page=fmt.parse_int(form.get("document_page")), tenants=session.user.scope_of("objekt"),
+                    **(parts if category == "miete" else {}))
                 # weitere Teile desselben Belegs: je Zeile eine eigene Buchung, an die erste gebunden
                 head = (existing.split_of if existing else None) or saved
                 added = 0
@@ -362,9 +365,12 @@ async def _booking_save(request: Request, session, booking_id: int | None):
         except (Invalid, ValueError) as exc:
             message = str(exc) if isinstance(exc, Invalid) else "Bitte die Eingaben prüfen (Betrag oder Datum nicht lesbar)."
             context = await _form_context(conn, session.user, date.today())
-            raw_document = str(form.get("document_id") or "")
-            document_id = int(raw_document) if raw_document.isdigit() else None
-            document = await docs.get(conn, document_id, scope=scope) if document_id else None
+            # Name des Belegs: hängt er schon an der Buchung, zeigt sie ihn; ein anderer verlangt das Modul Dokumente
+            # (sonst nennte die Fehlerseite den Namen zu jeder geratenen Nummer)
+            document_id = fmt.digits(form.get("document_id"))
+            linked = existing is not None and document_id == existing.document_id
+            document = (await docs.get(conn, document_id, scope=scope if linked else scope.documents)
+                        if document_id else None)
             if existing is not None:
                 context.update({"parts": await ledger.parts(conn, existing, scope=scope),
                                 "more": await ledger.documents(conn, existing.id, scope=scope),

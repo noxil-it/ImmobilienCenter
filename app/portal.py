@@ -634,14 +634,32 @@ async def accounts(conn: AsyncConnection, today: date, *, scope: Scope, house_id
             for row in rows]
 
 
-async def account_create(conn: AsyncConnection, lease_id: int, *, username: str, display_name: str, password: str,
-                         settings) -> tuple[int, bool]:
+async def _all_in_scope(conn: AsyncConnection, scope: Scope, user_id: int) -> bool:
+    """Gehört jedes Mietverhältnis des Zugangs zu einem Haus des Benutzers? Ein Zugang gilt für alle seine
+    Mietverhältnisse zugleich: Wer ihn verknüpft, sein Kennwort setzt oder ihn sperrt, handelt für jedes davon."""
+    if not scope.limited:
+        return True
+    params: dict = {"u": user_id}
+    return (await conn.execute(text(
+        "SELECT 1 FROM user_leases x JOIN leases l ON l.id = x.lease_id JOIN units u ON u.id = l.unit_id "
+        f"WHERE x.user_id = :u AND NOT ({scope.where('u.house_id', params)}) LIMIT 1"), params)).first() is None
+
+
+FOREIGN_ACCOUNT = ("Dieser Zugang gehört auch zu einem Mietverhältnis in einem Haus, das Sie nicht bearbeiten. Kennwort "
+                   "und Sperre ändert, wer alle Häuser des Zugangs bearbeitet.")
+
+
+async def account_create(conn: AsyncConnection, lease_id: int, *, scope: Scope, username: str, display_name: str,
+                         password: str, settings) -> tuple[int, bool]:
     """Einen Zugang für das Mietverhältnis anlegen; das Kennwort gilt bis zur ersten Anmeldung. Gibt es den
     Benutzernamen schon als Zugang eines Mieters, gilt dieser Zugang danach auch für dieses Mietverhältnis (zweites
-    Element True). ValueError mit einer Meldung für die Oberfläche."""
+    Element True) – aber nur, wenn der Benutzer (scope: Objekt mit „bearbeiten“) alle Mietverhältnisse bearbeitet, zu
+    denen der Zugang schon gehört: Sonst käme er über das eigene Mietverhältnis an einen Zugang eines fremden Hauses.
+    ValueError mit einer Meldung für die Oberfläche."""
     name = username.strip().lower()
     known = (await conn.execute(text("SELECT id, role FROM users WHERE username = :n"), {"n": name})).one_or_none()
-    if known is not None and known.role != TENANT:
+    # dieselbe Meldung wie bei einem Konto der Verwaltung: Sie verrät nicht, wessen Zugang es ist
+    if known is not None and (known.role != TENANT or not await _all_in_scope(conn, scope, known.id)):
         raise ValueError("Diesen Benutzernamen gibt es schon.")
     if known is None:
         lease = (await conn.execute(text("SELECT tenant, email FROM leases WHERE id = :l"), {"l": lease_id})).one()
@@ -668,11 +686,14 @@ async def account(conn: AsyncConnection, lease_id: int, user_id: int):
         "WHERE a.id = :u AND x.lease_id = :l AND a.role = 'mieter'"), {"u": user_id, "l": lease_id})).one_or_none()
 
 
-async def account_update(conn: AsyncConnection, lease_id: int, user_id: int, *, active: bool, password: str,
-                         settings) -> None:
-    """Zugang sperren oder freigeben, ein neues Kennwort setzen (gilt bis zur nächsten Anmeldung)."""
+async def account_update(conn: AsyncConnection, lease_id: int, user_id: int, *, scope: Scope, active: bool,
+                         password: str, settings) -> None:
+    """Zugang sperren oder freigeben, ein neues Kennwort setzen (gilt bis zur nächsten Anmeldung). Beides trifft
+    jedes Mietverhältnis des Zugangs: Der Benutzer (scope: Objekt mit „bearbeiten“) muss sie alle bearbeiten."""
     if await account(conn, lease_id, user_id) is None:
         raise Denied
+    if not await _all_in_scope(conn, scope, user_id):
+        raise ValueError(FOREIGN_ACCOUNT)
     if password:
         problem = password_problem(password, settings)
         if problem:

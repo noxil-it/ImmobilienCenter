@@ -7,12 +7,13 @@ oder ausgebucht ist. Die Nachzahlungen einer abgeschlossenen Abrechnung entstehe
 
 from datetime import date, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app import access, fmt, ledger
-from app.access import Scope
+from app.access import ALL, Scope
 from app.estate import Invalid
 
 KINDS = {"miete": "Mietrückstand", "nebenkosten": "Nebenkosten-Nachzahlung", "verfahren": "Verfahrenskosten",
@@ -34,20 +35,32 @@ def _from(scope: Scope, params: dict) -> str:
             f"WHERE {scope.where('c.house_id', params)}")
 
 
+def _shown(rows: list, tenants: Scope) -> list:
+    """Der Schuldner einer Forderung an einem Mietverhältnis ist der Mieter: Sein Name gehört zum Modul Objekt und
+    steht nur an Häusern da, an denen der Benutzer es hat (tenants). Sonst bleibt das Feld leer; Haus und Wohnung
+    nennen die Forderung weiter."""
+    if not tenants.limited:
+        return rows
+    return [row if row.lease_id is None or tenants.allows(row.house_id)
+            else SimpleNamespace(**{**row._asdict(), "debtor": ""}) for row in rows]
+
+
 async def listing(conn: AsyncConnection, *, scope: Scope, closed: bool = False, house_id: int | None = None,
-                  limit: int = 300) -> list:
-    """Offene Forderungen, die älteste Fälligkeit zuerst; closed: die erledigten, die jüngste zuerst."""
+                  limit: int = 300, tenants: Scope = ALL) -> list:
+    """Offene Forderungen, die älteste Fälligkeit zuerst; closed: die erledigten, die jüngste zuerst. tenants: die
+    Häuser mit dem Modul Objekt (_shown)."""
     where = "c.closed_on IS NOT NULL" if closed else "c.closed_on IS NULL"
     order = "c.closed_on DESC, c.id DESC" if closed else "c.due_on NULLS LAST, c.id"
     params = {"h": house_id, "limit": limit}
-    return (await conn.execute(text(
+    return _shown((await conn.execute(text(
         f"SELECT {COLUMNS} {_from(scope, params)} AND {where} AND (CAST(:h AS bigint) IS NULL OR c.house_id = :h) "
-        f"ORDER BY {order} LIMIT :limit"), params)).all()
+        f"ORDER BY {order} LIMIT :limit"), params)).all(), tenants)
 
 
-async def get(conn: AsyncConnection, claim_id: int, *, scope: Scope):
+async def get(conn: AsyncConnection, claim_id: int, *, scope: Scope, tenants: Scope = ALL):
     params = {"id": claim_id}
-    return (await conn.execute(text(f"SELECT {COLUMNS} {_from(scope, params)} AND c.id = :id"), params)).one_or_none()
+    row = (await conn.execute(text(f"SELECT {COLUMNS} {_from(scope, params)} AND c.id = :id"), params)).one_or_none()
+    return None if row is None else _shown([row], tenants)[0]
 
 
 async def summary(conn: AsyncConnection, today: date, *, scope: Scope):

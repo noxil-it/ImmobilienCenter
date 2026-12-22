@@ -7,6 +7,7 @@ Ein Treffer im Dateinamen zählt ebenfalls. Je Dokument erscheint die Seite, die
 
 import re
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 
@@ -336,10 +337,33 @@ def safe_name(name: str) -> str:
     return name[:180] or "Dokument"
 
 
+def discard(files: list[Path]) -> None:
+    """Dateien aus der Ablage entfernen und die Liste leeren."""
+    while files:
+        files.pop().unlink(missing_ok=True)
+
+
+@asynccontextmanager
+async def undo_on_error(written: list[Path]):
+    """Um eine Transaktion, in der store Dateien ablegt: Endet sie mit einem Fehler, nimmt die Datenbank die Zeilen
+    zurück, und hier verschwinden die Dateien dazu. Sonst blieben sie ohne Eintrag in der Ablage liegen.
+
+        written: list[Path] = []
+        async with docs.undo_on_error(written), engine.begin() as conn:
+            await docs.store(conn, ..., written=written)
+    """
+    try:
+        yield
+    except BaseException:
+        discard(written)
+        raise
+
+
 async def store(conn: AsyncConnection, upload_dir: str, *, scope: Scope, name: str, data: bytes,
                 house_id: int | None, unit_id: int | None, category: str | None, doc_date: date | None = None,
-                user_id: int | None = None) -> int:
-    """Datei in der Ablage der Anwendung speichern (Upload oder hier erzeugt) und zum Lesen vormerken."""
+                user_id: int | None = None, written: list[Path] | None = None) -> int:
+    """Datei in der Ablage der Anwendung speichern (Upload oder hier erzeugt) und zum Lesen vormerken. written: nimmt
+    den Ort der Datei auf, damit der Aufrufer sie nach einer zurückgenommenen Transaktion entfernt (undo_on_error)."""
     name = safe_name(name)
     ext = name.rsplit(".", 1)[1].lower() if "." in name else ""
     if unit_id is not None:
@@ -359,19 +383,27 @@ async def store(conn: AsyncConnection, upload_dir: str, *, scope: Scope, name: s
     stored = f"{document_id}.{ext}" if re.fullmatch(r"[a-z0-9]{1,8}", ext) else str(document_id)
     folder = Path(upload_dir)
     folder.mkdir(parents=True, exist_ok=True)
+    if written is not None:
+        written.append(folder / stored)  # vor dem Schreiben: auch eine halb geschriebene Datei soll wieder weg
     (folder / stored).write_bytes(data)
     await conn.execute(text("UPDATE documents SET path = :p WHERE id = :id"), {"p": stored, "id": document_id})
     return document_id
 
 
-async def delete(conn: AsyncConnection, upload_dir: str, document_id: int) -> bool:
-    """Ein hochgeladenes oder hier erzeugtes Dokument löschen. Dateien auf Freigaben löscht die Anwendung nie."""
+async def delete(conn: AsyncConnection, upload_dir: str, document_id: int, *, removed: list[Path] | None = None) -> bool:
+    """Ein hochgeladenes oder hier erzeugtes Dokument löschen. Dateien auf Freigaben löscht die Anwendung nie.
+    removed: nimmt den Ort der Datei auf, statt sie gleich zu löschen. Der Aufrufer entfernt sie nach dem Ende der
+    Transaktion (discard); scheitert die, steht der Eintrag sonst ohne seine Datei da."""
     row = (await conn.execute(text("SELECT share_id, path FROM documents WHERE id = :id"), {"id": document_id})).one_or_none()
     if row is None or row.share_id is not None:
         return False
     await conn.execute(text("DELETE FROM documents WHERE id = :id"), {"id": document_id})
     if row.path:
-        (Path(upload_dir) / Path(row.path).name).unlink(missing_ok=True)
+        path = Path(upload_dir) / Path(row.path).name
+        if removed is None:
+            path.unlink(missing_ok=True)
+        else:
+            removed.append(path)
     return True
 
 

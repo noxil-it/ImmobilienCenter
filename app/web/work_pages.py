@@ -195,7 +195,8 @@ async def work_edit(request: Request, session: Manager, work_id: int, zurueck: s
 
 
 def _numbers(values) -> list[int]:
-    return list(dict.fromkeys(int(value) for value in values if isinstance(value, str) and value.isdigit()))
+    return list(dict.fromkeys(int(value) for value in values
+                              if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) < 19))
 
 
 async def _read(upload, limit_mb: int) -> bytes:
@@ -221,7 +222,8 @@ async def _save(request: Request, session, work_id: int | None):
         [(name, value) for name, value in form.multi_items() if isinstance(value, str)]
         + [("datei", item.filename) for item in ([invoice_file] if invoice_file else []) + files])
     booked, scope = False, session.user.scope_of("instandhaltung", write=True)
-    async with state.engine.begin() as conn:
+    written: list = []  # abgelegte Dateien: verschwinden wieder, wenn der Eintrag nicht gespeichert wird
+    async with docs.undo_on_error(written), state.engine.begin() as conn:
         existing = await works.get(conn, work_id, scope=scope) if work_id else None
         if work_id and existing is None:
             raise HTTPException(404, "Diesen Eintrag gibt es nicht.")
@@ -248,13 +250,16 @@ async def _save(request: Request, session, work_id: int | None):
                     rate=None if external else fmt.parse_decimal(form.get("rate")), amount=amount,
                     invoice_id=invoice_id, document_ids=document_ids, folders=folders, user_id=session.user.id)
                 row = await works.get(conn, saved, scope=scope)
+                ledger_scope = session.user.scope_of("buchungen", write=True)
+                if book:  # eine Buchung anlegen: Modul Buchungen mit „bearbeiten“ an diesem Haus, sonst 404
+                    ledger_scope.check(row.house_id)
                 # ab hier scheitert nichts mehr an der Eingabe: Dateien in die Ablage, zum Haus des Eintrags
                 invoice_data = await _read(invoice_file, limit) if invoice_file else b""
                 if invoice_data:
                     await works.set_invoice(conn, saved, await docs.store(
                         conn, state.settings.upload_dir, scope=scope, name=invoice_file.filename, data=invoice_data,
-                        house_id=row.house_id, unit_id=row.unit_id, category="rechnung", user_id=session.user.id),
-                        scope=scope, linked=True)
+                        house_id=row.house_id, unit_id=row.unit_id, category="rechnung", user_id=session.user.id,
+                        written=written), scope=scope, linked=True)
                 del invoice_data
                 uploaded = []
                 for item in files:
@@ -262,26 +267,37 @@ async def _save(request: Request, session, work_id: int | None):
                     if data:
                         uploaded.append(await docs.store(
                             conn, state.settings.upload_dir, scope=scope, name=item.filename, data=data,
-                            house_id=row.house_id, unit_id=row.unit_id, category=None, user_id=session.user.id))
+                            house_id=row.house_id, unit_id=row.unit_id, category=None, user_id=session.user.id,
+                            written=written))
                     del data
                 if uploaded:
                     await works.add_documents(conn, saved, uploaded, scope=scope, linked=True)
-                if book:  # eine Buchung anlegen: Modul Buchungen mit „bearbeiten“ an diesem Haus, sonst 404
-                    ledger_scope = session.user.scope_of("buchungen", write=True)
-                    ledger_scope.check(row.house_id)
+                if book:
                     await works.book(conn, saved, session.user.id, scope=ledger_scope)
                     booked = True
         except (Invalid, ValueError) as exc:
+            docs.discard(written)  # der Eintrag ist zurückgenommen: seine Dateien auch
             message = str(exc) if isinstance(exc, Invalid) else "Bitte die Eingaben prüfen (Betrag oder Datum nicht lesbar)."
             roots = {root["key"]: root["name"] for root in await docs.roots(conn, scope=scope.documents)}
-            raw_invoice = str(form.get("invoice_id") or "")
-            invoice = (await works.documents_by_id(conn, [int(raw_invoice)], scope=scope)
-                       if raw_invoice.isdigit() else [])
+            # Namen nur von Dokumenten, die der Benutzer wählen durfte: was schon an der Arbeit hängt (zeigt der
+            # Eintrag), sonst nur mit dem Modul Dokumente. Eine geratene Nummer nennt ihren Namen nicht.
+            attached: set[int] = set()
+            if existing is not None:
+                linked, _ = await works.attachments(conn, [existing.id], scope=scope)
+                attached = {row.id for row in linked.get(existing.id, [])} | {existing.invoice_id}
+
+            async def named(numbers: list[int]) -> list:
+                rows = [*await works.documents_by_id(conn, [n for n in numbers if n in attached], scope=scope),
+                        *await works.documents_by_id(conn, [n for n in numbers if n not in attached],
+                                                     scope=scope.documents)]
+                return sorted(rows, key=lambda row: (row.name.lower(), row.id))
+
+            invoice = await named(_numbers([str(form.get("invoice_id") or "")]))
             return await _form(
                 request, session, conn, work=existing,
                 values={name: value for name, value in form.items() if isinstance(value, str)},
                 invoice={"id": invoice[0].id, "name": invoice[0].name} if invoice else None,
-                documents=await works.documents_by_id(conn, document_ids, scope=scope),
+                documents=await named(document_ids),
                 folders=[works.folder_entry(root, folder, roots.get(root) if len(roots) > 1 else None)
                          for root, folder in folders], back=back, error=message)
     if kind not in works.BUILDING and urlsplit(back).path == BACK:

@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app import access, estate, fmt, rents
-from app.access import Scope
+from app.access import ALL, Scope
 
 ZERO = Decimal(0)
 
@@ -193,10 +193,20 @@ async def largest_expenses(conn: AsyncConnection, start: date, end: date, *, sco
 
 
 LIST_COLUMNS = ("b.id, b.booked_on, b.house_id, b.unit_id, b.lease_id, b.category, b.amount, b.rent_cold, b.rent_nk, "
-                "b.rent_heat, b.rent_month, b.label, b.party, b.cost_type_id, b.document_id, b.cost_year, b.split_of, "
+                "b.rent_heat, b.rent_month, b.label, {party} AS party, b.cost_type_id, b.document_id, b.cost_year, "
+                "b.split_of, "
                 "b.document_page, (SELECT count(*) FROM booking_documents x WHERE x.booking_id = b.id) AS more_documents, "
                 "h.name AS house_name, "
                 "u.label AS unit_label, c.name AS cost_type, d.name AS document_name, d.house_id AS document_house_id")
+
+
+def _party(tenants: Scope, params: dict) -> str:
+    """SQL-Ausdruck für „Empfänger / Zahler“. An einer Buchung zu einem Mietverhältnis (Miete, Zahlung auf eine
+    Forderung) steht dort der Name des Mieters: Er gehört zum Modul Objekt und erscheint nur an Häusern, an denen der
+    Benutzer es hat (tenants). Bei allen anderen Buchungen ist es der Handwerker oder Versorger."""
+    if not tenants.limited:
+        return "b.party"
+    return f"CASE WHEN b.lease_id IS NULL OR {tenants.where('b.house_id', params)} THEN b.party ELSE '' END"
 
 
 def _list_from(scope: Scope, params: dict) -> str:
@@ -207,8 +217,9 @@ def _list_from(scope: Scope, params: dict) -> str:
 
 
 def _filter(scope: Scope, house_id: int | None, unit_id: int | None, category: str, year: int | None, query: str,
-            since: date | None, until: date | None, params: dict) -> str:
-    """Die Bedingung der Buchungsliste; Liste, Summe und Verlauf fragen damit dieselbe Auswahl ab."""
+            since: date | None, until: date | None, params: dict, tenants: Scope = ALL) -> str:
+    """Die Bedingung der Buchungsliste; Liste, Summe und Verlauf fragen damit dieselbe Auswahl ab. Die Suche findet
+    den Namen eines Mieters nur dort, wo die Liste ihn auch zeigt (tenants)."""
     where = "true" + _scope(scope, house_id, unit_id, params)
     if category in CATEGORIES:
         where += " AND b.category = :category"
@@ -224,7 +235,7 @@ def _filter(scope: Scope, house_id: int | None, unit_id: int | None, category: s
         where += " AND b.booked_on BETWEEN :since AND :until"
         params.update(since=since, until=until)
     if query.strip():
-        where += " AND (b.label ILIKE :q OR b.party ILIKE :q)"
+        where += f" AND (b.label ILIKE :q OR {_party(tenants, params)} ILIKE :q)"
         params["q"] = f"%{query.strip()}%"
     return where
 
@@ -234,13 +245,13 @@ TREND_MONTHS = 24  # bis zu so vielen Monaten zeigt der Verlauf Monate, darüber
 
 async def trend(conn: AsyncConnection, *, scope: Scope, house_id: int | None = None, unit_id: int | None = None,
                 category: str = "", year: int | None = None, query: str = "", since: date | None = None,
-                until: date | None = None) -> tuple[str, list[tuple[date, Decimal, Decimal]]]:
+                until: date | None = None, tenants: Scope = ALL) -> tuple[str, list[tuple[date, Decimal, Decimal]]]:
     """Verlauf der Buchungen nach denselben Filtern wie die Liste: (Abschnitt, [(Beginn, Einnahmen, Ausgaben)]).
     Je Tag, wenn ein Monat gewählt ist; je Monat für ein Jahr oder bis zu zwei Jahre; sonst je Jahr. Lückenlos vom
     ersten bis zum letzten Abschnitt. Einnahmen sind hier die positiven, Ausgaben die negativen Beträge – wie sie in
     der Liste stehen."""
     params: dict = {}
-    where = _filter(scope, house_id, unit_id, category, year, query, since, until, params)
+    where = _filter(scope, house_id, unit_id, category, year, query, since, until, params, tenants)
     if since and until:
         step, start, end = "day", since, until
     elif year:
@@ -267,24 +278,27 @@ async def trend(conn: AsyncConnection, *, scope: Scope, house_id: int | None = N
 
 async def listing(conn: AsyncConnection, *, scope: Scope, house_id: int | None = None, unit_id: int | None = None,
                   category: str = "", year: int | None = None, query: str = "", limit: int = 100,
-                  offset: int = 0, since: date | None = None, until: date | None = None) -> tuple[list, int, Decimal]:
-    """Buchungen nach Filter, neueste zuerst; dazu ihre Zahl und Summe über alle Seiten."""
+                  offset: int = 0, since: date | None = None, until: date | None = None,
+                  tenants: Scope = ALL) -> tuple[list, int, Decimal]:
+    """Buchungen nach Filter, neueste zuerst; dazu ihre Zahl und Summe über alle Seiten. tenants: die Häuser mit dem
+    Modul Objekt, nur dort steht der Name des Mieters an einer Buchung seines Mietverhältnisses (_party)."""
     params: dict = {"limit": limit, "offset": offset}
-    where = _filter(scope, house_id, unit_id, category, year, query, since, until, params)
+    where = _filter(scope, house_id, unit_id, category, year, query, since, until, params, tenants)
     rows = (await conn.execute(text(
-        f"SELECT {LIST_COLUMNS} {_list_from(scope, params)} WHERE {where} ORDER BY b.booked_on DESC, b.id DESC "
+        f"SELECT {LIST_COLUMNS.format(party=_party(tenants, params))} {_list_from(scope, params)} WHERE {where} "
+        "ORDER BY b.booked_on DESC, b.id DESC "
         "LIMIT :limit OFFSET :offset"), params)).all()
     summary = (await conn.execute(text(
         f"SELECT count(*) AS n, coalesce(sum(b.amount), 0) AS total FROM bookings b WHERE {where}"), params)).one()
     return rows, summary.n, fmt.dec(summary.total)
 
 
-async def booking(conn: AsyncConnection, booking_id: int, *, scope: Scope):
-    """Eine Buchung; None auch, wenn sie zu einem Haus gehört, das der Benutzer nicht hat."""
+async def booking(conn: AsyncConnection, booking_id: int, *, scope: Scope, tenants: Scope = ALL):
+    """Eine Buchung; None auch, wenn sie zu einem Haus gehört, das der Benutzer nicht hat. tenants: wie bei listing."""
     params = {"id": booking_id}
     return (await conn.execute(text(
-        f"SELECT {LIST_COLUMNS} {_list_from(scope, params)} WHERE b.id = :id AND {scope.where('b.house_id', params)}"),
-        params)).one_or_none()
+        f"SELECT {LIST_COLUMNS.format(party=_party(tenants, params))} {_list_from(scope, params)} "
+        f"WHERE b.id = :id AND {scope.where('b.house_id', params)}"), params)).one_or_none()
 
 
 async def years(conn: AsyncConnection, *, scope: Scope) -> list[int]:
@@ -301,8 +315,12 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, scope: Scope, b
                cost_type_id: int | None = None, document_id: int | None = None, user_id: int | None = None,
                rent_cold: Decimal | None = None, rent_nk: Decimal | None = None, rent_heat: Decimal | None = None,
                rent_month: date | None = None, credit: bool = False, cost_year: int | None = None,
-               document_page: int | None = None, split_of: int | None = None, document_linked: bool = False) -> int:
+               document_page: int | None = None, split_of: int | None = None, document_linked: bool = False,
+               tenants: Scope = ALL) -> int:
     """Buchung anlegen oder ändern. amount ist der Betrag ohne Vorzeichen; das Vorzeichen folgt aus der Art.
+
+    tenants: die Häuser mit dem Modul Objekt. Wer es am Haus der Buchung nicht hat, bekommt den Namen des Mieters
+    nicht ins Formular (_party) und schickt ihn deshalb nicht mit: Beim Ändern bleibt er dann, wie er war.
 
     credit kehrt es um: die Gutschrift eines Versorgers bei einer Ausgabe, die Rückzahlung bei einer Einnahme (nicht
     bei der Miete). cost_year ist das Abrechnungsjahr von Betriebskosten, wenn es nicht das Jahr des Datums ist.
@@ -391,6 +409,11 @@ async def save(conn: AsyncConnection, booking_id: int | None, *, scope: Scope, b
         # lässt das Kennzeichen stehen: Bei einer Teilzahlung bleibt der Rest offen
         await conn.execute(text("DELETE FROM rent_unpaid WHERE lease_id = :l AND month = :m"),
                            {"l": lease_id, "m": rent_month})
+    if booking_id is not None and not tenants.allows(house_id):
+        hidden = (await conn.execute(text("SELECT party FROM bookings WHERE id = :id AND lease_id IS NOT NULL"),
+                                     {"id": booking_id})).scalar_one_or_none()
+        if hidden is not None:
+            values["party"] = hidden
     if booking_id is None:
         return (await conn.execute(text(
             "INSERT INTO bookings (booked_on, house_id, unit_id, lease_id, category, amount, rent_cold, rent_nk, "
@@ -474,6 +497,11 @@ async def rent_months(conn: AsyncConnection, lease_id: int, start: date, end: da
 
 # --- Zeiträume der Übersicht -----------------------------------------------------------------------------------------
 
+
+def _is_year(key: str) -> bool:
+    """Vier ASCII-Ziffern. str.isdigit() allein lässt Zeichen wie „²“ durch, an denen int() scheitert."""
+    return len(key) == 4 and key.isascii() and key.isdigit()
+
 @dataclass
 class Period:
     key: str
@@ -493,12 +521,12 @@ class Period:
     @property
     def year(self) -> int | None:
         """Das gewählte Jahr, wenn es nicht schon als eigener Knopf dasteht."""
-        return int(self.key) if self.key.isdigit() and self.key not in {key for key, _ in self.options} else None
+        return int(self.key) if _is_year(self.key) and self.key not in {key for key, _ in self.options} else None
 
     @property
     def custom(self) -> bool:
         """Eine frei gewählte Zeitspanne (Von – Bis), kein Knopf und kein einzelnes Jahr."""
-        return self.key not in ("12m", "gesamt") and not self.key.isdigit()
+        return self.key not in ("12m", "gesamt") and not _is_year(self.key)
 
     @property
     def bounded(self) -> bool:
@@ -557,7 +585,7 @@ def period(key: str, today: date, earliest: date | None) -> Period:
             title = f"{start.year}–{end.year}"
             return Period(f"{start.year}-{end.year}", title, title, start, end, _span_before(start, end), options, years)
         key = str(start.year)  # genau ein Jahr
-    if key.isdigit() and 1900 <= int(key) <= today.year + 1:
+    if _is_year(key) and 1900 <= int(key) <= today.year + 1:
         year = int(key)
         if year not in years:  # ein Jahr außerhalb der Daten, von Hand aufgerufen
             years = sorted({*years, year}, reverse=True)

@@ -38,6 +38,7 @@ HEARTBEAT_KEY = "indexer_seen"
 # So oft wird ein Dokument begonnen. Bricht der Dienst beim Lesen ab (zu wenig Arbeitsspeicher, Absturz), steht es
 # danach wieder an erster Stelle: ohne Grenze hielte eine einzige Datei das Lesen aller anderen für immer auf.
 MAX_TRIES = 3
+TIMED_OUT = "Lesen abgebrochen nach"  # Anfang der Meldung, wenn das Lesen die Frist überschreitet
 RESULT_MAX_BYTES = 128 << 20  # größer wird das Ergebnis von extract.py nicht (TOTAL_CHARS); sonst nicht einlesen
 # Zugangsdaten, die der Leseprozess nicht braucht. Er verarbeitet fremde Dateien.
 SECRET_ENV = ("DATABASE_URL", "TEST_DATABASE_URL", "SETTINGS_KEY", "ADMIN_USERNAME", "ADMIN_PASSWORD")
@@ -218,7 +219,7 @@ def run_extract(source: Path, ext: str, work: Path, ocr: bool, settings: Setting
         except (ProcessLookupError, PermissionError):
             process.kill()
         process.wait()
-        return {"error": f"Lesen abgebrochen nach {settings.parse_timeout_s} Sekunden"}, None
+        return {"error": f"{TIMED_OUT} {settings.parse_timeout_s} Sekunden"}, None
     if not result_path.exists():
         return {"error": "Lesen fehlgeschlagen"}, None
     if result_path.stat().st_size > RESULT_MAX_BYTES:
@@ -245,7 +246,8 @@ def fetch(document, share, box: SecretBox, settings: Settings, work: Path) -> Pa
 
 
 async def index_document(engine: AsyncEngine, box: SecretBox, settings: Settings, document, share, houses, units,
-                         tenants) -> None:
+                         tenants) -> str:
+    """Ein Dokument lesen und das Ergebnis festhalten. Zurück kommt die Fehlermeldung, sonst ""."""
     ext = document.ext.lower()
     outcome: dict = {}
     thumb = None
@@ -273,7 +275,7 @@ async def index_document(engine: AsyncEngine, box: SecretBox, settings: Settings
             await conn.execute(text(
                 "UPDATE documents SET state = 'error', error = :e, indexed_at = now() WHERE id = :id"),
                 {"e": outcome["error"][:300], "id": document.id})
-            return
+            return outcome["error"]
         rows = [{"id": document.id, "page": number, "body": body} for number, body in enumerate(pages, start=1) if body]
         if rows:
             await conn.execute(text(
@@ -307,14 +309,20 @@ async def index_document(engine: AsyncEngine, box: SecretBox, settings: Settings
         await conn.execute(text(
             "UPDATE documents SET state = :state, error = :error, pages = :pages, house_id = :h, unit_id = :u, "
             "assigned = :assigned, category = :c, tries = 0, indexed_at = now() WHERE id = :id"), values)
+    return ""
 
 
 async def process_pending(engine: AsyncEngine, box: SecretBox, settings: Settings) -> bool:
     async with engine.connect() as conn:
         pending = (await conn.execute(text(
-            # kleine Dateien zuerst: Ein großer Scan hält sonst alles dahinter auf
-            "SELECT * FROM documents WHERE state = 'pending' ORDER BY (share_id IS NOT NULL), size_bytes, id LIMIT :n"),
-            {"n": settings.index_batch})).all()
+            # kleine Dateien zuerst: Ein großer Scan hält sonst alles dahinter auf. Ganz hinten stehen die Uploads
+            # eines Benutzers, bei dem am letzten Tag ein Upload an der Frist gescheitert ist: Wer viele kleine
+            # Dateien hochlädt, die sich nicht lesen lassen, hält so nur noch die eigenen auf.
+            "SELECT d.* FROM documents d WHERE d.state = 'pending' ORDER BY (d.uploaded_by IS NOT NULL AND EXISTS ("
+            "SELECT 1 FROM documents x WHERE x.uploaded_by = d.uploaded_by AND x.state = 'error' "
+            "AND x.error LIKE :slow AND x.indexed_at > now() - interval '1 day')), "
+            "(d.share_id IS NOT NULL), d.size_bytes, d.id LIMIT :n"),
+            {"n": settings.index_batch, "slow": TIMED_OUT + "%"})).all()
         if not pending:
             return False
         share_rows = {row.id: row for row in await conn.execute(text("SELECT * FROM shares"))}
@@ -331,7 +339,8 @@ async def process_pending(engine: AsyncEngine, box: SecretBox, settings: Setting
                 continue
             await conn.execute(text("UPDATE documents SET tries = tries + 1 WHERE id = :id"), {"id": document.id})
         try:
-            await index_document(engine, box, settings, document, share, houses, units, tenants)
+            if (await index_document(engine, box, settings, document, share, houses, units, tenants)).startswith(TIMED_OUT):
+                break  # die Reihenfolge neu bestimmen: Der Rest dieses Benutzers rückt nach hinten
         except Exception:
             log.exception("Dokument %s nicht gelesen", document.id)
             async with engine.begin() as conn:

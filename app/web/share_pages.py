@@ -48,7 +48,7 @@ async def test(request: Request, session: Admin):
     except Invalid as exc:
         return JSONResponse({"ok": False, "message": str(exc), "folders": []})
     password = str(form.get("password") or "")
-    share_id = int(form["id"]) if str(form.get("id") or "").isdigit() else None
+    share_id = fmt.digits(form.get("id"))
     async with state.engine.connect() as conn:
         houses = [(row.id, row.name, row.street) for row in await estate.houses(conn, date.today(), scope=session.user.scope)]
         stored = await shares.get(conn, share_id) if share_id and not password else None

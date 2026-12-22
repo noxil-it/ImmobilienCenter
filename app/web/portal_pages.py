@@ -161,7 +161,7 @@ async def account_create(request: Request, session: Manager, lease_id: int):
         async with request.app.state.engine.begin() as conn:
             who = await _lease_name(conn, lease_id)
             _, linked = await portal.account_create(
-                conn, lease_id, username=username, display_name=str(form.get("display_name") or ""),
+                conn, lease_id, scope=session.user.scope_of("objekt", write=True), username=username, display_name=str(form.get("display_name") or ""),
                 password=str(form.get("password") or ""), settings=request.app.state.settings)
     except ValueError as exc:
         return redirect(_back(form), error=str(exc))
@@ -177,7 +177,8 @@ async def account_update(request: Request, session: Manager, lease_id: int, user
         async with request.app.state.engine.begin() as conn:
             who = await _lease_name(conn, lease_id)
             found = await portal.account(conn, lease_id, user_id)
-            await portal.account_update(conn, lease_id, user_id, active=bool(form.get("active")),
+            await portal.account_update(conn, lease_id, user_id, scope=session.user.scope_of("objekt", write=True),
+                                        active=bool(form.get("active")),
                                         password=str(form.get("password") or ""),
                                         settings=request.app.state.settings)
     except ValueError as exc:

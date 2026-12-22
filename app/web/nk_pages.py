@@ -126,8 +126,8 @@ async def house_keys_save(request: Request, session: Manager, house_id: int):
         if await estate.house(conn, house_id) is None:
             raise HTTPException(404, "Dieses Haus gibt es nicht.")
         for name, value in form.items():
-            if name.startswith("k_") and name[2:].isdigit():
-                await nk.set_house_key(conn, house_id, int(name[2:]), str(value))
+            if name.startswith("k_") and fmt.digits(name[2:]) is not None:
+                await nk.set_house_key(conn, house_id, fmt.digits(name[2:]), str(value))
     return redirect(f"/nebenkosten/kostenarten?haus={house_id}", ok="Die Schlüssel des Hauses sind gespeichert.")
 
 
@@ -137,7 +137,7 @@ async def cost_type_save(request: Request, session: Manager):
     form = await request.form()
     name = str(form.get("name") or "").strip()[:120]
     key = str(form.get("dist_key") or "")
-    cost_type_id = fmt.parse_int(form.get("id")) if str(form.get("id") or "").isdigit() else None
+    cost_type_id = fmt.digits(form.get("id"))
     if not name or key not in nk.KEYS:
         return redirect("/nebenkosten/kostenarten", error="Bitte Bezeichnung und Umlageschlüssel angeben.")
     values = {"name": name, "key": key, "allocable": bool(form.get("allocable")), "active": bool(form.get("active")),
@@ -647,7 +647,8 @@ async def finalize(request: Request, session: Manager, statement_id: int):
     form = await request.form()
     state = request.app.state
     stored, failed = 0, ""
-    async with state.engine.begin() as conn:
+    written: list = []
+    async with docs.undo_on_error(written), state.engine.begin() as conn:
         row = await _statement(conn, statement_id)
         if row.status != "entwurf":
             return redirect(f"/nebenkosten/{statement_id}")
@@ -676,7 +677,8 @@ async def finalize(request: Request, session: Manager, statement_id: int):
                 document_id = await docs.store(conn, state.settings.upload_dir, scope=scope,
                                                name=name, data=data,
                                                house_id=row.house_id, unit_id=share.unit_id, category="abrechnung",
-                                               doc_date=row.issued_on or date.today(), user_id=session.user.id)
+                                               doc_date=row.issued_on or date.today(), user_id=session.user.id,
+                                               written=written)
                 if target is not None and not failed:
                     try:
                         await asyncio.to_thread(smb.write_file, shares.target(target, state.box),
@@ -716,6 +718,7 @@ async def finalize(request: Request, session: Manager, statement_id: int):
 async def reopen(request: Request, session: Manager, statement_id: int):
     """Abschluss zurücknehmen: Die erzeugten PDFs und das festgehaltene Ergebnis entfallen, der Entwurf bleibt."""
     state = request.app.state
+    removed: list = []
     async with state.engine.begin() as conn:
         row = await _statement(conn, statement_id)
         if row.status != "abgeschlossen":
@@ -727,10 +730,11 @@ async def reopen(request: Request, session: Manager, statement_id: int):
             "SELECT document_id FROM nk_results WHERE statement_id = :s AND document_id IS NOT NULL"), {"s": statement_id})]
         await conn.execute(text("DELETE FROM nk_results WHERE statement_id = :s"), {"s": statement_id})
         for document_id in generated:
-            await docs.delete(conn, state.settings.upload_dir, document_id)
+            await docs.delete(conn, state.settings.upload_dir, document_id, removed=removed)
         await conn.execute(text(
             "UPDATE nk_statements SET status = 'entwurf', finalized_at = NULL WHERE id = :id"), {"id": statement_id})
         await claims.sync_statement(conn, statement_id)  # Nachzahlungen ohne Zahlung entfallen mit dem Abschluss
+    docs.discard(removed)  # die Dateien erst, wenn die Einträge sicher gelöscht sind
     return redirect(f"/nebenkosten/{statement_id}?schritt=2", ok="Die Abrechnung ist wieder ein Entwurf.")
 
 

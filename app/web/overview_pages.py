@@ -242,14 +242,13 @@ async def _reminder_values(conn, scope: access.Scope, form, reminder_id: int | N
     if not title or due is None:
         return None
     kind, _, number = str(form.get("target") or "").partition(":")
-    target = int(number) if number.isdigit() else None
+    target = fmt.digits(number)
     unit_id = target if kind == "u" else None
     house_id = target if kind == "h" else None
     if unit_id is not None:
         house_id = (await conn.execute(text("SELECT house_id FROM units WHERE id = :u"),
                                        {"u": unit_id})).scalar_one_or_none()
-    raw_document = str(form.get("document_id") or "")
-    document_id = int(raw_document) if raw_document.isdigit() else None
+    document_id = fmt.digits(form.get("document_id"))
     if scope.limited:
         if target is None:
             return None

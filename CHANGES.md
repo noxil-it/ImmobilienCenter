@@ -1,5 +1,50 @@
 # ImmobilienCenter – Änderungen
 
+## 0.14.1 (22.12.2026)
+
+Ergebnis einer Sicherheitsprüfung des Standes 0.14.0. Von außen und ohne Anmeldung war nichts zu erreichen; die
+Befunde betreffen angemeldete Benutzer mit eingeschränkten Rechten und die Anmeldung selbst.
+
+- Zugänge der Mieter: Wer nur einzelne Häuser bearbeitet, konnte den Zugang eines Mieters aus einem anderen Haus über
+  dessen Benutzernamen an ein eigenes Mietverhältnis hängen, ihm ein Kennwort geben und sich als dieser Mieter
+  anmelden. Verbinden lässt sich ein vorhandener Zugang jetzt nur noch, wenn alle seine Mietverhältnisse in Häusern
+  liegen, die man selbst bearbeitet; sonst heißt es wie bei jedem vergebenen Namen „Diesen Benutzernamen gibt es
+  schon“. Kennwort und Sperre eines Zugangs, der auch zu einem fremden Haus gehört, ändert nur, wer alle seine Häuser
+  bearbeitet; vom eigenen Mietverhältnis lösen geht weiter
+- Anmeldung: Fünf falsche Kennwörter sperrten den Namen für alle – wer einen Benutzernamen kannte, hielt dessen
+  Inhaber so von außen dauerhaft draußen. Die Sperre gilt jetzt je Name und Adresse des Aufrufers. Erst ab
+  50 Fehlversuchen über alle Adressen (`LOGIN_NAME_FAILURES`, 0 schaltet es ab) ist der Name überall gesperrt, außer
+  an der Adresse, von der zuletzt eine richtige Anmeldung kam. Die Sperre je Adresse bleibt
+- Namen der Mieter: An Mietbuchungen und Zahlungen auf Forderungen steht der Mieter als Zahler, an Forderungen als
+  Schuldner. Liste, Suche, Formular und CSV der Buchungen und der offenen Forderungen zeigten ihn auch ohne das Modul
+  Objekt. Dort bleibt das Feld jetzt leer („Mieter“), die Suche findet den Namen nicht, und beim Speichern ohne
+  Eingabe bleibt er, wie er ist. Handwerker und Versorger stehen unverändert da
+- Änderungsprotokoll: Eine Anfrage mit einem halben Zeichenpaar im Feldnamen wurde ausgeführt, die Zeile im
+  Protokoll fehlte aber. Solche Zeichen werden ersetzt, und lässt sich eine Zeile trotzdem nicht schreiben, entsteht
+  sie ohne Einzelheiten. Ein Formular, das als Formular mit Dateien geschickt wird, steht jetzt mit seinen Feldern da
+  statt nur als „Datei-Upload“. Passen nicht alle Felder in die Zeile, nennt ihr Schluss, wie viele fehlen
+- Dokumente: Die Fehlerseite einer Buchung oder Arbeit nannte den Namen des Dokuments zu jeder mitgeschickten
+  Nummer, auch ohne das Modul Dokumente. Sie nennt jetzt nur, was schon am Eintrag hängt, sonst nur mit dem Modul
+- Datum: Eingaben gelten von 1900 bis 2199. Ein Mietbeginn im Jahr 1 legte für jeden Monat seither eine Mietbuchung
+  an (über 24.000) und hielt den Abgleich der Mieten fast eine Minute auf
+- Angaben, die keine Zahl sind (hochgestellte Ziffern, endlose Zahlen als Seite oder Nummer, ein Monat im Jahr 1,
+  eine Liste als Nummer einer Position), enden nicht mehr als Serverfehler
+- Der Import von Zählerständen liest Excel-Dateien und die Kennwortänderung prüft das alte Kennwort in einem eigenen
+  Thread; beides hielt bis dahin alle anderen Anfragen auf
+- Dateien: Wird ein Eintrag mit Dateien nicht gespeichert (Fehler in der Eingabe, fehlendes Recht zum Buchen),
+  bleiben seine Dateien nicht mehr ohne Eintrag in der Ablage liegen; das Recht zum Buchen wird vor dem Ablegen
+  geprüft. Beim Löschen geht die Datei erst, wenn der Eintrag sicher gelöscht ist
+- Indexer: Scheitert ein Upload an der Lesefrist, stehen die übrigen Uploads desselben Benutzers einen Tag lang
+  hinter allen anderen Dateien. Viele kleine, nicht lesbare Dateien halten so nur noch die eigenen auf
+- CSV, PDF und Antworten für die Oberfläche tragen wie die Seiten `Cache-Control: no-store`; nur feste Dateien und
+  Vorschaubilder nicht
+- Das Kennwort eines Speicherorts steht in keiner Ausgabe des Programms mehr (Verbindungsdaten in Meldungen)
+- `.env.example`: `APP_BIND=127.0.0.1` als Vorgabe, der Port ist dann nur für den Proxy auf demselben Server offen.
+  Bestehende `.env` bleiben, wie sie sind
+- Offen: Pillow 13.0.0 hat eine gemeldete Lücke (CVE-2026-137940, Absturz in `ImageMath`) ohne korrigierte Version.
+  Die Anwendung benutzt diese Funktion nicht. `SMB_ENCRYPT` bleibt in der Vorgabe aus, weil ältere Dateiserver
+  SMB 3 nicht anbieten; wo der Server es kann, auf `true` stellen
+
 ## 0.14.0 (22.12.2026)
 
 Freie Zeitspannen in den Auswertungen, freistehende Seitenleiste.

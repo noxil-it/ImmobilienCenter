@@ -196,8 +196,10 @@ async def document_reindex(request: Request, session: Manager, document_id: int)
 @router.post("/dokumente/{document_id}/loeschen", dependencies=[Depends(csrf_protect)])
 async def document_delete(request: Request, session: Manager, document_id: int):
     state = request.app.state
+    removed: list = []
     async with state.engine.begin() as conn:
-        done = await docs.delete(conn, state.settings.upload_dir, document_id)
+        done = await docs.delete(conn, state.settings.upload_dir, document_id, removed=removed)
+    docs.discard(removed)  # die Datei erst, wenn der Eintrag sicher gelöscht ist
     if not done:
         return redirect("/dokumente", error="Dateien auf einer Freigabe löscht die Anwendung nicht.")
     return redirect("/dokumente", ok="Das Dokument ist gelöscht.")
@@ -209,14 +211,15 @@ async def document_upload(request: Request, session: Manager):
     form = await request.form()
     back = local_target(str(form.get("back") or ""), "/dokumente")
     kind, _, number = str(form.get("target") or "").partition(":")
-    value = int(number) if number.isdigit() else None
+    value = fmt.digits(number)
     files = [item for item in form.getlist("files") if getattr(item, "filename", "")]
     if not files:
         return redirect(back, error="Bitte mindestens eine Datei wählen.")
     limit = state.settings.upload_max_mb << 20
     stored = 0
+    written: list = []
     try:
-        async with state.engine.begin() as conn:
+        async with docs.undo_on_error(written), state.engine.begin() as conn:
             for upload in files:
                 data = await upload.read(limit + 1)
                 if len(data) > limit:
@@ -227,7 +230,8 @@ async def document_upload(request: Request, session: Manager):
                                  name=upload.filename,
                                  data=data, house_id=value if kind == "h" else None,
                                  unit_id=value if kind == "u" else None,
-                                 category=str(form.get("category") or "") or None, user_id=session.user.id)
+                                 category=str(form.get("category") or "") or None, user_id=session.user.id,
+                                 written=written)
                 stored += 1
     except Invalid as exc:  # wer nur einzelne Häuser hat, muss eins davon wählen
         return redirect(back, error=str(exc))

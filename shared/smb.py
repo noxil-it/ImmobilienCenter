@@ -8,7 +8,7 @@ Freigaben, die dafür freigegeben sind (erzeugte Abrechnungen, hochgeladene Doku
 import posixpath
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 CONNECT_TIMEOUT_S = 10
@@ -32,7 +32,7 @@ class SmbTarget:
     share: str
     path: str = ""  # Unterordner innerhalb der Freigabe, mit "/"
     username: str = ""
-    password: str = ""
+    password: str = field(default="", repr=False)  # nie in einer Meldung oder im Log
     domain: str = ""
     port: int = 445
 

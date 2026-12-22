@@ -192,7 +192,9 @@ def action(path: str) -> str:
 
 
 def _clean(value: str) -> str:
-    return " ".join(value.replace("\x00", "").split())
+    """Ohne Nullzeichen und ohne halbe Zeichenpaare (aus JSON wie "\\ud800"): Beides nimmt die Datenbank nicht an, und
+    eine Zeile, die sich nicht schreiben lässt, fehlte im Protokoll."""
+    return " ".join(value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8").split())
 
 
 def _secret(name: str) -> bool:
@@ -204,13 +206,23 @@ def _cut(value: str, limit: int) -> str:
     return value if len(value) <= limit else value[:limit - 1].rstrip() + "…"
 
 
-def _fields(pairs) -> str:
+def _fields(pairs, limit: int = DETAILS_MAX) -> str:
+    """„name=wert; name=wert“. Passt nicht alles in limit, nennt der Schluss, wie viele Felder fehlen: Wer die
+    eigentlichen Felder hinter Füllfeldern versteckt, hinterlässt wenigstens diese Zahl."""
     fields: dict[str, list[str]] = {}
     for name, value in pairs:
         name, value = _clean(name), _clean(value)
         if name and value and not _secret(name):
             fields.setdefault(_cut(name, VALUE_MAX), []).append(_cut(value, VALUE_MAX))
-    return "; ".join(f"{name}={', '.join(values)}" for name, values in fields.items())
+    parts = [f"{name}={', '.join(values)}" for name, values in fields.items()]
+    shown: list[str] = []
+    for index, part in enumerate(parts):
+        rest = len(parts) - index
+        tail = f"… und {rest} weitere Felder" if rest > 1 else ""
+        if len("; ".join([*shown, part])) + (len(tail) + 2 if tail else 0) > limit and rest > 1:
+            return "; ".join([*shown, tail])
+        shown.append(part)
+    return "; ".join(shown)
 
 
 def field_details(pairs) -> str:
@@ -250,13 +262,17 @@ def _json_details(body: bytes, complete: bool) -> str:
 PRIVATE_PATH = re.compile(r"/mein/zaehler/eigene(/.*)?")
 
 
-def details(path: str, content_type: str, body: bytes, size: int) -> str:
-    """Die übermittelten Felder als „name=wert; name=wert“, gekürzt, ohne Kennwörter und technische Felder."""
+def details(path: str, content_type: str, body: bytes, size: int, form=None) -> str:
+    """Die übermittelten Felder als „name=wert; name=wert“, gekürzt, ohne Kennwörter und technische Felder. form: die
+    Textfelder eines Formulars mit Dateien (multipart), wie sie csrf_protect gelesen hat – den Inhalt liest die
+    Middleware dort nicht mit. Auch ein gewöhnliches Formular lässt sich so schicken; seine Felder stehen dann
+    genauso im Protokoll."""
     kind = content_type.split(";")[0].strip().lower()
     if SECRET_PATH.search(path) or PRIVATE_PATH.fullmatch(path.rstrip("/")):
         return ""
     if kind == "multipart/form-data":
-        return "Datei-Upload"
+        fields = _fields(form or (), DETAILS_MAX - 20)
+        return _cut("Datei-Upload" + (f"; {fields}" if fields else ""), DETAILS_MAX)
     complete = len(body) >= size
     if kind == "application/x-www-form-urlencoded":
         result = _form_details(body, complete)
@@ -399,15 +415,22 @@ class AuditMiddleware:
             return
         # Formular mit Dateien: Die Seite hat die Felder selbst benannt (field_details)
         noted = state.get("audit_details") if isinstance(state, dict) else getattr(state, "audit_details", None)
+        form = state.get("audit_form") if isinstance(state, dict) else getattr(state, "audit_form", None)
         try:
             path = scope["path"]
             label = action(path) + (" (mit Fehlermeldung)" if rejected else "")
             engine = scope["app"].state.engine
-            async with engine.begin() as conn:
-                await record(conn, user_id=session.user.id, username=session.user.username, path=path, status=status,
-                             client=client_ip_var.get(), action_label=label,
-                             details=_cut(noted, DETAILS_MAX) if isinstance(noted, str) else
-                             details(path, content_type, bytes(body), size))
+            row = {"user_id": session.user.id, "username": session.user.username, "path": path, "status": status,
+                   "client": client_ip_var.get(), "action_label": label}
+            try:
+                found = (_cut(_clean(noted), DETAILS_MAX) if isinstance(noted, str) else
+                         details(path, content_type, bytes(body), size, form))
+                async with engine.begin() as conn:
+                    await record(conn, **row, details=found)
+            except Exception:  # noqa: BLE001 - die Zeile muss trotzdem entstehen: dann ohne Einzelheiten
+                log.exception("Einzelheiten fürs Änderungsprotokoll nicht lesbar")
+                async with engine.begin() as conn:
+                    await record(conn, **row, details="Einzelheiten nicht lesbar")
             now = clock.monotonic()
             if self._pruned is None or now - self._pruned >= PRUNE_EVERY:
                 self._pruned = now

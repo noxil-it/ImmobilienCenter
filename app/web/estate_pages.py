@@ -159,7 +159,8 @@ async def house_page(request: Request, session: Reader, house_id: int, zeitraum:
         # jedes Jahr seit dem ersten mit Daten (bzw. seit „Auswertung ab“)
         by_year = await ledger.by_year(conn, scope=money, house_id=house_id, first=first.year if first else None,
                                        last=today.year) if has["buchungen"] else []
-        bookings, booking_count, _ = await ledger.listing(conn, scope=money, house_id=house_id, limit=8)
+        bookings, booking_count, _ = await ledger.listing(conn, scope=money, house_id=house_id, limit=8,
+                                                          tenants=session.user.scope_of("objekt"))
         expenses = await ledger.largest_expenses(conn, period.start, period.end, scope=money, house_id=house_id,
                                                  limit=4)
         documents = (await conn.execute(text("SELECT count(*) FROM documents WHERE house_id = :h"),
@@ -351,7 +352,8 @@ async def unit_page(request: Request, session: Reader, unit_id: int, zeitraum: P
             totals = await ledger.totals(conn, start, end, scope=scope, unit_id=unit_id)
             by_year = await ledger.by_year(conn, scope=scope, unit_id=unit_id, first=first.year if first else None,
                                            last=today.year)
-            bookings, booking_count, _ = await ledger.listing(conn, scope=scope, unit_id=unit_id, limit=7)
+            bookings, booking_count, _ = await ledger.listing(conn, scope=scope, unit_id=unit_id, limit=7,
+                                                              tenants=session.user.scope_of("objekt"))
             documents, document_count = await docs.for_unit(conn, unit_id, limit=5) if has["dokumente"] else ([], 0)
             paid = due = 0  # über alle Verträge der Wohnung, die in den Zeitraum fallen
             for item in rented if has["buchungen"] else ():
@@ -365,7 +367,8 @@ async def unit_page(request: Request, session: Reader, unit_id: int, zeitraum: P
             # ein gewähltes Jahr und eine Zeitspanne grenzen auch die Liste ein; sonst stehen alle Buchungen da
             chosen = (start, end) if period.bounded else (None, None)
             bookings, booking_count, total = await ledger.listing(conn, scope=scope, unit_id=unit_id, limit=300,
-                                                                  since=chosen[0], until=chosen[1])
+                                                                  since=chosen[0], until=chosen[1],
+                                                                  tenants=session.user.scope_of("objekt"))
             months = []
             if rented and period.key != "gesamt":
                 ids = {"ids": [item.id for item in rented], "s": fmt.month_start(start), "e": end}
@@ -454,7 +457,7 @@ def _month(raw) -> date | None:
             month, year = (second, first) if len(first) == 4 else (first, second)
             if len(year) != 4:  # „06.26“ wäre das Jahr 26 und gälte damit für alle Monate
                 break
-            return date(int(year), int(month), 1)
+            return fmt.checked_date(date(int(year), int(month), 1))
     raise ValueError(value)
 
 

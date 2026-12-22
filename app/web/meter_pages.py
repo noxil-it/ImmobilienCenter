@@ -1,6 +1,7 @@
 """Zähler: Übersicht der Zählerstände je Haus, Sammelerfassung eines Stichtags, Import einer Tabelle, Verlauf,
 Stammdaten und Wechsel eines Zählers, Vorgänger nachträglich zuweisen."""
 
+import asyncio
 import re
 from datetime import date
 from decimal import Decimal
@@ -264,13 +265,13 @@ async def sheet_save(request: Request, session: Manager):
     raw_house = str(form.get("house") or "")
     read_on, error, errors, values, saved = None, "", {}, {}, 0
     async with request.app.state.engine.begin() as conn:
-        house = await _house(conn, session.user.scope_of("zaehler", write=True), int(raw_house) if raw_house.isdigit() else None)
+        house = await _house(conn, session.user.scope_of("zaehler", write=True), fmt.digits(raw_house))
         try:
             read_on = fmt.parse_date(form.get("read_on"))
         except ValueError as exc:
             error = str(exc)
         for key, raw in form.items():
-            if key.startswith("v_") and key[2:].isdigit() and str(raw).strip():
+            if key.startswith("v_") and fmt.digits(key[2:]) is not None and str(raw).strip():
                 try:
                     values[int(key[2:])] = fmt.parse_decimal(raw)
                 except ValueError as exc:
@@ -289,7 +290,8 @@ async def sheet_save(request: Request, session: Manager):
             entries = await meters.sheet(conn, house.id, read_on or date.today())
             return await render(request, "meter_sheet.html", {
                 "house": house, "read_on": read_on or date.today(), "entries": entries, "errors": errors,
-                "values": {int(key[2:]): str(raw) for key, raw in form.items() if key.startswith("v_") and key[2:].isdigit()},
+                "values": {int(key[2:]): str(raw) for key, raw in form.items()
+                           if key.startswith("v_") and fmt.digits(key[2:]) is not None},
                 "error": message}, session=session, active="meters", status_code=422)
     if not saved:
         return redirect(f"/zaehler/ablesung?haus={house.id}&stichtag={read_on.isoformat()}",
@@ -345,12 +347,13 @@ async def import_preview(request: Request, session: Manager):
     raw_house = str(form.get("house") or "")
     upload, stored = form.get("file"), form.get("table")
     async with request.app.state.engine.connect() as conn:
-        if not raw_house.isdigit():
+        if fmt.digits(raw_house) is None:
             return await _import_start(request, session, conn, None, "Bitte ein Haus wählen.", 422)
-        house = await _house(conn, session.user.scope_of("zaehler", write=True), int(raw_house))
+        house = await _house(conn, session.user.scope_of("zaehler", write=True), fmt.digits(raw_house))
         try:
             if getattr(upload, "filename", ""):
-                grid = meters.import_read(await upload.read(importer.MAX_BYTES + 1))
+                # im eigenen Thread: Eine große Excel-Datei hielte sonst alle anderen Anfragen auf
+                grid = await asyncio.to_thread(meters.import_read, await upload.read(importer.MAX_BYTES + 1))
                 name = importer.clean(upload.filename, 100)
             elif isinstance(stored, str) and stored:
                 grid, name = meters.import_load(stored), importer.clean(form.get("name"), 100)
@@ -392,7 +395,7 @@ async def import_apply(request: Request, session: Manager):
     except ValueError:
         values = {}
     async with request.app.state.engine.begin() as conn:
-        house = await _house(conn, session.user.scope_of("zaehler", write=True), int(raw_house) if raw_house.isdigit() else None)
+        house = await _house(conn, session.user.scope_of("zaehler", write=True), fmt.digits(raw_house))
         back = f"/zaehler/import?haus={house.id}"
         await access.require_all(conn, session.user.scope_of("zaehler", write=True), "meter", [meter_id for meter_id, _ in (*values, *finals)])
         if not values or any(value is None for value in (*values.values(), *finals.values())):

@@ -1,5 +1,6 @@
 """Anmelden, Abmelden und das eigene Konto."""
 
+import asyncio
 import hmac
 import logging
 import re
@@ -84,7 +85,7 @@ async def login(request: Request, username: str = Form(""), password: str = Form
         return await _login_page(request, target=target, username=username, status_code=400,
                                  error="Die Anmeldeseite war abgelaufen. Bitte noch einmal versuchen.")
     address = client_ip_var.get()
-    if state.throttle.locked(name) or state.throttle.address_locked(address, name):
+    if state.throttle.locked(name, address) or state.throttle.address_locked(address, name):
         return await _login_page(request, target=target, error=LOCKED, username=username, status_code=429)
     async with state.engine.begin() as conn:
         user = await authenticate(conn, name, password) if possible else None
@@ -92,7 +93,7 @@ async def login(request: Request, username: str = Form(""), password: str = Form
             state.throttle.failed(name, address)
             log.warning("Anmeldung fehlgeschlagen", extra={"username": name, "client": address})
             return await _login_page(request, target=target, error=WRONG, username=username, status_code=401)
-        state.throttle.succeeded(name)
+        state.throttle.succeeded(name, address)
         token = await create_session(conn, user.id, state.settings.session_hours)
     log.info("Angemeldet", extra={"username": user.username})
     if user.tenant and not target.startswith(TENANT_AREA):
@@ -125,7 +126,7 @@ async def change_password(request: Request, session: Session = Depends(current_s
     async with state.engine.begin() as conn:
         stored = (await conn.execute(text("SELECT password_hash FROM users WHERE id = :id"),
                                      {"id": session.user.id})).scalar_one()
-        if not verify_password(stored, current):
+        if not await asyncio.to_thread(verify_password, stored, current):  # Argon2 rechnet lange: eigener Faden
             return redirect("/konto", error="Das bisherige Kennwort stimmt nicht.")
         problem = password_problem(new, state.settings)
         if new != repeat:

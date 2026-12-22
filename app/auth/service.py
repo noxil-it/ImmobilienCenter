@@ -130,31 +130,47 @@ def token_hash(token: str) -> str:
 
 
 class LoginThrottle:
-    """Sperrt einen Benutzernamen nach mehreren Fehlversuchen für einige Minuten – und eine Adresse, von der in
-    einer Minute zu viele Fehlversuche kommen (gleich, unter welchen Namen).
+    """Bremst das Raten von Kennwörtern, ohne dass sich ein Konto von außen aussperren lässt.
 
-    Wer sich vor kurzem richtig angemeldet hat, kommt auch von einer gesperrten Adresse durch: Hinter einem
-    Reverse-Proxy teilen sich viele Personen eine Adresse. Die Zähler liegen im Arbeitsspeicher des App-Prozesses.
+    - Name und Adresse zusammen: Nach max_failures Fehlversuchen ist dieser Name von dieser Adresse für einige Minuten
+      gesperrt. Fehlversuche einer fremden Adresse sperren den Inhaber an seiner eigenen nicht.
+    - Der Name über alle Adressen: Nach name_failures Fehlversuchen (verteiltes Raten) ist er gesperrt – außer von
+      Adressen, von denen sich dieser Name vor kurzem richtig angemeldet hat.
+    - Die Adresse: Von ihr kommen in einer Minute zu viele Fehlversuche (gleich, unter welchen Namen). Wer sich vor
+      kurzem richtig angemeldet hat, kommt auch von einer gesperrten Adresse durch: Hinter einem Reverse-Proxy teilen
+      sich viele Personen eine Adresse.
+
+    Die Zähler liegen im Arbeitsspeicher des App-Prozesses.
     """
 
     MAX_NAMES = 10_000
     KNOWN_SECONDS = 12 * 3600
 
-    def __init__(self, max_failures: int, lock_minutes: int, address_failures: int = 0):
+    def __init__(self, max_failures: int, lock_minutes: int, address_failures: int = 0, name_failures: int = 0):
         self.max_failures = max_failures
         self.lock_seconds = lock_minutes * 60
         self.address_failures = address_failures
-        self._failures: dict[str, tuple[int, float]] = {}
+        self.name_failures = name_failures
+        self._failures: dict[tuple[str, str], tuple[int, float]] = {}  # (Name, Adresse) -> Anzahl, letzter Versuch
+        self._names: dict[str, tuple[int, float]] = {}  # Name -> Anzahl über alle Adressen, letzter Versuch
         self._address: dict[str, tuple[int, float]] = {}
         self._address_locked: dict[str, float] = {}
         self._known: dict[str, float] = {}
+        self._trusted: dict[tuple[str, str], float] = {}  # (Name, Adresse) -> letzte richtige Anmeldung
 
-    def locked(self, username: str) -> bool:
-        count, since = self._failures.get(username, (0, 0.0))
-        if count >= self.max_failures and time.monotonic() - since < self.lock_seconds:
-            return True
+    def _count(self, counts: dict, key) -> int:
+        """Fehlversuche zu diesem Schlüssel; nach der Sperrfrist ohne neuen Versuch beginnt die Zählung neu."""
+        count, since = counts.get(key, (0, 0.0))
         if count and time.monotonic() - since >= self.lock_seconds:
-            self._failures.pop(username, None)
+            counts.pop(key, None)
+            return 0
+        return count
+
+    def locked(self, username: str, address: str = "") -> bool:
+        if self._count(self._failures, (username, address)) >= self.max_failures:
+            return True
+        if self.name_failures > 0 and self._count(self._names, username) >= self.name_failures:
+            return time.monotonic() - self._trusted.get((username, address), -self.KNOWN_SECONDS) >= self.KNOWN_SECONDS
         return False
 
     def address_locked(self, address: str, username: str) -> bool:
@@ -167,17 +183,21 @@ class LoginThrottle:
             return False
         return now - self._known.get(username, -self.KNOWN_SECONDS) >= self.KNOWN_SECONDS
 
+    def _note(self, counts: dict, key, now: float) -> None:
+        counts[key] = (self._count(counts, key) + 1, now)
+        if len(counts) > self.MAX_NAMES:
+            # Es gehen die ältesten Einträge, nicht alle: Sonst ließe sich eine Sperre mit einer Flut erfundener
+            # Namen aufheben.
+            fresh = {name: entry for name, entry in counts.items() if now - entry[1] < self.lock_seconds}
+            newest = sorted(fresh.items(), key=lambda item: item[1][1], reverse=True)[: self.MAX_NAMES // 2]
+            counts.clear()
+            counts.update(newest)
+
     def failed(self, username: str, address: str = "") -> bool:
         """Fehlversuch zählen. Liefert True, wenn die Adresse damit gesperrt wurde."""
-        count, _ = self._failures.get(username, (0, 0.0))
         now = time.monotonic()
-        self._failures[username] = (count + 1, now)
-        if len(self._failures) > self.MAX_NAMES:
-            # Es gehen die ältesten Einträge, nicht alle: Sonst ließe sich die Sperre eines Kontos mit einer Flut
-            # erfundener Namen aufheben.
-            fresh = {name: entry for name, entry in self._failures.items() if now - entry[1] < self.lock_seconds}
-            newest = sorted(fresh.items(), key=lambda item: item[1][1], reverse=True)[: self.MAX_NAMES // 2]
-            self._failures = dict(newest)
+        self._note(self._failures, (username, address), now)
+        self._note(self._names, username, now)
         if not address or self.address_failures <= 0:
             return False
         tries, since = self._address.get(address, (0, now))
@@ -195,11 +215,13 @@ class LoginThrottle:
         self._address_locked[address] = now + self.lock_seconds
         return True
 
-    def succeeded(self, username: str) -> None:
-        self._failures.pop(username, None)
-        if len(self._known) >= self.MAX_NAMES:
-            self._known.clear()
-        self._known[username] = time.monotonic()
+    def succeeded(self, username: str, address: str = "") -> None:
+        self._failures.pop((username, address), None)
+        now = time.monotonic()
+        for known, key in ((self._known, username), (self._trusted, (username, address))):
+            if len(known) >= self.MAX_NAMES:
+                known.clear()
+            known[key] = now
 
 
 # rights: NULL für alle Häuser (Administratoren immer), sonst je Zeile aus user_houses [Haus, Modul, bearbeiten]

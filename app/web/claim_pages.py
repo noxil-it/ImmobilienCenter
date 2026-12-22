@@ -30,10 +30,10 @@ async def _context(conn, user, today: date, edit: int | None) -> dict:
     return {"houses": houses, "leases": leases, "arrears": arrears,
             "arrears_total": sum((item["row"].rest for item in arrears), claims.ZERO),
             "units_by_house": estate.by_house(houses, units),
-            "open": await claims.listing(conn, scope=scope),
-            "closed": await claims.listing(conn, scope=scope, closed=True, limit=50),
+            "open": await claims.listing(conn, scope=scope, tenants=estate_scope),
+            "closed": await claims.listing(conn, scope=scope, closed=True, limit=50, tenants=estate_scope),
             "summary": await claims.summary(conn, today, scope=scope), "kinds": claims.KINDS, "levels": claims.LEVELS,
-            "edit": await claims.get(conn, edit, scope=scope) if edit else None}
+            "edit": await claims.get(conn, edit, scope=scope, tenants=estate_scope) if edit else None}
 
 
 @router.get("/buchungen/offen")
@@ -48,7 +48,8 @@ async def claims_page(request: Request, session: Reader, forderung: OptInt = Non
 async def claims_export(request: Request, session: Reader):
     today = date.today()
     async with request.app.state.engine.connect() as conn:
-        rows = await claims.listing(conn, scope=session.user.scope_of("buchungen"), limit=5000)
+        rows = await claims.listing(conn, scope=session.user.scope_of("buchungen"), limit=5000,
+                                    tenants=session.user.scope_of("objekt"))
         arrears = await claims.rent_arrears(conn, today, scope=session.user.scope_of("buchungen"),
                                             tenants=session.user.scope_of("objekt"))
     lines = [[item["row"].house_name, item["row"].unit_label, item["row"].tenant, "Miete",
@@ -83,13 +84,14 @@ async def claim_save(request: Request, session: Manager):
                 await access.require(conn, estate_scope, "lease", lease_id)
             kept = existing.lease_id if existing is not None else None
             # auch wenn das Formular dieselbe Nummer nennt: Der Name des Mieters füllt den Schuldner dann nicht auf
+            debtor = str(form.get("debtor") or "")
             if kept is not None and lease_id in (None, kept) and not await access.visible(conn, estate_scope, "lease", kept):
                 lease_id = kept
-                if not str(form.get("debtor") or "").strip():
-                    raise Invalid("Bitte den Schuldner angeben.")
+                # den Schuldner hat sein Formular nicht bekommen (claims._shown): Ohne Eingabe bleibt er, wie er ist
+                debtor = debtor.strip() or existing.debtor
             await claims.save(
                 conn, claim_id, scope=scope, house_id=target if kind == "h" else None,
-                unit_id=target if kind == "u" else None, lease_id=lease_id, debtor=str(form.get("debtor") or ""),
+                unit_id=target if kind == "u" else None, lease_id=lease_id, debtor=debtor,
                 kind=str(form.get("kind") or ""), label=str(form.get("label") or ""),
                 amount=fmt.parse_decimal(form.get("amount")), due_on=fmt.parse_date(form.get("due_on")),
                 level=fmt.parse_int(form.get("level"), default=0), reference=str(form.get("reference") or ""),

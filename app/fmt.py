@@ -147,17 +147,37 @@ def parse_decimal(raw: str | None, *, default: Decimal | None = None) -> Decimal
     return result
 
 
+DATE_MIN, DATE_MAX = date(1900, 1, 1), date(2199, 12, 31)
+
+
+def checked_date(value: date) -> date:
+    """Ein Datum aus einer Eingabe: ValueError außerhalb von 1900 bis 2199. Ohne die Grenze legte ein Mietbeginn im
+    Jahr 1 zehntausende Mietbuchungen an, und Rechnungen mit Monaten liefen aus dem Kalender."""
+    if not DATE_MIN <= value <= DATE_MAX:
+        raise ValueError(f"Der {value.day:02d}.{value.month:02d}.{value.year} ist kein plausibles Datum.")
+    return value
+
+
 def parse_date(raw: str | None) -> date | None:
-    """JJJJ-MM-TT (so schicken es die Datumsfelder) oder TT.MM.JJJJ. Leer: None. Unlesbar: ValueError."""
+    """JJJJ-MM-TT (so schicken es die Datumsfelder) oder TT.MM.JJJJ. Leer: None. Unlesbar oder außerhalb von 1900
+    bis 2199: ValueError."""
     value = (raw or "").strip()
     if not value:
         return None
     for pattern in ("%Y-%m-%d", "%d.%m.%Y"):
         try:
-            return datetime.strptime(value, pattern).date()
+            found = datetime.strptime(value, pattern).date()
         except ValueError:
             continue
+        return checked_date(found)
     raise ValueError(f"„{raw}“ ist kein Datum.")
+
+
+def digits(raw) -> int | None:
+    """Nummer eines Eintrags aus einem Formularfeld oder der Adresse; None für alles andere. str.isdigit() allein
+    lässt Zeichen wie „²“ durch, an denen int() dann scheitert, und beliebig lange Zahlen, die keine Spalte fasst."""
+    value = raw.strip() if isinstance(raw, str) else ""
+    return int(value) if value.isascii() and value.isdigit() and len(value) < 19 else None
 
 
 def parse_int(raw: str | None, *, default: int | None = None) -> int | None:

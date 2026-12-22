@@ -539,7 +539,7 @@ async def save_positions(conn: AsyncConnection, statement_id: int, items: list[d
             amount = ZERO
         if abs(amount) >= Decimal("10000000000"):
             amount = ZERO
-        position_id = item.get("id") if item.get("id") in known else None
+        position_id = item.get("id") if isinstance(item.get("id"), int) and item.get("id") in known else None
         document = item.get("document_id") if isinstance(item.get("document_id"), int) else None
         values = {"s": statement_id, "name": name, "key": key, "amount": amount,
                   "allocable": bool(item.get("allocable")), "sort": (index + 1) * 10,

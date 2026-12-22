@@ -77,7 +77,7 @@ async def test_anmeldung_merkt_sich_keine_langen_namen(engine, tmp_path):
         response = await client.post("/anmelden", data={"username": endless, "password": "falsch", "login_token": token})
         assert response.status_code == 401 and endless not in response.text
         throttle = client._transport.app.state.throttle
-        assert throttle._failures and max(len(name) for name in throttle._failures) <= 64
+        assert throttle._failures and max(len(name) for name, _ in throttle._failures) <= 64
         # ein Kennwort, das es so lang nicht geben kann, wird gar nicht erst geprüft
         response = await client.post("/anmelden", data={"username": "verwalterin", "password": "x" * 100_000,
                                                         "login_token": token})
@@ -264,10 +264,13 @@ async def test_forderung_fuellt_den_schuldner_nicht_aus_einem_unsichtbaren_vertr
     fields = {"id": str(claim), "target": f"h:{OWN}", "kind": "schaden", "label": "Kratzer im Parkett", "amount": "120"}
     async with make_client(engine, tmp_path) as client:
         await client.login("teil")
-        # dieselbe Nummer wie an der Forderung und kein Schuldner: Der Name des Mieters käme sonst aus dem Vertrag
+        # dieselbe Nummer wie an der Forderung und kein Schuldner: Der Name käme sonst aus dem Vertrag. Das Formular
+        # zeigt den Schuldner ohne das Modul Objekt nicht (0.14.1); ohne Eingabe bleibt er deshalb, wie er ist.
+        page = (await client.get(f"/buchungen/offen?forderung={claim}")).text
+        assert 'name="debtor" value=""' in page and f'value="{before.debtor}"' not in page
         for extra in ({"lease_id": str(before.lease_id)}, {}):
             answer = await client.form("/buchungen/offen", {**fields, **extra, "debtor": ""})
-            assert flash(answer) == ("error", "Bitte den Schuldner angeben."), extra
+            assert flash(answer)[0] == "ok", extra
     async with engine.connect() as conn:
         after = (await conn.execute(text("SELECT lease_id, debtor FROM claims WHERE id = :c"), {"c": claim})).one()
     assert after == before

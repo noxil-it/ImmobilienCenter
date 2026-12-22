@@ -29,7 +29,8 @@ class Settings(BaseSettings):
     https: bool = True
     csp_enabled: bool = True
     hsts_max_age: int = 31536000  # Sekunden, für die sich Browser „nur noch HTTPS“ merken; 0: nicht senden
-    login_max_failures: int = 5
+    login_max_failures: int = 5  # Fehlversuche je Name und Adresse bis zur Sperre
+    login_name_failures: int = 50  # Fehlversuche je Name über alle Adressen (verteiltes Raten); 0: nicht zählen
     login_lock_minutes: int = 5
     login_address_failures: int = 20  # Fehlversuche je Minute und Adresse; 0: nicht zählen
 

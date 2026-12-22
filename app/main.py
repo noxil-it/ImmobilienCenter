@@ -141,7 +141,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = None
     app.state.has_users = True
     app.state.throttle = LoginThrottle(settings.login_max_failures, settings.login_lock_minutes,
-                                       settings.login_address_failures)
+                                       settings.login_address_failures, settings.login_name_failures)
     app.add_middleware(AuditMiddleware)  # Änderungsprotokoll; innen, damit Sitzung und Adresse des Aufrufers bekannt sind
     app.add_middleware(BodyLimit)  # Größe der Anfragen, noch vor dem Lesen des Inhalts
     app.add_middleware(RequestContextMiddleware)
@@ -218,9 +218,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "same-origin")
         html = response.headers.get("content-type", "").startswith("text/html")
-        if html:
-            # Seiten mit Daten der Häuser und Mieter: weder der Browser noch ein Proxy hebt sie auf. Nach dem Abmelden
-            # zeigt „Zurück“ sie nicht mehr an.
+        if not request.url.path.startswith(("/static/", "/favicon.ico")):
+            # Seiten, Exporte (CSV, PDF) und Antworten für die Oberfläche mit Daten der Häuser und Mieter: weder der
+            # Browser noch ein Proxy hebt sie auf. Nach dem Abmelden zeigt „Zurück“ sie nicht mehr an. Wer es anders
+            # braucht (Vorschaubilder), setzt die Kopfzeile selbst.
             response.headers.setdefault("Cache-Control", "no-store")
         if settings.csp_enabled and html:
             framed = "'self'" if response.headers["X-Frame-Options"].upper() == "SAMEORIGIN" else "'none'"

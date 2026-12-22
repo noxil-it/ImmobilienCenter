@@ -56,9 +56,13 @@ def require(role: str):
 async def csrf_protect(request: Request, session: Session = Depends(current_session)) -> None:
     """Schreibende Anfragen brauchen das Token der Sitzung: im Kopf X-CSRF-Token oder im Formularfeld csrf_token."""
     sent = request.headers.get("x-csrf-token")
-    if sent is None and request.headers.get("content-type", "").startswith(
-        ("application/x-www-form-urlencoded", "multipart/form-data")
-    ):
+    kind = request.headers.get("content-type", "").lower()
+    if sent is None and kind.startswith(("application/x-www-form-urlencoded", "multipart/form-data")):
         sent = (await request.form()).get("csrf_token")
+    if kind.startswith("multipart/form-data"):
+        # Formular mit Dateien: Den Inhalt liest das Änderungsprotokoll nicht mit (app/audit.py). Es bekommt hier die
+        # Textfelder und die Namen der Dateien; die Route liest dasselbe Formular danach ohne zweites Einlesen.
+        request.state.audit_form = [(name, value if isinstance(value, str) else getattr(value, "filename", "") or "")
+                                    for name, value in (await request.form()).multi_items()]
     if not isinstance(sent, str) or not hmac.compare_digest(sent, session.csrf_token):
         raise Forbidden("Die Anfrage konnte nicht geprüft werden. Bitte laden Sie die Seite neu.")

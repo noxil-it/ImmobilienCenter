@@ -60,7 +60,7 @@
       <tbody>
         {% for c in open %}
         <tr>
-          <td>{{ c.debtor }}<span class="block text-xs text-muted">{{ c.house_name }}{% if c.unit_label %} · {{ c.unit_label }}{% endif %}</span></td>
+          <td>{{ c.debtor or "Mieter" }}<span class="block text-xs text-muted">{{ c.house_name }}{% if c.unit_label %} · {{ c.unit_label }}{% endif %}</span></td>
           <td>{{ kinds[c.kind] }}{% if c.label %}<span class="block text-xs text-muted">{{ c.label }}{% if c.document_id and c.document_name %} · <a class="link" href="{{ doc_href(c.document_id, c.document_house_id) }}">Dokument</a>{% endif %}</span>{% endif %}{% if c.reference or c.note %}<span class="block text-xs text-muted">{{ c.reference }}{{ " · " if c.reference and c.note }}{{ c.note }}</span>{% endif %}</td>
           <td class="num">{{ c.amount | eur2 }}</td>
           <td class="num font-semibold">{{ c.rest | eur2 }}</td>
@@ -73,11 +73,11 @@
           <td colspan="7" class="!pt-0">
             <form method="post" action="/buchungen/offen/{{ c.id }}/zahlung" class="flex flex-wrap items-center justify-end gap-3">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <label class="flex items-center gap-2 text-muted">Zahlung <input class="input-cell num w-28" name="amount" value="{{ c.rest | input_amount }}" inputmode="decimal" aria-label="Zahlung in €, {{ c.debtor }}"></label>
-              <label class="flex items-center gap-2 text-muted">am <input class="input-cell w-40" name="paid_on" type="date" value="{{ today }}" aria-label="Datum der Zahlung, {{ c.debtor }}"></label>
+              <label class="flex items-center gap-2 text-muted">Zahlung <input class="input-cell num w-28" name="amount" value="{{ c.rest | input_amount }}" inputmode="decimal" aria-label="Zahlung in €, {{ c.debtor or "Mieter" }}"></label>
+              <label class="flex items-center gap-2 text-muted">am <input class="input-cell w-40" name="paid_on" type="date" value="{{ today }}" aria-label="Datum der Zahlung, {{ c.debtor or "Mieter" }}"></label>
               <label class="flex items-center gap-2 text-muted"><input type="checkbox" name="book" value="1" checked> als Einnahme buchen</label>
               <button type="submit" class="btn btn-quiet btn-small">Erfassen</button>
-              <button type="submit" formaction="/buchungen/offen/{{ c.id }}/ausbuchen" class="btn btn-quiet btn-small" data-frage="Die Forderung gegen {{ c.debtor }} über {{ c.rest | eur2 }} ausbuchen?">Ausbuchen</button>
+              <button type="submit" formaction="/buchungen/offen/{{ c.id }}/ausbuchen" class="btn btn-quiet btn-small" data-frage="Die Forderung gegen {{ c.debtor or "Mieter" }} über {{ c.rest | eur2 }} ausbuchen?">Ausbuchen</button>
             </form>
           </td>
         </tr>
@@ -109,7 +109,7 @@
   <div class="form-actions">
     <button type="submit" class="btn btn-primary">Speichern</button>
     {% if edit %}<a class="btn btn-quiet" href="/buchungen/offen">Abbrechen</a>
-    <button type="submit" formaction="/buchungen/offen/{{ edit.id }}/loeschen" class="btn btn-remove" data-frage="Die Forderung gegen {{ edit.debtor }} löschen?">Löschen</button>{% endif %}
+    <button type="submit" formaction="/buchungen/offen/{{ edit.id }}/loeschen" class="btn btn-remove" data-frage="Die Forderung gegen {{ edit.debtor or "Mieter" }} löschen?">Löschen</button>{% endif %}
   </div>
 </form>
 {% endif %}
@@ -123,7 +123,7 @@
       <tbody>
         {% for c in closed %}
         <tr>
-          <td>{{ c.debtor }}<span class="block text-xs text-muted">{{ c.house_name }}{% if c.unit_label %} · {{ c.unit_label }}{% endif %}</span></td>
+          <td>{{ c.debtor or "Mieter" }}<span class="block text-xs text-muted">{{ c.house_name }}{% if c.unit_label %} · {{ c.unit_label }}{% endif %}</span></td>
           <td>{{ kinds[c.kind] }}{% if c.label %}<span class="block text-xs text-muted">{{ c.label }}</span>{% endif %}</td>
           <td class="num">{{ c.amount | eur2 }}</td><td class="num">{{ c.paid | eur2 }}</td>
           <td class="whitespace-nowrap">{{ c.closed_on | day }}{% if c.written_off %} <span class="badge badge-off">ausgebucht</span>{% endif %}</td>

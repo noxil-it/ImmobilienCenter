@@ -570,7 +570,7 @@ def from_form(form) -> list[Row]:
 
         line = get("line", 9)
         flow = get("flow", 3)
-        row = Row(line=int(line) if line.isdigit() else index + 1, flow=flow if flow in ("in", "out") else "",
+        row = Row(line=fmt.digits(line) or index + 1, flow=flow if flow in ("in", "out") else "",
                   credit=bool(get("credit", 3)), text=get("text", 300), party=get("party"), label=get("label"),
                   note=get("note"), category=get("category", 40), pick=bool(form.get(prefix + "pick")))
         try:
@@ -591,10 +591,10 @@ def from_form(form) -> list[Row]:
         else:
             row.amount = fmt.cents(value)
         kind, _, number = get("target", 30).partition(":")
-        if kind in ("h", "u") and number.isdigit() and len(number) < 16:
-            row.house_id, row.unit_id = (int(number), None) if kind == "h" else (None, int(number))
+        if kind in ("h", "u") and fmt.digits(number) is not None:
+            row.house_id, row.unit_id = (fmt.digits(number), None) if kind == "h" else (None, fmt.digits(number))
         cost_type = get("cost_type", 20)
-        row.cost_type_id = int(cost_type) if cost_type.isdigit() and len(cost_type) < 16 else None
+        row.cost_type_id = fmt.digits(cost_type)
         try:
             row.cost_year = fmt.parse_int(get("cost_year", 10))
         except ValueError:

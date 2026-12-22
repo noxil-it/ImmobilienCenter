@@ -80,7 +80,9 @@ def test_einzelheiten_ohne_geheimes_und_gekuerzt():
     assert audit.details("/konto/kennwort", form, b"current=alt&new=neu", 19) == ""
     assert audit.details("/dokumente/hochladen", "multipart/form-data; boundary=x", b"", 5000) == "Datei-Upload"
     many = "&".join(f"feld{n}=wert{n}" for n in range(400)).encode()
-    assert len(audit.details("/x", form, many, len(many))) == audit.DETAILS_MAX
+    long = audit.details("/x", form, many, len(many))  # der Schluss nennt, wie viele Felder nicht mehr dastehen
+    shown = long.count("=")
+    assert len(long) <= audit.DETAILS_MAX and long.endswith(f"; … und {400 - shown} weitere Felder") and shown > 90
     cut = audit.details("/x", form, b"a=1&b=2&c=abgeschn", 90000)  # nur der Anfang wurde gemerkt
     assert cut == "a=1; b=2; …"
     items = b'{"items": [{"name": "Wasser", "amount": "12"}, {"name": "Strom"}], "step": 2, "password": "x"}'

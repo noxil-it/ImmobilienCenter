@@ -123,7 +123,7 @@ async def user_houses(request: Request, session: Admin, user_id: int):
     for key, value in form.multi_items():
         prefix, _, rest = key.partition("_")
         number, _, module = rest.partition("_")
-        if prefix == "r" and number.isdigit() and module in access.MODULES and value in ("r", "w"):
+        if prefix == "r" and fmt.digits(number) is not None and module in access.MODULES and value in ("r", "w"):
             wanted[int(number), module] = value == "w"
     async with request.app.state.engine.begin() as conn:
         found = (await conn.execute(text(
