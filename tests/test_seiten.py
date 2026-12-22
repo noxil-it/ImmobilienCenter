@@ -72,7 +72,8 @@ PAGES = ("/", "/?zeitraum=jahr", "/?zeitraum=5j", "/haeuser", "/haeuser/1", "/ha
          "/taetigkeiten/export", "/instandhaltung/neu", "/instandhaltung/neu?haus=1", "/instandhaltung/neu?wohnung=3",
          "/instandhaltung/1", "/instandhaltung/9?zurueck=/taetigkeiten", "/instandhaltung/1/bearbeiten",
          "/instandhaltung/9/bearbeiten", "/instandhaltung/auswahl?haus=1",
-         "/instandhaltung/auswahl?haus=1&alle=1")
+         "/instandhaltung/auswahl?haus=1&alle=1", "/mieterbereich", "/mieterbereich?stand=erledigt&haus=1",
+         "/mieterbereich?tab=mitteilungen", "/mieterbereich?tab=zugaenge", "/mieterbereich?tab=zugaenge&haus=1")
 
 
 async def test_alle_seiten_mit_beispieldaten(engine, tmp_path):

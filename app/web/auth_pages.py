@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import Response
 from sqlalchemy import text
 
+from app.access import TENANT_AREA
 from app.auth.deps import SESSION_COOKIE, csrf_protect, current_session
 from app.auth.service import (
     PASSWORD_MAX,
@@ -94,6 +95,8 @@ async def login(request: Request, username: str = Form(""), password: str = Form
         state.throttle.succeeded(name)
         token = await create_session(conn, user.id, state.settings.session_hours)
     log.info("Angemeldet", extra={"username": user.username})
+    if user.tenant and not target.startswith(TENANT_AREA):
+        target = TENANT_AREA  # ein Mieter landet in seinem Bereich, nie auf einer Seite der Verwaltung
     response = redirect("/konto" if user.must_change_password else target)
     response.set_cookie(SESSION_COOKIE, token, max_age=state.settings.session_hours * 3600, httponly=True,
                         samesite="lax", secure=state.settings.https)
@@ -133,7 +136,7 @@ async def change_password(request: Request, session: Session = Depends(current_s
             return redirect("/konto", error=problem)
         await set_password(conn, session.user.id, new, False)
         await delete_user_sessions(conn, session.user.id, keep=session.token_hash)
-    return redirect("/", ok="Das Kennwort ist geändert.")
+    return redirect(TENANT_AREA if session.user.tenant else "/", ok="Das Kennwort ist geändert.")
 
 
 @router.post("/konto/farbmodus", dependencies=[Depends(csrf_protect)])

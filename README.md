@@ -20,6 +20,7 @@ eigenen Server.
 | Nebenkosten | Abrechnung je Haus in vier Schritten: Zeitraum, Kosten, Verteilung, Abschluss. Positionen frei wählbar (Bezeichnung, Umlageschlüssel, umlagefähig ja/nein, Beleg), eigener Katalog der Kostenarten. Verteilung nach Wohnfläche, Personen, Einheiten, Verbrauch, Miteigentumsanteilen oder direkt je Wohnung, bei Mieterwechsel nach Tagen; Leerstand trägt der Eigentümer. Gutschriften je Wohnung als Position „Direkt“ mit negativem Betrag. Ergebnis als PDF je Mietverhältnis mit wählbarem Datum, auf Wunsch mit Belegübersicht und Ablage im Ordner des Hauses; Schlüssel je Haus, Position nur für gewählte Wohnungen, Zwischenablesung, Zeitanteile nach Tagen oder Monaten, Verbrauch aus Zählerständen (auch auf den Hauptzähler hochgerechnet), Leerstand mit eigenen Werten, neue Vorauszahlung, Abzug je Wohnung beim Verbrauch (fest oder in Prozent, vor oder nach der Hochrechnung), Gesamtmenge von Hand statt des Hauptzählers; frühere Abrechnungen nacherfassen, auch aus einem Entwurf oder per Skript, mit Abzügen, Zuschlägen, Leerstand, Datum je Schreiben, offener Nachzahlung und einem Ergebnis über einen Mieterwechsel |
 | Dokumente | Die Ordner der Speicherorte zum Durchblättern, mit Vorschau; Volltextsuche über alle Dateien der Speicherorte und alle hochgeladenen Dateien (PDF, Word, Excel, LibreOffice, Text, Bilder; Scans über Texterkennung), Filter nach Art, Haus und Jahr, Zuordnung zu Haus und Wohnung; Liste der Belege ohne Buchung, einzelne Belege lassen sich als „nicht buchen“ kennzeichnen |
 | Statistiken | Auswertung über alle Häuser, je Haus und je Wohnung: Ergebnis im Vergleich, Kostenstruktur, Ergebnis je m², Gewinn und Verlust der Jahre; Export als CSV |
+| Mieterbereich | Zugänge für Mieter: Sie sehen unter `/mein` ihre Wohnung, Miete und offene Posten, ihre abgeschlossenen Nebenkostenabrechnungen (ohne Belege und Dokumente) und die Zähler der Wohnung, melden Zählerstände, führen eigene Zähler (Strom, Gas), die nur sie sehen, schreiben der Verwaltung und lesen deren Mitteilungen. Die Verwaltung beantwortet Anliegen, veröffentlicht Mitteilungen je Haus und verwaltet die Zugänge je Mietverhältnis |
 | Speicherorte | SMB-Freigaben in der Oberfläche einbinden, mit Verbindungstest; die Ordner der obersten Ebene werden den Häusern zugeordnet |
 | Änderungsprotokoll | Wer wann was geändert hat, mit Suche und Export (Administratoren) |
 
@@ -33,6 +34,8 @@ Leser und Verwalter lassen sich auf einzelne Häuser beschränken (Einstellungen
 und dort je Modul auf „lesen“ oder „bearbeiten“: Objekt, Buchungen, Nebenkosten, Zähler, Dokumente, Instandhaltung.
 Sie sehen und ändern dann nur, was zu diesen Häusern und Modulen gehört; Dokumente außerhalb des Moduls Dokumente
 öffnen sie nur, wenn sie an einem Eintrag hängen, den sie lesen dürfen.
+**Mieter** sind keine Benutzer der Verwaltung: Ihr Zugang entsteht im Mieterbereich an einem Mietverhältnis und öffnet
+allein den Mieter-Bereich (`/mein`).
 
 ## Aufbau
 

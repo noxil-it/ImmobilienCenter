@@ -4,7 +4,7 @@
 
 | Ordner | Inhalt |
 |---|---|
-| `app/` | Anwendung (FastAPI). Fachlogik in `estate.py` (Häuser, Wohnungen, Verträge), `ledger.py` (Buchungen, Auswertung), `rents.py` (Mieten von selbst buchen), `nk.py` und `nkpdf.py` (Nebenkosten), `docs.py` (Dokumente, Suche), `shares.py` (Speicherorte), `meters.py` (Zähler), `claims.py` (offene Posten), `works.py` (Instandhaltung und Tätigkeiten), `importer.py` (Import von Buchungen), `audit.py` (Änderungsprotokoll), `hints.py` (Fristen) |
+| `app/` | Anwendung (FastAPI). Fachlogik in `estate.py` (Häuser, Wohnungen, Verträge), `ledger.py` (Buchungen, Auswertung), `rents.py` (Mieten von selbst buchen), `nk.py` und `nkpdf.py` (Nebenkosten), `docs.py` (Dokumente, Suche), `shares.py` (Speicherorte), `meters.py` (Zähler), `claims.py` (offene Posten), `works.py` (Instandhaltung und Tätigkeiten), `portal.py` (Mieter-Bereich), `importer.py` (Import von Buchungen), `audit.py` (Änderungsprotokoll), `hints.py` (Fristen) |
 | `app/web/` | Seiten (`*_pages.py`), Vorlagen (`templates/`), Stylesheet und Skripte (`static/`) |
 | `app/db/migrations/` | Schema als Alembic-Migrationen in SQL |
 | `indexer/` | Abgleich der Freigaben und Lesen der Dokumente (`service.py`); das Lesen einer Datei läuft in einem eigenen Prozess (`extract.py`) |
@@ -95,6 +95,40 @@ Textspalten) und `TABLE_MODULE` oder nach `GLOBAL`, ein neues Formular mit einer
 mit Bereichen oder Filtern nach `SEARCHES`. Die Tests je Modul geben einem Benutzer reihum genau ein Modul und
 verlangen, dass keine Antwort einen Text der anderen enthält, sich nicht ändert, wenn dort Daten dazukommen, und
 dass nur die Schreibwege des eigenen Moduls ankommen.
+
+## Mieter-Bereich
+
+Mieter sind Konten der Rolle `mieter` (`auth.service.TENANT`). Die Rolle steht nicht in `ROLES`: `User.has()` ist für
+sie immer falsch, ihre Rechte sind leer, und `need()` lehnt sie auf jeder Seite der Verwaltung ab (ein GET führt
+zurück nach `/mein`). In den Einstellungen tauchen sie nicht auf und lassen sich dort nicht ändern.
+
+- Ein Zugang gehört über `user_leases` zu einem oder mehreren Mietverhältnissen. Angelegt wird er an einem
+  Mietverhältnis (`POST /vertraege/{lease_id}/zugang`, Modul Objekt mit „bearbeiten“).
+- Jede Route unter `/mein` (`app/web/tenant_pages.py`) hängt an `Tenant` (`need_tenant()` in `common.py`) statt an
+  `need()`. Die Abhängigkeit bestimmt das Mietverhältnis des Kontos (bei mehreren das gewählte, Cookie `ic_lease`)
+  und bindet jede Nummer im Pfad daran: `portal.PATHS` nennt je Parameter die Abfrage, die nur beim eigenen
+  Mietverhältnis eine Zeile liefert. Ein Parameter, der dort fehlt, gibt 404 – eine neue Route mit Nummer braucht
+  also einen Eintrag. `reading_id` steht mit `None` da: Die Funktionen binden die Ablesung selbst an den Zähler aus
+  dem Pfad und an das Konto.
+- Was ein Mieter sieht, liefert allein `app/portal.py`, jede Abfrage mit der Nummer des Mietverhältnisses: Miete und
+  Verlauf ohne Anlass und Schreiben, offene Posten ohne Vermerke, abgeschlossene Abrechnungen (das festgehaltene
+  Ergebnis; die Anteile je Kostenart nur, wenn die Rechnung noch dazu passt), Zähler der Wohnung mit den Ablesungen
+  der Mietzeit. Dokumente gibt es dort nicht: keine Route unter `/mein` liefert eine Datei oder einen Verweis.
+- Zählerwechsel: Der Mieter meldet nur an Zählern, die eingebaut sind (`Meter.open`: nicht ausgebaut und ohne
+  Nachfolger). Welche Zähler in die Mietzeit fallen, sagt `portal._METER` – für den Wechsel ohne Datum mit derselben
+  Regel wie `meters.listing(on=…)`. `swap_final` und `swap_initial` des Wechsels ohne Datum zählen im Verbrauch des
+  Mieters nur mit, wenn beide Zähler der Reihe in seine Mietzeit fallen.
+- Eigene Zähler der Mieter (`tenant_meters`, `tenant_meter_readings`) liest keine Funktion der Verwaltung. Für ihre
+  Routen schreibt das Änderungsprotokoll keine Einzelheiten (`audit.PRIVATE_PATH`).
+- Die Seite der Verwaltung (`/mieterbereich`, `app/web/portal_pages.py`) gehört zum Modul Objekt und folgt den
+  Regeln oben: Listen mit `scope`, `thread_id` und `notice_id` stehen in `PATH_KINDS`, Nummern aus Formularen prüft
+  `portal.house_access` oder `scope.check`. Eine Mitteilung ohne Haus gilt allen Häusern und ist für Beschränkte
+  wie ein Eintrag ohne Haus: nicht zu sehen, nicht anzulegen.
+- Grenzen stehen als Konstanten in `portal.py` (`BACK_DAYS`, `UNDO_DAYS`, `HOURLY`, `BODY_MAX`, `OWN_METERS`).
+
+`tests/test_mieter.py` prüft den Bereich von außen: Jede Route unter `/mein` hängt an `need_tenant()` und nur diese,
+ein Mieter bekommt von keiner Route der Verwaltung eine Antwort mit Inhalt, die Nummern anderer Mieter geben 404 und
+ändern nichts, und die eigenen Zähler stehen auf keiner Seite der Verwaltung und nicht im Protokoll.
 
 ## Tests und Lint
 

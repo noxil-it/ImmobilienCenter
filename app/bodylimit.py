@@ -8,6 +8,7 @@ Uploads legt sie zuerst als temporäre Datei ab, und das, bevor die Anmeldung ge
 - Anfragen mit Dateien (multipart): zusammen bis UPLOAD_REQUEST_MAX_MB; die einzelne Datei begrenzt UPLOAD_MAX_MB.
   Das gilt ab der Rolle Verwalter: Wer nur liest, lädt nichts hoch und bleibt bei REQUEST_MAX_MB. Die Rolle einer
   Route wird erst nach dem Lesen des Formulars geprüft (CSRF-Token), deshalb zählt hier die des Kontos.
+- Mieter bleiben bei ANON_BYTES: Der Mieter-Bereich nimmt nur Ablesungen und Nachrichten an.
 
 Gezählt wird, was wirklich ankommt, nicht nur die Angabe Content-Length. Abgelehnt wird mit 413.
 """
@@ -63,6 +64,8 @@ class BodyLimit:
                 if role is None:
                     role = await role_of(request)
                 if not role:
+                    raise HTTPException(413, TOO_LARGE)
+                if role == "mieter":  # Ablesungen und Nachrichten: mehr schickt der Mieter-Bereich nicht
                     raise HTTPException(413, TOO_LARGE)
                 if role == "leser" and received > small:
                     raise HTTPException(413, f"Die Anfrage ist größer als {small >> 20} MB")

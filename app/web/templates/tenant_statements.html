@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Nebenkosten{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">Nebenkosten</h1>
+    <p class="page-sub">{{ lease.house_name }} · {{ lease.unit_label }}{% if rent %} · Vorauszahlung {{ (rent.nk + rent.heat) | eur2 }} im Monat{% endif %}</p>
+  </div>
+  <a class="btn btn-quiet" href="/mein/nachrichten?thema=abrechnung#neu">Frage zur Abrechnung</a>
+</header>
+<section class="card mt-6">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Abrechnungen</h2></div>
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Zeitraum</th><th class="max-md:hidden">Vom</th><th class="num max-md:hidden">Tage</th><th class="num">Kosten</th><th class="num max-md:hidden">Vorauszahlungen</th><th class="num">Ergebnis</th></tr></thead>
+      <tbody>
+        {% for r in rows %}
+        <tr>
+          <td class="whitespace-nowrap"><a class="row-link" href="/mein/abrechnungen/{{ r.id }}">{{ r.period_start | day }} – {{ r.period_end | day }}</a></td>
+          <td class="whitespace-nowrap text-muted max-md:hidden">{{ r.issued_on | day if r.issued_on else "–" }}</td>
+          <td class="num max-md:hidden">{{ r.days }}</td>
+          <td class="num">{{ r.costs | eur2 }}</td>
+          <td class="num max-md:hidden">{{ r.advances | eur2 }}</td>
+          <td class="num font-semibold"><span class="{{ 'gain' if r.balance >= 0 else 'loss' }}">{{ "Guthaben" if r.balance >= 0 else "Nachzahlung" }} {{ (r.balance | abs) | eur2 }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty px-6 pb-6 text-sm">Für Ihr Mietverhältnis ist noch keine Abrechnung abgeschlossen.</p>
+  {% endif %}
+</section>
+{% endblock %}

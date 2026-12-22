@@ -1,5 +1,50 @@
 # ImmobilienCenter – Änderungen
 
+## 0.13.0 (21.12.2026)
+
+Mieter-Bereich: Mieter melden sich mit einem eigenen Zugang an und sehen unter `/mein` ihre Wohnung – und nur sie.
+
+- Zugänge: Im neuen Punkt „Mieterbereich“ (Reiter „Zugänge“, auch über „Mieterzugang“ am Mietvertrag) legt die
+  Verwaltung je Mietverhältnis einen oder mehrere Zugänge an, sperrt sie, setzt ein neues Kennwort oder löscht sie.
+  Das vergebene Kennwort gilt bis zur ersten Anmeldung. Ein Zugang kann zu mehreren Mietverhältnissen gehören
+  (Wohnung und Garage, Umzug im Haus); der Mieter wechselt dann oben zwischen ihnen. Die Konten der Mieter stehen
+  nicht bei den Benutzern in den Einstellungen und bekommen dort nie eine Rolle oder ein Haus
+- Übersicht und „Vertrag & Miete“: Wohnung, Mietbeginn, Kaution, Kündigungsfrist, die aktuelle Miete mit ihren
+  Bestandteilen und ihr Verlauf, offene Posten mit Betrag und Fälligkeit, dazu der Ansprechpartner (Vermieter des
+  Hauses aus den Stammdaten). Notizen und Vermerke der Verwaltung stehen dort nicht
+- Nebenkostenabrechnungen: jede abgeschlossene Abrechnung des Mietverhältnisses mit Kosten, Vorauszahlungen,
+  Nachzahlung oder Guthaben und der neuen Vorauszahlung; bei hier gerechneten Abrechnungen die Anteile je Kostenart
+  mit Schlüssel und Bezugsgrößen wie im Schreiben. Belege, das Schreiben als Datei und alle anderen Dokumente bleiben
+  der Verwaltung vorbehalten; Entwürfe sieht der Mieter nicht
+- Zähler der Wohnung: Stände und Verbrauch seit dem Einzug als Liste und Diagramm. Der Mieter meldet selbst
+  Zählerstände: im laufenden Mietverhältnis, höchstens 31 Tage zurück, nicht kleiner als der vorige Stand und nie
+  über eine Ablesung der Verwaltung hinweg. Eine eigene Meldung nimmt er sieben Tage lang zurück. Bei der Verwaltung
+  trägt eine solche Ablesung die Marke „Mieter“
+- Zählerwechsel: Den Wechsel trägt weiter die Verwaltung ein. Danach sieht der Mieter beide Zähler: den alten als
+  „ausgebaut“ mit Ausbaustand und ohne Meldung, den neuen mit Einbaustand und eigener Reihe – sein erster Stand darf
+  kleiner sein als der letzte des alten. Das gilt auch für den Wechsel ohne Datum; der Verbrauch rechnet dort das
+  Stück bis zum Ausbaustand und ab dem Einbaustand mit. Meldet ein Mieter einen kleineren Stand, bevor der Wechsel
+  eingetragen ist, kommt er nicht an, und die Meldung bittet ihn, der Verwaltung zu schreiben. Wer nach einem
+  Wechsel einzieht, sieht den alten Zähler nicht
+- Eigene Zähler: Der Mieter führt beliebige eigene Zähler (Strom, Gas beim Versorger) mit Ständen, Verbrauch und
+  Hochrechnung aufs Jahr. Sie gehören ihm allein: Die Verwaltung sieht sie auf keiner Seite, und das
+  Änderungsprotokoll hält nur fest, dass etwas geändert wurde, nicht was
+- Nachrichten: Der Mieter schreibt der Verwaltung zu einem Thema (Allgemeines, Schaden oder Mangel, Abrechnung,
+  Vertrag, Zähler), die Verwaltung antwortet im Mieterbereich oder schreibt von sich aus. Neue Nachrichten stehen
+  mit Zahl in der Navigation und bei den Hinweisen; ein Anliegen lässt sich erledigen, eine neue Nachricht öffnet
+  es wieder. Höchstens 30 Nachrichten je Stunde und Mietverhältnis, je 4.000 Zeichen
+- Mitteilungen: Die Verwaltung veröffentlicht Mitteilungen für die Mieter eines Hauses oder aller Häuser, auf
+  Wunsch als wichtig hervorgehoben, mit Erscheinungs- und Ablaufdatum. Der Mieter sieht, was in seiner Mietzeit
+  erschienen ist; die Verwaltung sieht, wie viele Mietverhältnisse eine Mitteilung gelesen haben
+- Rechte: Der Mieterbereich der Verwaltung gehört zum Modul Objekt (lesen: ansehen; bearbeiten: antworten,
+  veröffentlichen, Zugänge). Wer auf Häuser beschränkt ist, sieht nur deren Mieter und schreibt nur ihnen;
+  Mitteilungen an alle Häuser verfasst nur, wer nicht beschränkt ist
+- Sicherheit: Mieter sind eine eigene Rolle unter allen anderen. Jede Seite der Verwaltung lehnt sie ab, jede Nummer
+  in einer Adresse des Mieter-Bereichs ist an das eigene Mietverhältnis gebunden (fremde geben 404), Anfragen sind
+  auf 1 MB begrenzt
+- Datenbank: Migration 0014 (Rolle `mieter`, `user_leases`, `tenant_meters`, `tenant_meter_readings`,
+  `tenant_threads`, `tenant_messages`, `notices`, `notice_reads`, Spalte `meter_readings.by_tenant`)
+
 ## 0.12.0 (21.12.2026)
 
 - Zähler: Schätzung und Prognose in der Übersicht. Hinter den Jahren steht die Spalte „Prognose“ für das nächste

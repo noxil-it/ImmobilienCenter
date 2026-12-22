@@ -1,0 +1,181 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, tab_bar %}
+{% block title %}Mieterbereich{% endblock %}
+{% block content %}
+{% set can = user.edits("objekt") %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">Mieterbereich</h1>
+    <p class="page-sub">{{ counts.open }} {{ "offenes Anliegen" if counts.open == 1 else "offene Anliegen" }}{% if counts.unread %} · {{ counts.unread }} mit neuer Nachricht{% endif %}</p>
+  </div>
+  {% if can and tab != "zugaenge" %}<a class="btn btn-primary" href="#neu">{{ icon("plus", "h-4 w-4") }}{{ "Mitteilung" if tab == "mitteilungen" else "Nachricht" }}</a>{% endif %}
+</header>
+<div class="mt-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+  {{ tab_bar(tabs, tab, "Bereiche des Mieterbereichs") }}
+  {% if tab != "mitteilungen" and houses | length > 1 %}
+  <form method="get" class="flex flex-wrap items-center gap-2.5">
+    {% if tab != "nachrichten" %}<input type="hidden" name="tab" value="{{ tab }}">{% endif %}
+    {% if tab == "nachrichten" and closed %}<input type="hidden" name="stand" value="erledigt">{% endif %}
+    <label class="sr-only" for="haus">Haus</label>
+    <select class="input" id="haus" name="haus" data-auto="submit"><option value="">Alle Häuser</option>{% for h in houses %}<option value="{{ h.id }}" {{ "selected" if h.id == house_id }}>{{ h.name }}</option>{% endfor %}</select>
+  </form>
+  {% endif %}
+</div>
+
+{% if tab == "nachrichten" %}
+<section class="card mt-5">
+  <div class="flex flex-wrap items-center justify-between gap-3 px-6 pt-6 pb-3">
+    <h2 class="heading text-lg">Anliegen der Mieter</h2>
+    <nav aria-label="Stand" class="flex flex-wrap gap-2">
+      <a class="chip {{ 'chip-on' if not closed }}" href="{{ query({'haus': house_id}) }}" {% if not closed %}aria-current="true"{% endif %}>Offen · {{ counts.open }}</a>
+      <a class="chip {{ 'chip-on' if closed }}" href="{{ query({'haus': house_id}, stand='erledigt') }}" {% if closed %}aria-current="true"{% endif %}>Erledigt · {{ counts.closed }}</a>
+    </nav>
+  </div>
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Betreff</th><th>Mieter</th><th class="max-lg:hidden">Thema</th><th class="num max-md:hidden">Nachrichten</th><th>Zuletzt</th><th>Stand</th></tr></thead>
+      <tbody>
+        {% for t in rows %}
+        <tr>
+          <td><a class="row-link {{ 'font-semibold' if t.unread }}" href="/mieterbereich/nachrichten/{{ t.id }}">{{ t.subject }}</a><span class="block max-w-xl truncate text-xs text-muted">{{ "Verwaltung: " if not t.last_from_tenant }}{{ t.preview }}</span></td>
+          <td>{{ t.tenant }}<span class="block text-xs text-muted">{{ t.house_name }} · {{ t.unit_label }}</span></td>
+          <td class="text-muted max-lg:hidden">{{ topics[t.topic] }}</td>
+          <td class="num max-md:hidden">{{ t.messages }}</td>
+          <td class="whitespace-nowrap text-muted">{{ t.updated_at | day }}</td>
+          <td>{% if t.unread %}<span class="badge badge-warn">neu</span>{% elif t.closed_at %}<span class="badge badge-off">erledigt</span>{% elif t.last_from_tenant %}<span class="badge badge-ok">offen</span>{% else %}<span class="badge badge-off">beantwortet</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty {{ 'empty-done' if not closed }} px-6 pb-6 text-sm">{{ "Nichts erledigt." if closed else "Kein offenes Anliegen." }}</p>
+  {% endif %}
+</section>
+{% if can %}
+<form method="post" action="/mieterbereich/nachrichten" class="card mt-5 p-6" id="neu">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2 class="heading text-lg">Nachricht an einen Mieter</h2>
+  {% if reachable %}
+  <div class="form-grid mt-4">
+    <div><label class="field-label" for="lease_id">Mieter</label><select class="input" id="lease_id" name="lease_id" required><option value="">Mieter wählen</option>{% for item in reachable %}<option value="{{ item.lease.id }}" {{ "selected" if item.lease.id == to }}>{{ item.lease.tenant }} · {{ item.lease.house_name }} · {{ item.lease.unit_label }}</option>{% endfor %}</select></div>
+    <div><label class="field-label" for="topic">Thema</label><select class="input" id="topic" name="topic">{% for key, label in topics.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></div>
+    <div class="sm:col-span-2"><label class="field-label" for="subject">Betreff</label><input class="input" id="subject" name="subject" maxlength="{{ subject_max }}" required></div>
+    <div class="sm:col-span-2 xl:col-span-4"><label class="field-label" for="body">Nachricht</label><textarea class="input min-h-32" id="body" name="body" maxlength="{{ body_max }}" required></textarea></div>
+  </div>
+  <div class="form-actions"><button type="submit" class="btn btn-primary">Senden</button></div>
+  {% else %}
+  <p class="empty mt-5 text-sm">Noch kein Mieter hat einen Zugang.</p>
+  <p class="mt-5"><a class="btn btn-quiet" href="/mieterbereich?tab=zugaenge">Zugänge anlegen</a></p>
+  {% endif %}
+</form>
+{% endif %}
+
+{% elif tab == "mitteilungen" %}
+<section class="card mt-5">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Mitteilungen an die Mieter</h2></div>
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="data-table [&_td]:align-middle">
+      <thead><tr><th>Titel</th><th>Gilt für</th><th>Erscheint</th><th class="max-md:hidden">Gelesen</th><th><span class="sr-only">Ändern</span></th></tr></thead>
+      <tbody>
+        {% for n in rows %}
+        <tr>
+          <td><span class="font-medium">{{ n.title }}</span>{% if n.important %} <span class="badge badge-bad ml-1">wichtig</span>{% endif %}{% if n.body %}<span class="block max-w-xl truncate text-xs text-muted">{{ n.body }}</span>{% endif %}</td>
+          <td>{{ n.house_name or "alle Häuser" }}</td>
+          <td class="whitespace-nowrap">{{ n.published_on | day }}{% if n.published_on > today %} <span class="badge badge-off ml-1">geplant</span>{% elif n.expires_on and n.expires_on < today %} <span class="badge badge-off ml-1">abgelaufen</span>{% endif %}{% if n.expires_on %}<span class="block text-xs text-muted">bis {{ n.expires_on | day }}</span>{% endif %}</td>
+          <td class="max-md:hidden">{{ n.readers }} von {{ n.audience }}</td>
+          <td class="w-px">
+            {% if (user.edits("objekt", n.house_id) if n.house_id else (can and not user.limited)) %}
+            <form method="post" action="/mieterbereich/mitteilungen/{{ n.id }}/loeschen" class="flex items-center justify-end gap-3">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <a class="link text-sm" href="/mieterbereich?tab=mitteilungen&mitteilung={{ n.id }}#neu">Ändern</a>
+              <button type="submit" class="btn btn-remove btn-small" data-frage="Die Mitteilung „{{ n.title }}“ löschen?" aria-label="Mitteilung löschen">{{ icon("trash", "h-4 w-4") }}</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty px-6 pb-6 text-sm">Noch keine Mitteilung.</p>
+  {% endif %}
+</section>
+{% if can %}
+<form method="post" action="/mieterbereich/mitteilungen{{ '/' ~ editing.id if editing }}" class="card mt-5 p-6" id="neu">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2 class="heading text-lg">{{ "Mitteilung ändern" if editing else "Neue Mitteilung" }}</h2>
+  <div class="form-grid mt-4">
+    <div><label class="field-label" for="house_id">Gilt für</label><select class="input" id="house_id" name="house_id" {{ "required" if user.limited }}>{% if not user.limited %}<option value="">Mieter aller Häuser</option>{% endif %}{% for h in houses if user.edits("objekt", h.id) %}<option value="{{ h.id }}" {{ "selected" if editing and editing.house_id == h.id }}>{{ h.name }}</option>{% endfor %}</select></div>
+    <div><label class="field-label" for="title">Titel</label><input class="input" id="title" name="title" value="{{ editing.title if editing }}" maxlength="{{ subject_max }}" required></div>
+    <div><label class="field-label" for="published_on">Erscheint am</label><input class="input" id="published_on" name="published_on" type="date" value="{{ (editing.published_on if editing else today) | iso }}"></div>
+    <div><label class="field-label" for="expires_on">Gilt bis</label><input class="input" id="expires_on" name="expires_on" type="date" value="{{ editing.expires_on | iso if editing }}"></div>
+    <div class="sm:col-span-2 xl:col-span-4"><label class="field-label" for="notice_body">Text</label><textarea class="input min-h-32" id="notice_body" name="body" maxlength="{{ body_max }}">{{ editing.body if editing }}</textarea></div>
+    <label class="flex items-center gap-2.5 text-sm sm:col-span-2 xl:col-span-4"><input type="checkbox" name="important" value="1" {{ "checked" if editing and editing.important }}>Als wichtig hervorheben</label>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">{{ "Speichern" if editing else "Veröffentlichen" }}</button>
+    {% if editing %}<a class="btn btn-quiet" href="/mieterbereich?tab=mitteilungen">Abbrechen</a>{% endif %}
+  </div>
+</form>
+{% endif %}
+
+{% else %}
+<section class="card mt-5">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Zugänge der Mieter</h2></div>
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Mieter</th><th>Wohnung</th><th>Zugang</th><th class="max-md:hidden">Zuletzt angemeldet</th></tr></thead>
+      <tbody>
+        {% for item in rows %}
+        {% set lease = item.lease %}
+        {% set edit = user.edits("objekt", lease.house_id) %}
+        <tr id="v{{ lease.id }}">
+          <td><span class="font-medium">{{ lease.tenant }}</span>{% if item.state %} <span class="badge badge-off ml-1">{{ item.state }}</span>{% endif %}{% if lease.email %}<span class="block text-xs text-muted">{{ lease.email }}</span>{% endif %}</td>
+          <td><a class="link" {{ place(lease.house_id, lease.unit_id, "?tab=vertrag") }}>{{ lease.unit_label }}</a><span class="block text-xs text-muted">{{ lease.house_name }}</span></td>
+          <td>
+            {% for a in item.users %}
+            <details class="mb-2 last:mb-0">
+              <summary class="cursor-pointer"><span class="font-medium">{{ a.username }}</span> <span class="badge {{ 'badge-ok' if a.active and not a.must_change_password else ('badge-warn' if a.active else 'badge-off') }} ml-1">{{ "gesperrt" if not a.active else ("wartet auf erste Anmeldung" if a.must_change_password else "aktiv") }}</span></summary>
+              {% if edit %}
+              <form method="post" action="/vertraege/{{ lease.id }}/zugang/{{ a.id }}" class="mt-3 grid max-w-md gap-3">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div><label class="field-label" for="pw{{ lease.id }}_{{ a.id }}">Neues Kennwort</label><input class="input" id="pw{{ lease.id }}_{{ a.id }}" name="password" type="password" autocomplete="new-password" minlength="{{ min_length }}" placeholder="unverändert"></div>
+                <label class="flex items-center gap-2.5 text-sm"><input type="checkbox" name="active" value="1" {{ "checked" if a.active }}>Zugang aktiv</label>
+                <div class="flex flex-wrap items-center gap-3">
+                  <button type="submit" class="btn btn-quiet btn-small">Speichern</button>
+                  <button type="submit" class="btn btn-remove btn-small" formaction="/vertraege/{{ lease.id }}/zugang/{{ a.id }}/loeschen" data-frage="Den Zugang {{ a.username }} löschen?" aria-label="Zugang löschen">{{ icon("trash", "h-4 w-4") }}</button>
+                </div>
+              </form>
+              {% endif %}
+            </details>
+            {% endfor %}
+            {% if edit %}
+            <details class="{{ 'mt-2' if item.users }}">
+              <summary class="link cursor-pointer text-sm">{{ "Weiteren Zugang anlegen" if item.users else "Zugang anlegen" }}</summary>
+              <form method="post" action="/vertraege/{{ lease.id }}/zugang" class="mt-3 grid max-w-md gap-3">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div><label class="field-label" for="un{{ lease.id }}">Benutzername</label><input class="input" id="un{{ lease.id }}" name="username" value="{{ lease.email if not item.users }}" maxlength="64" autocomplete="off" required></div>
+                <div><label class="field-label" for="dn{{ lease.id }}">Anzeigename</label><input class="input" id="dn{{ lease.id }}" name="display_name" value="{{ lease.tenant }}" maxlength="120"></div>
+                <div><label class="field-label" for="np{{ lease.id }}">Kennwort für die erste Anmeldung</label><input class="input" id="np{{ lease.id }}" name="password" type="password" autocomplete="new-password" minlength="{{ min_length }}"></div>
+                <div><button type="submit" class="btn btn-primary btn-small">{{ icon("key", "h-4 w-4") }}Anlegen</button></div>
+              </form>
+            </details>
+            {% elif not item.users %}<span class="text-muted">–</span>{% endif %}
+          </td>
+          <td class="whitespace-nowrap text-muted max-md:hidden">{% for a in item.users %}<span class="block">{{ a.last_login_at | ago if a.last_login_at else "noch nie" }}</span>{% else %}–{% endfor %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty px-6 pb-6 text-sm">Kein Mietverhältnis.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

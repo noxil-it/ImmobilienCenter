@@ -42,6 +42,25 @@ def _table(*entries: tuple[str, str]) -> tuple[tuple[re.Pattern, str], ...]:
 
 # Vorgänge mit eigenem Namen: ganzer Pfad -> Text. Was hier nicht steht, benennen NOUNS und ENDINGS.
 ACTIONS = _table(
+    (r"/mein/wohnung", "Mietverhältnis gewählt"),
+    (r"/mein/zaehler/eigene", "Eigenen Zähler angelegt"),
+    (r"/mein/zaehler/eigene/\d+", "Eigenen Zähler geändert"),
+    (r"/mein/zaehler/eigene/\d+/loeschen", "Eigenen Zähler gelöscht"),
+    (r"/mein/zaehler/eigene/\d+/ablesung", "Stand eines eigenen Zählers eingetragen"),
+    (r"/mein/zaehler/eigene/\d+/ablesung/\d+/loeschen", "Stand eines eigenen Zählers gelöscht"),
+    (r"/mein/zaehler/\d+/ablesung", "Zählerstand vom Mieter gemeldet"),
+    (r"/mein/zaehler/\d+/ablesung/\d+/loeschen", "Meldung eines Zählerstands zurückgenommen"),
+    (r"/mein/nachrichten", "Nachricht an die Verwaltung geschrieben"),
+    (r"/mein/nachrichten/\d+", "Nachricht an die Verwaltung geschrieben"),
+    (r"/mieterbereich/nachrichten", "Nachricht an einen Mieter geschrieben"),
+    (r"/mieterbereich/nachrichten/\d+", "Einem Mieter geantwortet"),
+    (r"/mieterbereich/nachrichten/\d+/status", "Anliegen eines Mieters erledigt oder wieder geöffnet"),
+    (r"/mieterbereich/mitteilungen", "Mitteilung an Mieter veröffentlicht"),
+    (r"/mieterbereich/mitteilungen/\d+", "Mitteilung an Mieter geändert"),
+    (r"/mieterbereich/mitteilungen/\d+/loeschen", "Mitteilung an Mieter gelöscht"),
+    (r"/vertraege/\d+/zugang", "Zugang für einen Mieter angelegt"),
+    (r"/vertraege/\d+/zugang/\d+", "Zugang eines Mieters geändert"),
+    (r"/vertraege/\d+/zugang/\d+/loeschen", "Zugang eines Mieters gelöscht"),
     (r"/konto/kennwort", "Kennwort geändert"),
     (r"/konto/farbmodus", "Farbmodus gewählt"),
     (r"/buchungen/mieten/nicht-gezahlt", "Miete als nicht gezahlt gekennzeichnet"),
@@ -227,10 +246,14 @@ def _json_details(body: bytes, complete: bool) -> str:
     return "; ".join([*lists, *([f"Felder: {', '.join(names)}"] if names else [])])
 
 
+# Eigene Zähler eines Mieters gehören ihm: Das Protokoll hält fest, dass etwas eingetragen wurde, nicht was
+PRIVATE_PATH = re.compile(r"/mein/zaehler/eigene(/.*)?")
+
+
 def details(path: str, content_type: str, body: bytes, size: int) -> str:
     """Die übermittelten Felder als „name=wert; name=wert“, gekürzt, ohne Kennwörter und technische Felder."""
     kind = content_type.split(";")[0].strip().lower()
-    if SECRET_PATH.search(path):
+    if SECRET_PATH.search(path) or PRIVATE_PATH.fullmatch(path.rstrip("/")):
         return ""
     if kind == "multipart/form-data":
         return "Datei-Upload"

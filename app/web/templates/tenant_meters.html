@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Zähler{% endblock %}
+{# Kachel eines Zählers: letzter Stand, Verbrauch im Jahr, darunter gleich das Feld für den neuen Stand #}
+{% macro tile(m, action) %}
+<div class="card flex flex-col p-6">
+  <div class="flex items-start justify-between gap-3">
+    <div class="min-w-0">
+      <h3 class="heading truncate text-lg"><a class="row-link" href="{{ m.href }}">{{ m.title }}</a></h3>
+      <p class="mt-1 truncate text-sm text-muted">{{ meter_kinds[m.kind][0] }}{% if m.number %} · Nr. {{ m.number }}{% endif %}</p>
+    </div>
+    {% if m.gone %}<span class="badge badge-off">ausgebaut</span>{% elif m.own %}<span class="badge badge-off">eigener</span>{% endif %}
+  </div>
+  <p class="kpi-value mt-5">{{ m.last.value | stand if m.last else "–" }}{% if m.last and m.unit %} <span class="text-lg font-medium text-muted">{{ m.unit }}</span>{% endif %}</p>
+  <p class="mt-2 text-sm text-muted">{% if m.last %}abgelesen am {{ m.last.read_on | day }}{% if m.per_year is not none %} · ≈ {{ m.per_year | num(0) }} {{ m.unit }} im Jahr{% endif %}{% else %}noch kein Stand{% endif %}</p>
+  {% if m.open %}
+  <form method="post" action="{{ action }}" class="mt-auto grid grid-cols-2 gap-3 pt-5">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="zurueck" value="1">
+    <div><label class="field-label" for="d{{ 'e' if m.own }}{{ m.id }}">Datum</label><input class="input" id="d{{ 'e' if m.own }}{{ m.id }}" name="read_on" type="date" value="{{ today | iso }}" max="{{ today | iso }}" required></div>
+    <div><label class="field-label" for="v{{ 'e' if m.own }}{{ m.id }}">Neuer Stand{% if m.unit %} in {{ m.unit }}{% endif %}</label><input class="input" id="v{{ 'e' if m.own }}{{ m.id }}" name="value" inputmode="decimal" autocomplete="off" required></div>
+    <button type="submit" class="btn btn-quiet col-span-2">{{ "Eintragen" if m.own else "Stand melden" }}</button>
+  </form>
+  {% endif %}
+</div>
+{% endmacro %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">Zähler</h1>
+    <p class="page-sub">{{ lease.house_name }} · {{ lease.unit_label }} · {{ unit_meters | length }} {{ "Zähler" }} der Wohnung{% if own_meters %} · {{ own_meters | length }} eigene{% endif %}</p>
+  </div>
+  <a class="btn btn-quiet" href="/mein/nachrichten?thema=zaehler#neu">Frage zu einem Zähler</a>
+</header>
+
+<h2 class="heading mt-8 text-lg">Zähler der Wohnung</h2>
+{% if unit_meters %}
+<section class="mt-4 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+  {% for m in unit_meters %}{{ tile(m, "/mein/zaehler/" ~ m.id ~ "/ablesung") }}{% endfor %}
+</section>
+{% else %}
+<section class="card mt-4 p-6"><p class="empty text-sm">Für Ihre Wohnung ist kein Zähler hinterlegt.</p></section>
+{% endif %}
+
+<h2 class="heading mt-10 text-lg">Eigene Zähler</h2>
+<section class="mt-4 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+  {% for m in own_meters %}{{ tile(m, "/mein/zaehler/eigene/" ~ m.id ~ "/ablesung") }}{% endfor %}
+  <form method="post" action="/mein/zaehler/eigene" class="card flex flex-col p-6" id="eigener">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h3 class="heading text-lg">Zähler hinzufügen</h3>
+    <p class="mt-1 text-sm text-muted">Nur für Sie, etwa Strom oder Gas beim Versorger.</p>
+    <div class="mt-4 grid grid-cols-2 gap-3">
+      <div><label class="field-label" for="own_kind">Art</label><select class="input" id="own_kind" name="kind">{% for key, entry in meter_kinds.items() %}<option value="{{ key }}" {{ "selected" if key == "strom" }}>{{ entry[0] }}</option>{% endfor %}</select></div>
+      <div><label class="field-label" for="own_number">Zählernummer</label><input class="input" id="own_number" name="number" maxlength="60" autocomplete="off"></div>
+      <div class="col-span-2"><label class="field-label" for="own_label">Bezeichnung</label><input class="input" id="own_label" name="label" maxlength="80" placeholder="Wohnung, Keller, Wallbox"></div>
+    </div>
+    <div class="mt-auto pt-5"><button type="submit" class="btn btn-primary w-full">{{ icon("plus", "h-4 w-4") }}Hinzufügen</button></div>
+  </form>
+</section>
+{% endblock %}

@@ -3,6 +3,7 @@
 import json
 import re
 import time
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -16,8 +17,8 @@ from jinja2 import pass_context
 from markupsafe import Markup
 from pydantic import BeforeValidator
 
-from app import access, docs, estate, fmt, hints, ledger, nk, shares, works
-from app.auth.deps import require
+from app import access, docs, estate, fmt, hints, ledger, nk, portal, shares, works
+from app.auth.deps import Forbidden, PasswordChangeRequired, current_session, require
 from app.auth.service import ROLE_LABELS, ROLES, Session
 from shared import match
 
@@ -133,6 +134,7 @@ env.globals.update({"doc_href": _doc_href, "place": _place, "module_labels": acc
 NAV = (
     ("Verwaltung", (("overview", "/", "Übersicht", "leser", None), ("houses", "/haeuser", "Häuser", "leser", "objekt"),
                     ("units", "/wohnungen", "Wohnungen & Mieter", "leser", "objekt"),
+                    ("portal", "/mieterbereich", "Mieterbereich", "leser", "objekt"),
                     ("meters", "/zaehler", "Zähler", "leser", "zaehler"),
                     ("bookings", "/buchungen", "Buchungen", "leser", "buchungen"),
                     ("works", "/instandhaltung", "Instandhaltung", "leser", "instandhaltung"),
@@ -142,6 +144,17 @@ NAV = (
                ("shares", "/speicherorte", "Speicherorte", "admin", None))),
     ("System", (("settings", "/einstellungen", "Einstellungen", "admin", None),)),
 )
+
+
+# Seitenleiste eines Mieters: (Schlüssel, Adresse, Beschriftung). Mehr als den Mieter-Bereich gibt es für ihn nicht.
+TENANT_NAV = (("Meine Wohnung", (("t-home", "/mein", "Übersicht"), ("t-nk", "/mein/abrechnungen", "Nebenkosten"),
+                                 ("t-meters", "/mein/zaehler", "Zähler"), ("t-lease", "/mein/vertrag", "Vertrag & Miete"))),
+              ("Kontakt", (("t-messages", "/mein/nachrichten", "Nachrichten"),
+                           ("t-notices", "/mein/mitteilungen", "Mitteilungen"))))
+# Symbol eines Punkts der Seitenleiste, wo es nicht wie der Schlüssel heißt
+NAV_ICONS = {"t-home": "overview", "t-nk": "nk", "t-meters": "meters", "t-lease": "documents", "t-messages": "messages",
+             "t-notices": "bell", "portal": "messages"}
+LEASE_COOKIE = "ic_lease"  # das gewählte Mietverhältnis eines Zugangs, der zu mehreren gehört
 
 
 # Druck (?druck=1): Listen, die sonst blättern, kommen vollständig aufs Papier, bis zu dieser Zeilenzahl
@@ -170,7 +183,49 @@ def need(role: str):
     return dependency
 
 
+@dataclass(frozen=True)
+class TenantSession:
+    """Die Sitzung eines Mieters mit dem Mietverhältnis, das er gerade ansieht (lease), und allen seines Zugangs."""
+
+    session: Session
+    lease: object
+    leases: list
+
+    @property
+    def user(self):
+        return self.session.user
+
+    @property
+    def csrf_token(self) -> str:
+        return self.session.csrf_token
+
+
+def need_tenant():
+    """Abhängigkeit jeder Seite des Mieter-Bereichs: das Konto eines Mieters mit seinem Mietverhältnis. Alle anderen
+    Konten bekommen 403, ein Zugang ohne Mietverhältnis ebenso. Jede Nummer im Pfad muss zum Mietverhältnis gehören
+    (portal.check_paths), sonst 404."""
+
+    async def dependency(request: Request, session: Session = Depends(current_session)) -> TenantSession:
+        if session.user.must_change_password:
+            raise PasswordChangeRequired
+        if not session.user.tenant:
+            raise Forbidden
+        async with request.app.state.engine.connect() as conn:
+            leases = await portal.leases(conn, session.user.id)
+            if not leases:
+                raise Forbidden("Zu Ihrem Zugang gehört kein Mietverhältnis. Bitte wenden Sie sich an Ihre Verwaltung.")
+            chosen = request.cookies.get(LEASE_COOKIE, "")
+            lease = next((item for item in leases if str(item.id) == chosen), leases[0])
+            await portal.check_paths(conn, lease, request.path_params)
+        request.state.tenant = TenantSession(session, lease, leases)
+        return request.state.tenant
+
+    dependency.house_check = "mieter"  # tests/test_haeuser_rechte.py: wie need(), mit eigener Prüfung der Nummern
+    return dependency
+
+
 Reader = Annotated[Session, Depends(need("leser"))]
+Tenant = Annotated[TenantSession, Depends(need_tenant())]
 Manager = Annotated[Session, Depends(need("verwalter"))]
 Admin = Annotated[Session, Depends(need("admin"))]
 
@@ -186,7 +241,19 @@ async def render(request: Request, name: str, context: dict | None = None, *, se
         except ValueError:
             flash = None
     nav_groups, counts = [], None
-    if session is not None:
+    if isinstance(session, TenantSession):
+        session = session.session
+    tenant = getattr(request.state, "tenant", None) if session is not None and session.user.tenant else None
+    if session is not None and session.user.tenant:
+        # ein Mieter sieht nur seinen Bereich; die Zahlen gibt es, sobald sein Mietverhältnis feststeht
+        nav_groups = [] if session.user.must_change_password else list(TENANT_NAV)
+        if tenant is not None:
+            try:
+                async with request.app.state.engine.connect() as conn:
+                    counts = await portal.tenant_counts(conn, tenant.lease, date.today())
+            except Exception:  # noqa: BLE001 - die Seite steht auch ohne die Zahlen
+                counts = None
+    elif session is not None:
         for label, entries in NAV:
             shown = [(key, href, title) for key, href, title, role, module in entries
                      if session.user.has(role) and (module is None or session.user.can(module))]
@@ -202,6 +269,7 @@ async def render(request: Request, name: str, context: dict | None = None, *, se
         "flash": flash, "user": session.user if session else None,
         "csrf_token": session.csrf_token if session else "",
         "theme_pref": session.user.theme if session else "", "nav_groups": nav_groups, "nav": counts,
+        "nav_icons": NAV_ICONS, "is_tenant": bool(session and session.user.tenant), "tenant": tenant,
         "today": date.today(),
         **(context or {}),
     }

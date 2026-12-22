@@ -140,6 +140,7 @@
       {% if lease.legal_ref %}<span class="badge badge-bad">Rechtsstreit</span>{% endif %}
       {% if running and lease.end_on %}<span class="badge badge-warn">{{ "gekündigt" if lease.terminated_on else "endet" }} zum {{ lease.end_on | day }}</span>
       {% else %}<span class="badge {{ 'badge-ok' if running else 'badge-off' }}">{{ "laufend" if running else ("künftig" if lease.start_on > today else "beendet") }}</span>{% endif %}
+      {% if can and not lease.start_unknown %}<a class="btn btn-quiet btn-small" href="/mieterbereich?tab=zugaenge&haus={{ unit.house_id }}#v{{ lease.id }}">Mieterzugang</a>{% endif %}
       {% if can %}<a class="btn btn-quiet btn-small" href="/vertraege/{{ lease.id }}/bearbeiten">Bearbeiten</a>{% endif %}
     </div>
   </div>

@@ -30,7 +30,8 @@ async def page(request: Request, session: Admin, tab: str = "stammdaten"):
         users = (await conn.execute(text(
             "SELECT u.id, u.username, u.display_name, u.email, u.role, u.active, u.last_login_at, u.all_houses, "
             "ARRAY(SELECT DISTINCT h.house_id FROM user_houses h WHERE h.user_id = u.id) AS houses "
-            "FROM users u ORDER BY u.username, u.id"))).all()
+            # Zugänge von Mietern stehen im Mieterbereich bei ihrem Mietverhältnis, nicht hier
+            "FROM users u WHERE u.role <> 'mieter' ORDER BY u.username, u.id"))).all()
         houses = (await conn.execute(text("SELECT id, name FROM houses ORDER BY name, id"))).all()
         stored = (await conn.execute(text("SELECT user_id, house_id, module, write FROM user_houses"))).all()
     # Benutzer -> Haus -> Modul -> Stufe ("" kein Recht, "r" lesen, "w" bearbeiten); die Rolle Leser reicht bis "r"
@@ -72,7 +73,7 @@ async def user_create(request: Request, session: Admin):
         async with request.app.state.engine.begin() as conn:
             await create_user(conn, username=str(form.get("username") or ""),
                               display_name=str(form.get("display_name") or ""), email=str(form.get("email") or ""),
-                              role=str(form.get("role") or "leser"), password=str(form.get("password") or ""),
+                              role=_staff_role(form.get("role") or "leser"), password=str(form.get("password") or ""),
                               must_change_password=True, settings=request.app.state.settings)
     except ValueError as exc:
         return redirect("/einstellungen?tab=benutzer", error=str(exc))
@@ -97,10 +98,12 @@ async def user_update(request: Request, session: Admin, user_id: int):
                                        {"id": user_id})).first()
             if last:
                 return redirect("/einstellungen?tab=benutzer", error=LAST_ADMIN_MESSAGE)
-        await conn.execute(text(
+        changed = await conn.execute(text(
             "UPDATE users SET role = :role, active = :active, display_name = coalesce(nullif(:name, ''), display_name) "
-            "WHERE id = :id"), {"role": role, "active": active, "name": str(form.get("display_name") or "").strip(),
-                                "id": user_id})
+            "WHERE id = :id AND role <> 'mieter'"),
+            {"role": role, "active": active, "name": str(form.get("display_name") or "").strip(), "id": user_id})
+        if not changed.rowcount:
+            raise HTTPException(404, "Diesen Benutzer gibt es nicht.")
         if password:
             await set_password(conn, user_id, password, True)
         if password or not active:
@@ -123,8 +126,9 @@ async def user_houses(request: Request, session: Admin, user_id: int):
         if prefix == "r" and number.isdigit() and module in access.MODULES and value in ("r", "w"):
             wanted[int(number), module] = value == "w"
     async with request.app.state.engine.begin() as conn:
-        found = (await conn.execute(text("UPDATE users SET all_houses = :all WHERE id = :id RETURNING username, role"),
-                                    {"all": everything, "id": user_id})).one_or_none()
+        found = (await conn.execute(text(
+            "UPDATE users SET all_houses = :all WHERE id = :id AND role <> 'mieter' RETURNING username, role"),
+            {"all": everything, "id": user_id})).one_or_none()
         if found is None:
             raise HTTPException(404, "Diesen Benutzer gibt es nicht.")
         await conn.execute(text("DELETE FROM user_houses WHERE user_id = :id"), {"id": user_id})
@@ -139,6 +143,12 @@ async def user_houses(request: Request, session: Admin, user_id: int):
         [("Benutzer", found.username),
          *(("Häuser", part) for part in (["alle"] if everything else (_rights_text(names, rows) or ["keins"])))])
     return redirect("/einstellungen?tab=benutzer", ok="Die Häuser des Benutzers sind gespeichert.")
+
+
+def _staff_role(value) -> str:
+    """Rolle aus dem Formular. Hier entstehen nur Konten der Verwaltung: Der Zugang eines Mieters gehört zu einem
+    Mietverhältnis und wird dort angelegt (app/portal.py); alles Unbekannte lehnt create_user ab."""
+    return str(value) if str(value) in ROLES else ""
 
 
 def _rights_text(names: dict, rows: list[dict]) -> list[str]:
@@ -163,5 +173,7 @@ async def user_delete(request: Request, session: Admin, user_id: int):
                                    {"id": user_id})).first()
         if last:
             return redirect("/einstellungen?tab=benutzer", error=LAST_ADMIN_MESSAGE)
-        await conn.execute(text("DELETE FROM users WHERE id = :id"), {"id": user_id})
+        gone = await conn.execute(text("DELETE FROM users WHERE id = :id AND role <> 'mieter'"), {"id": user_id})
+        if not gone.rowcount:  # auch die Zugänge der Mieter: Sie gehören zum Mieterbereich
+            raise HTTPException(404, "Diesen Benutzer gibt es nicht.")
     return redirect("/einstellungen?tab=benutzer", ok="Der Benutzer ist gelöscht.")

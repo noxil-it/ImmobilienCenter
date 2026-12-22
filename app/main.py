@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from starlette.exceptions import HTTPException
 
-from app import rents
+from app import access, rents
 from app.audit import AuditMiddleware
 from app.auth.deps import SESSION_COOKIE, Forbidden, NotAuthenticated, PasswordChangeRequired, current_session
 from app.auth.service import LoginThrottle, ensure_first_admin
@@ -34,8 +34,10 @@ from app.web.import_pages import router as import_router
 from app.web.meter_pages import router as meter_router
 from app.web.nk_pages import router as nk_router
 from app.web.overview_pages import router as overview_router
+from app.web.portal_pages import router as portal_router
 from app.web.settings_pages import router as settings_router
 from app.web.share_pages import router as share_router
+from app.web.tenant_pages import router as tenant_router
 from app.web.work_pages import router as work_router
 from shared import smb
 from shared.secretbox import SecretBox
@@ -163,6 +165,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def forbidden(request: Request, exc: Forbidden):
         if _wants_json(request):
             return JSONResponse({"detail": exc.message}, status_code=403)
+        session = getattr(request.state, "session", None)
+        if (session is not None and session.user.tenant and request.method == "GET"
+                and not request.url.path.startswith(access.TENANT_AREA)):
+            # ein Mieter auf einer Seite der Verwaltung (auch „/“ nach der Anmeldung): zurück in seinen Bereich
+            return RedirectResponse(access.TENANT_AREA, status_code=303)
         return await render(request, "error.html", {"title": "Kein Zugriff", "message": exc.message},
                             session=getattr(request.state, "session", None), status_code=403)
 
@@ -249,7 +256,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse(answer, status_code=200 if db_ok else 503)
 
     for router in (auth_router, overview_router, estate_router, import_router, claim_router, booking_router, nk_router, doc_router,
-                   share_router, settings_router, audit_router, meter_router, work_router):
+                   share_router, settings_router, audit_router, meter_router, work_router, portal_router,
+                   tenant_router):
         app.include_router(router)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

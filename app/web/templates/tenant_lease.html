@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Vertrag &amp; Miete{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">Vertrag &amp; Miete</h1>
+    <p class="page-sub">{{ lease.house_name }} · {{ lease.unit_label }}{% if not lease.start_unknown %} · seit {{ lease.start_on | day }}{% endif %}</p>
+  </div>
+  <div class="flex flex-wrap items-center gap-3">
+    {% if lease.end_on %}<span class="badge {{ 'badge-off' if lease.end_on < today else 'badge-warn' }}">{{ "beendet zum" if lease.end_on < today else "endet zum" }} {{ lease.end_on | day }}</span>{% elif running %}<span class="badge badge-ok">laufend</span>{% endif %}
+    <a class="btn btn-quiet" href="/mein/nachrichten?thema=vertrag#neu">Änderung mitteilen</a>
+  </div>
+</header>
+
+<section class="mt-6 grid gap-5 xl:grid-cols-3">
+  <div class="card p-6">
+    <h2 class="heading text-lg">Miete</h2>
+    {% if rent %}
+    <dl class="facts mt-3">
+      <div><dt>Kaltmiete</dt><dd>{{ rent.cold | eur2 }}{% if rent.extra %}<span class="block text-xs text-muted">davon {{ rent.extra_label or "weiterer Bestandteil" }} {{ rent.extra | eur2 }}</span>{% endif %}</dd></div>
+      <div><dt>Nebenkosten-Vorauszahlung</dt><dd>{{ rent.nk | eur2 }}</dd></div>
+      <div><dt>Heizkosten-Vorauszahlung</dt><dd>{{ rent.heat | eur2 }}</dd></div>
+      <div><dt>Gesamtmiete</dt><dd class="font-semibold">{{ rent.total | eur2 }}</dd></div>
+      <div><dt>Fällig</dt><dd>am {{ lease.pay_day }}. des Monats</dd></div>
+      <div><dt>Gültig seit</dt><dd>{{ rent.valid_from | day }}</dd></div>
+    </dl>
+    {% else %}<p class="empty mt-5 text-sm">Noch keine Miete hinterlegt.</p>{% endif %}
+  </div>
+  <div class="card p-6">
+    <h2 class="heading text-lg">Mietverhältnis</h2>
+    <dl class="facts mt-3">
+      <div><dt>Mieter</dt><dd>{{ lease.tenant }}</dd></div>
+      {% if persons %}<div><dt>Personen</dt><dd>{% for p in persons %}{{ p.name }}{% if not p.party %} <span class="text-xs font-normal text-muted">(im Haushalt)</span>{% endif %}{{ ", " if not loop.last }}{% endfor %}</dd></div>
+      {% else %}<div><dt>Personen im Haushalt</dt><dd>{{ lease.persons }}</dd></div>{% endif %}
+      <div><dt>Mietbeginn</dt><dd>{{ "–" if lease.start_unknown else lease.start_on | day }}</dd></div>
+      <div><dt>Mietdauer</dt><dd>{{ "–" if lease.start_unknown else duration(lease.start_on, lease.end_on) }}</dd></div>
+      <div><dt>Mietart</dt><dd>{{ rent_types[lease.rent_type] }}</dd></div>
+      <div><dt>Kündigungsfrist</dt><dd>{{ lease.notice_months }} {{ "Monat" if lease.notice_months == 1 else "Monate" }}</dd></div>
+      <div><dt>Kaution</dt><dd>{{ lease.deposit | eur2 if lease.deposit is not none else "–" }}{% if lease.deposit_kind %} · {{ deposit_kinds[lease.deposit_kind] }}{% endif %}</dd></div>
+    </dl>
+  </div>
+  <div class="card p-6">
+    <h2 class="heading text-lg">Wohnung</h2>
+    <dl class="facts mt-3">
+      <div><dt>Haus</dt><dd>{{ lease.house_name }}</dd></div>
+      <div><dt>Anschrift</dt><dd>{{ lease.street }}{{ ", " if lease.street }}{{ lease.zip }} {{ lease.city }}</dd></div>
+      <div><dt>{{ unit_kinds[lease.unit_kind] }}</dt><dd>{{ lease.unit_label }}{% if lease.position %} · {{ lease.position }}{% endif %}</dd></div>
+      <div><dt>Fläche</dt><dd>{{ lease.area | area }}</dd></div>
+      {% if lease.rooms %}<div><dt>Zimmer</dt><dd>{{ lease.rooms | num(1) | replace(",0", "") }}</dd></div>{% endif %}
+      <div><dt>Hinterlegter Kontakt</dt><dd>{{ lease.phone or "–" }}{% if lease.email %} · {{ lease.email }}{% endif %}</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="mt-5 grid gap-5 xl:grid-cols-3">
+  <div class="card xl:col-span-2">
+    <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Miete im Verlauf</h2></div>
+    {% if terms %}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Gültig ab</th><th class="num">Kaltmiete</th><th class="num">Nebenkosten</th><th class="num">Heizung</th><th class="num">Gesamt</th></tr></thead>
+        <tbody>
+          {% for term in terms %}
+          <tr><td class="whitespace-nowrap">{{ term.valid_from | day }}</td><td class="num">{{ term.cold | eur2 }}</td><td class="num">{{ term.nk | eur2 }}</td><td class="num">{{ term.heat | eur2 }}</td><td class="num font-semibold">{{ term.total | eur2 }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}<p class="empty px-6 pb-6 text-sm">Noch keine Miete hinterlegt.</p>{% endif %}
+  </div>
+  <div class="card p-6">
+    <h2 class="heading text-lg">Offene Posten</h2>
+    {% if claims %}
+    <dl class="facts mt-3">
+      {% for c in claims %}<div><dt>{{ c.kind }}{% if c.period %} {{ c.period.year }}{% endif %}{% if c.due_on %}<span class="block text-xs">fällig {{ c.due_on | day }}</span>{% endif %}</dt><dd><span class="loss">{{ c.rest | eur2 }}</span>{% if c.rest != c.amount %}<span class="block text-xs font-normal text-muted">von {{ c.amount | eur2 }}</span>{% endif %}</dd></div>{% endfor %}
+    </dl>
+    {% else %}<p class="empty empty-done mt-5 text-sm">Nichts offen.</p>{% endif %}
+  </div>
+</section>
+{% endblock %}

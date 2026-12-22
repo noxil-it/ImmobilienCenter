@@ -1723,6 +1723,26 @@
   .form-actions {
     @apply mt-6 flex flex-wrap items-center gap-3;
   }
+  /* Verlauf eines Anliegens (Mieterbereich): die eigenen Nachrichten rechts, die der anderen Seite links */
+  .talk {
+    @apply flex flex-col gap-4;
+  }
+  .talk-row {
+    @apply flex;
+  }
+  .talk-mine {
+    @apply justify-end;
+  }
+  .talk-bubble {
+    @apply max-w-[min(46rem,88%)] rounded-2xl rounded-bl-md border border-line px-4 py-3;
+  }
+  .talk-mine .talk-bubble {
+    @apply rounded-bl-2xl rounded-br-md border-transparent;
+    background: var(--ic-accent-surface);
+  }
+  .talk-meta {
+    @apply mb-1 text-xs text-muted;
+  }
 }
 
 /* Leiste unten auf Handybreite: die fünf wichtigsten Ziele. Sie bleibt beim Seitenwechsel stehen. */

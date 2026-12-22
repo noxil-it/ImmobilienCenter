@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}{{ meter.title }}{% endblock %}
+{% block content %}
+{% set base = meter.href %}
+<header class="page-head">
+  <div>
+    <p class="text-sm text-muted"><a class="link" href="/mein/zaehler">Zähler</a> › {{ "Eigene Zähler" if meter.own else "Zähler der Wohnung" }}</p>
+    <h1 class="page-title mt-2">{{ meter.title }}</h1>
+    <p class="page-sub">{{ meter_kinds[meter.kind][0] }}{% if meter.unit %} in {{ meter.unit }}{% endif %}{% if meter.number %} · Nr. {{ meter.number }}{% endif %}{% if meter.removed_on %} · ausgebaut {{ meter.removed_on | day }}{% endif %}{% if meter.final is not none %} · Ausbaustand {{ meter.final | stand }}{% endif %}{% if meter.initial is not none %} · Einbaustand {{ meter.initial | stand }}{% endif %}</p>
+  </div>
+  <div class="flex flex-wrap items-center gap-3">
+    {% if meter.gone %}<span class="badge badge-off">ausgebaut</span>{% elif meter.own %}<span class="badge badge-off">eigener Zähler</span>{% endif %}
+  </div>
+</header>
+
+<section class="mt-6 grid gap-5 sm:grid-cols-3" aria-label="Kennzahlen">
+  <div class="card kpi">
+    <p class="label-quiet">Letzter Stand</p>
+    <p class="kpi-value">{{ meter.last.value | stand if meter.last else "–" }}{% if meter.last and meter.unit %} <span class="text-lg font-medium text-muted">{{ meter.unit }}</span>{% endif %}</p>
+    <p class="kpi-note">{{ "abgelesen am " ~ (meter.last.read_on | day) if meter.last else "noch kein Stand" }}</p>
+  </div>
+  <div class="card kpi">
+    <p class="label-quiet">Verbrauch</p>
+    <p class="kpi-value">{{ meter.used | stand if meter.used is not none else "–" }}{% if meter.used is not none and meter.unit %} <span class="text-lg font-medium text-muted">{{ meter.unit }}</span>{% endif %}</p>
+    <p class="kpi-note">{% if meter.rows | length > 1 %}seit {{ meter.rows[-1].read_on | day }}{% else %}ab der zweiten Ablesung{% endif %}</p>
+  </div>
+  <div class="card kpi">
+    <p class="label-quiet">Im Jahr</p>
+    <p class="kpi-value">{% if meter.per_year is not none %}≈ {{ meter.per_year | num(0) }}{% if meter.unit %} <span class="text-lg font-medium text-muted">{{ meter.unit }}</span>{% endif %}{% else %}–{% endif %}</p>
+    <p class="kpi-note">hochgerechnet aus Ihren Ablesungen</p>
+  </div>
+</section>
+
+{% if meter.open %}
+<form method="post" action="{{ base }}/ablesung" class="card mt-5 p-6" id="ablesung">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2 class="heading text-lg">{{ "Stand eintragen" if meter.own else "Stand melden" }}</h2>
+  <div class="form-grid mt-4">
+    <div><label class="field-label" for="read_on">Datum</label><input class="input" id="read_on" name="read_on" type="date" value="{{ today | iso }}" max="{{ today | iso }}" required></div>
+    <div><label class="field-label" for="value">Stand{% if meter.unit %} in {{ meter.unit }}{% endif %}</label><input class="input" id="value" name="value" inputmode="decimal" autocomplete="off" required></div>
+    <div class="sm:col-span-2"><label class="field-label" for="note">Notiz</label><input class="input" id="note" name="note" maxlength="200"></div>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">{{ "Eintragen" if meter.own else "Melden" }}</button>
+    {% if not meter.own %}<span class="text-sm text-muted">Höchstens {{ back_days }} Tage zurück. Zurücknehmen lässt sich eine Meldung {{ undo_days }} Tage lang.</span>{% endif %}
+  </div>
+</form>
+{% endif %}
+
+<section class="card mt-5">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Ablesungen</h2></div>
+  {% if meter.rows %}
+  <div class="table-wrap">
+    <table class="data-table [&_td]:align-middle">
+      <thead><tr><th>Datum</th><th class="num">Stand</th><th class="num">Verbrauch</th><th class="num max-md:hidden">Tage</th><th class="max-md:hidden">Ø am Tag</th><th><span class="sr-only">Zurücknehmen</span></th></tr></thead>
+      <tbody>
+        {% for r in meter.rows %}
+        <tr>
+          <td class="whitespace-nowrap">{{ r.read_on | day }}{% if r.by_tenant and not meter.own %} <span class="badge badge-off ml-1">von Ihnen gemeldet</span>{% endif %}{% if r.note %}<span class="block text-xs whitespace-normal text-muted">{{ r.note }}</span>{% endif %}</td>
+          <td class="num font-medium">{{ r.value | stand }}</td>
+          <td class="num {{ 'text-danger' if r.used is not none and r.used < 0 }}">{{ r.used | stand }}</td>
+          <td class="num max-md:hidden">{{ r.days | num if r.days is not none else "–" }}</td>
+          <td class="max-md:hidden">{% if r.per_day is not none %}<span class="flex items-center gap-3"><span class="w-16 text-right tabular-nums">{{ r.per_day | num(2) }}</span><span class="meter w-28" aria-hidden="true"><span style="width: {{ ((100 * r.per_day / meter.peak) | round | int) if meter.peak else 0 }}%"></span></span></span>{% else %}–{% endif %}</td>
+          <td class="w-px">
+            {% if r.mine %}
+            <form method="post" action="{{ base }}/ablesung/{{ r.id }}/loeschen" class="flex justify-end">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="btn btn-remove btn-small" data-frage="Den Stand vom {{ r.read_on | day }} {{ 'löschen' if meter.own else 'zurücknehmen' }}?" aria-label="Stand {{ 'löschen' if meter.own else 'zurücknehmen' }}">{{ icon("trash", "h-4 w-4") }}</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty px-6 pb-6 text-sm">Noch keine Ablesung.</p>
+  {% endif %}
+</section>
+
+{% if meter.own %}
+<details class="card mt-5" id="bearbeiten">
+  <summary class="cursor-pointer px-6 py-5"><span class="heading text-lg">Zähler bearbeiten</span></summary>
+  <form method="post" action="{{ base }}" class="px-6 pb-6">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="form-grid">
+      <div><label class="field-label" for="kind">Art</label><select class="input" id="kind" name="kind">{% for key, entry in meter_kinds.items() %}<option value="{{ key }}" {{ "selected" if key == meter.kind }}>{{ entry[0] }}</option>{% endfor %}</select></div>
+      <div><label class="field-label" for="label">Bezeichnung</label><input class="input" id="label" name="label" value="{{ meter.label }}" maxlength="80"></div>
+      <div><label class="field-label" for="number">Zählernummer</label><input class="input" id="number" name="number" value="{{ meter.number }}" maxlength="60" autocomplete="off"></div>
+      <div><label class="field-label" for="unit">Einheit</label><input class="input" id="unit" name="unit" value="{{ meter.unit }}" maxlength="12"></div>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Speichern</button>
+      <button type="submit" class="btn btn-quiet" formaction="{{ base }}/loeschen" data-frage="Den Zähler mit allen Ständen löschen?">Zähler löschen</button>
+    </div>
+  </form>
+</details>
+{% endif %}
+{% endblock %}

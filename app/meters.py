@@ -484,10 +484,11 @@ async def due(conn: AsyncConnection, today: date, *, scope: Scope, days: int = C
 
 async def readings(conn: AsyncConnection, meter_id: int, *, scope: Scope) -> list:
     """Verlauf eines Zählers, die neueste Ablesung zuerst: mit Verbrauch (used) und Tagen (days) seit der vorigen.
-    Der Beleg einer Ablesung (document_id, document_name) kommt nur mit, wenn der Benutzer ihn sehen darf."""
+    Der Beleg einer Ablesung (document_id, document_name) kommt nur mit, wenn der Benutzer ihn sehen darf.
+    by_tenant: Den Stand hat ein Mieter im Mieter-Bereich gemeldet."""
     params = {"m": meter_id}
     return (await conn.execute(text(f"""
-        SELECT r.id, r.meter_id, r.read_on, r.value, r.note, d.id AS document_id, d.name AS document_name,
+        SELECT r.id, r.meter_id, r.read_on, r.value, r.note, r.by_tenant, d.id AS document_id, d.name AS document_name,
                d.house_id AS document_house_id, r.value - lag(r.value) OVER w AS used, r.read_on - lag(r.read_on) OVER w AS days
         FROM meter_readings r LEFT JOIN documents d ON d.id = r.document_id AND {scope.where("d.house_id", params)}
         WHERE r.meter_id = :m WINDOW w AS (ORDER BY r.read_on, r.id) ORDER BY r.read_on DESC, r.id DESC"""),
@@ -591,7 +592,8 @@ async def _write(conn: AsyncConnection, meter_id: int, read_on: date, value: Dec
     return (await conn.execute(text(
         "INSERT INTO meter_readings (meter_id, read_on, value, note, document_id, created_by) "
         "VALUES (:m, :d, :value, :note, :doc, :user) ON CONFLICT (meter_id, read_on) DO UPDATE SET "
-        "value = excluded.value, note = excluded.note, "
+        # überschreibt die Verwaltung die Meldung eines Mieters, gilt der Stand als ihrer (by_tenant fällt weg)
+        "value = excluded.value, note = excluded.note, by_tenant = false, "
         "document_id = coalesce(excluded.document_id, meter_readings.document_id) RETURNING id"),
         {"m": meter_id, "d": read_on, "value": value, "note": note.strip()[:200], "doc": document_id,
          "user": user_id})).scalar_one()
@@ -614,7 +616,7 @@ async def save_reading(conn: AsyncConnection, meter_id: int, read_on: date | Non
     if clash:
         raise Invalid(f"Für den {fmt.day(read_on)} gibt es schon eine Ablesung.")
     changed = (await conn.execute(text(
-        "UPDATE meter_readings SET read_on = :d, value = :value, note = :note, "
+        "UPDATE meter_readings SET read_on = :d, value = :value, note = :note, by_tenant = false, "
         "document_id = coalesce(:doc, document_id) WHERE id = :id AND meter_id = :m RETURNING id"),
         {"m": meter_id, "d": read_on, "value": value, "note": note.strip()[:200], "doc": document_id,
          "id": reading_id})).scalar_one_or_none()

@@ -14,6 +14,10 @@ from app import claims, fmt, meters, nk, rents
 from app.access import Scope
 
 SOON_DAYS = 90
+# Anliegen eines Mieters mit einer Nachricht, die die Verwaltung noch nicht geöffnet hat (wie portal.NEW_FOR_STAFF;
+# hier wiederholt, weil app/portal.py die Zähler und Abrechnungen einbindet und selbst nichts von den Hinweisen weiß)
+NEW_FOR_STAFF = ("EXISTS (SELECT 1 FROM tenant_messages n WHERE n.thread_id = t.id AND n.from_tenant "
+                 "AND n.created_at > coalesce(t.staff_seen_at, '-infinity'))")
 INDEXER_STALE_MINUTES = 10
 
 
@@ -49,6 +53,8 @@ async def nav(conn: AsyncConnection, today: date, *, scope: Scope, of=None):
                     AND l.start_on <= :year_end AND (l.end_on IS NULL OR l.end_on >= :year_start))
                   AND NOT EXISTS (SELECT 1 FROM nk_statements s WHERE s.house_id = h.id AND s.period_end >= :year_end)
                   AND {statements.where("h.id", params)}) AS nk_open,
+               (SELECT count(*) FROM tenant_threads t JOIN leases l ON l.id = t.lease_id JOIN units u ON u.id = l.unit_id
+                WHERE {estate.where("u.house_id", params)} AND {NEW_FOR_STAFF}) AS portal_new,
                (SELECT count(*) FROM shares WHERE :ops) AS shares,
                (SELECT count(*) FROM shares WHERE status = 'ok' AND :ops) AS shares_ok,
                (SELECT count(*) FROM shares WHERE status = 'fehler' AND :ops) AS shares_failed,
@@ -109,6 +115,14 @@ async def items(conn: AsyncConnection, today: date, *, scope: Scope, of=None, li
             f"AND {where} ORDER BY l.end_on, l.id"), params):
         hints.append(Hint("warning", f"Mietende {row.tenant}", f"{row.name} · {row.label}, {_in_days(row.end_on, today)} "
                           f"({fmt.day(row.end_on)}), noch kein Nachmieter", f"/wohnungen/{row.unit_id}", row.end_on))
+    where, params = own("objekt", "u.house_id")
+    waiting = (await conn.execute(text(
+        "SELECT count(*) FROM tenant_threads t JOIN leases l ON l.id = t.lease_id JOIN units u ON u.id = l.unit_id "
+        f"WHERE {where} AND {NEW_FOR_STAFF}"), params)).scalar_one()
+    if waiting:
+        hints.append(Hint("info", "Eine neue Nachricht eines Mieters" if waiting == 1
+                          else f"{waiting} Anliegen mit neuen Nachrichten von Mietern",
+                          "im Mieterbereich noch nicht geöffnet", "/mieterbereich"))
     for row in [] if scope.limited else await conn.execute(text(
             "SELECT s.id, s.name, s.status_text FROM shares s WHERE s.status = 'fehler' ORDER BY s.name, s.id")):
         hints.append(Hint("danger", f"Speicherort „{row.name}“ nicht erreichbar", row.status_text or "Verbindung prüfen",

@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{# Ein Anliegen mit seinen Nachrichten: dieselbe Seite für den Mieter (as_tenant) und für die Verwaltung. Die
+   eigenen Nachrichten stehen rechts, die der anderen Seite links. #}
+{% block title %}{{ thread.subject }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div class="min-w-0">
+    <p class="text-sm text-muted"><a class="link" href="{{ '/mein/nachrichten' if as_tenant else '/mieterbereich' }}">Nachrichten</a>{% if not as_tenant %} › {{ thread.house_name }} · <a class="link" {{ place(thread.house_id, thread.unit_id, "?tab=vertrag") }}>{{ thread.unit_label }}</a> · {{ thread.tenant }}{% endif %}</p>
+    <h1 class="page-title mt-2">{{ thread.subject }}</h1>
+    <p class="page-sub">{{ topics[thread.topic] }} · {{ thread.messages }} {{ "Nachricht" if thread.messages == 1 else "Nachrichten" }} · seit {{ thread.created_at | day }}</p>
+  </div>
+  <div class="flex flex-wrap items-center gap-3">
+    <span class="badge {{ 'badge-off' if thread.closed_at else 'badge-ok' }}">{{ "erledigt" if thread.closed_at else "offen" }}</span>
+    {% if can_reply and not as_tenant %}
+    <form method="post" action="{{ base }}/{{ thread.id }}/status">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if not thread.closed_at %}<input type="hidden" name="closed" value="1">{% endif %}
+      <button type="submit" class="btn btn-quiet">{{ icon("refresh" if thread.closed_at else "check", "h-4 w-4") }}{{ "Wieder öffnen" if thread.closed_at else "Erledigt" }}</button>
+    </form>
+    {% endif %}
+  </div>
+</header>
+
+<section class="card mt-6 p-6" aria-label="Verlauf">
+  <ol class="talk">
+    {% for m in rows %}
+    {% set mine = m.from_tenant == as_tenant %}
+    <li class="talk-row {{ 'talk-mine' if mine }}">
+      <div class="talk-bubble">
+        <p class="talk-meta"><span class="font-medium text-fg">{{ "Sie" if mine and as_tenant else (m.author or ("Mieter" if m.from_tenant else "Verwaltung")) }}</span>{% if not mine or not as_tenant %} · {{ "Mieter" if m.from_tenant else "Verwaltung" }}{% endif %} · {{ m.created_at | day }}, {{ m.created_at.astimezone().strftime("%H:%M") }}</p>
+        <p class="whitespace-pre-line [overflow-wrap:anywhere]">{{ m.body }}</p>
+      </div>
+    </li>
+    {% endfor %}
+  </ol>
+</section>
+
+{% if can_reply %}
+<form method="post" action="{{ base }}/{{ thread.id }}" class="card mt-5 p-6" id="antwort">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2 class="heading text-lg">{{ "Antworten" }}</h2>
+  <div class="mt-4"><label class="field-label" for="body">Nachricht</label><textarea class="input min-h-32" id="body" name="body" maxlength="{{ body_max }}" required></textarea></div>
+  <div class="form-actions">
+    <button type="submit" class="btn btn-primary">Senden</button>
+    {% if not as_tenant and not thread.closed_at %}<button type="submit" name="close" value="1" class="btn btn-quiet">Senden und erledigen</button>{% endif %}
+    {% if thread.closed_at %}<span class="text-sm text-muted">Eine Antwort öffnet das Anliegen wieder.</span>{% endif %}
+  </div>
+</form>
+{% endif %}
+{% endblock %}

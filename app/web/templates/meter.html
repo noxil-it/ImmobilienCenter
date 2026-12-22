@@ -107,7 +107,7 @@
       <tbody>
         {% for r in rows %}
         <tr>
-          <td class="whitespace-nowrap">{{ r.read_on | day }}{% if r.note %}<span class="block text-xs whitespace-normal text-muted md:hidden">{{ r.note }}</span>{% endif %}</td>
+          <td class="whitespace-nowrap">{{ r.read_on | day }}{% if r.by_tenant %} <span class="badge badge-off ml-1" title="Im Mieter-Bereich gemeldet">Mieter</span>{% endif %}{% if r.note %}<span class="block text-xs whitespace-normal text-muted md:hidden">{{ r.note }}</span>{% endif %}</td>
           <td class="num font-medium">{{ r.value | stand }}{% if r.document_id %} <a class="ml-1 inline-flex align-middle text-muted hover:text-fg" href="{{ doc_href(r.document_id, r.document_house_id) }}" title="Beleg: {{ r.document_name }}" aria-label="Beleg {{ r.document_name }}">{{ icon("clip", "h-4 w-4") }}</a>{% endif %}</td>
           <td class="num {{ 'text-danger' if r.used is not none and r.used < 0 }}">{{ r.used | stand }}</td>
           <td class="num max-md:hidden">{{ r.days | num if r.days is not none else "–" }}</td>

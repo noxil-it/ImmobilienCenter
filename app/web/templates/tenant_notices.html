@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Mitteilungen{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">Mitteilungen</h1>
+    <p class="page-sub">{{ rows | length }} {{ "Mitteilung" if rows | length == 1 else "Mitteilungen" }} Ihrer Verwaltung{% set fresh = rows | selectattr("unread") | list | length %}{% if fresh %} · {{ fresh }} neu{% endif %}</p>
+  </div>
+</header>
+{% if rows %}
+<section class="mt-6 grid gap-5 xl:grid-cols-2">
+  {% for n in rows %}
+  <article class="card p-6" id="m{{ n.id }}">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <h2 class="heading min-w-0 text-lg [overflow-wrap:anywhere]">{{ n.title }}</h2>
+      <div class="flex flex-wrap items-center gap-2">
+        {% if n.unread %}<span class="badge badge-warn">neu</span>{% endif %}
+        {% if n.important %}<span class="badge badge-bad">wichtig</span>{% endif %}
+      </div>
+    </div>
+    <p class="mt-1 text-sm text-muted">{{ n.published_on | day }}{% if n.house_id is none %} · alle Häuser{% endif %}{% if n.expires_on %} · gilt bis {{ n.expires_on | day }}{% endif %}</p>
+    {% if n.body %}<p class="mt-4 text-sm whitespace-pre-line [overflow-wrap:anywhere]">{{ n.body }}</p>{% endif %}
+  </article>
+  {% endfor %}
+</section>
+{% else %}
+<section class="card mt-6 p-6"><p class="empty text-sm">Keine Mitteilung.</p></section>
+{% endif %}
+{% endblock %}

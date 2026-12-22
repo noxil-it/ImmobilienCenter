@@ -49,7 +49,8 @@ async def engine(migrated_db):
             "TRUNCATE users, sessions, settings, houses, units, leases, lease_terms, shares, share_folders, documents, "
             "document_pages, document_thumbs, bookings, rent_unpaid, nk_statements, nk_positions, nk_values, nk_results, reminders, "
             "claims, meters, meter_readings, house_owners, tenants, audit_log, house_cost_keys, works, work_documents, "
-            "work_folders "
+            "work_folders, user_leases, tenant_meters, tenant_meter_readings, tenant_threads, tenant_messages, notices, "
+            "notice_reads "
             "RESTART IDENTITY CASCADE"))
         await conn.execute(text("DELETE FROM cost_types WHERE NOT builtin"))
         await conn.execute(text("UPDATE cost_types SET active = true, heating = false"))

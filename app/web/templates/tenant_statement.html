@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}Nebenkostenabrechnung {{ head.period_end.year }}{% endblock %}
+{% macro line(r) %}
+<tr><td>{{ r.name }}</td><td class="num max-md:hidden">{{ r.total | eur2 }}</td><td class="max-lg:hidden">{{ r.key }}</td><td class="num max-lg:hidden">{{ r.base_total }}</td><td class="num max-lg:hidden">{{ r.base }}</td><td class="num font-medium">{{ r.amount | eur2 }}</td></tr>
+{% endmacro %}
+{% macro total(label, value) %}
+<tr class="font-semibold"><td>{{ label }}</td><td class="max-md:hidden"></td><td class="max-lg:hidden" colspan="3"></td><td class="num">{{ value | eur2 }}</td></tr>
+{% endmacro %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="text-sm text-muted"><a class="link" href="/mein/abrechnungen">Nebenkosten</a> › {{ head.house_name }} · {{ lease.unit_label }}</p>
+    <h1 class="page-title mt-2">Nebenkostenabrechnung {{ head.period_start | day }} – {{ head.period_end | day }}</h1>
+    <p class="page-sub">{% if row.issued_on %}vom {{ row.issued_on | day }} · {% endif %}{% if time %}Ihr Nutzungszeitraum: {{ time }}{% else %}{{ row.days }} Tage{% endif %}</p>
+  </div>
+  <a class="btn btn-quiet" href="/mein/nachrichten?thema=abrechnung&betreff={{ ('Nebenkostenabrechnung ' ~ head.period_end.year) | urlencode }}#neu">Frage zur Abrechnung</a>
+</header>
+
+<section class="mt-6 grid gap-5 sm:grid-cols-3" aria-label="Ergebnis">
+  <div class="card kpi">
+    <p class="label-quiet">Ihre Kosten</p>
+    <p class="kpi-value">{{ row.costs | eur2 }}</p>
+    <p class="kpi-note">{% if row.credits or row.surcharges %}nach Gutschriften und Zuschlägen{% else %}Betriebskosten im Zeitraum{% endif %}</p>
+  </div>
+  <div class="card kpi">
+    <p class="label-quiet">Ihre Vorauszahlungen</p>
+    <p class="kpi-value">{{ row.advances | eur2 }}</p>
+    <p class="kpi-note">im Abrechnungszeitraum</p>
+  </div>
+  <div class="card kpi">
+    <p class="label-quiet">{{ "Guthaben" if row.balance >= 0 else "Nachzahlung" }}</p>
+    <p class="kpi-value {{ 'gain' if row.balance >= 0 else 'loss' }}">{{ (row.balance | abs) | eur2 }}</p>
+    <p class="kpi-note">{% if row.advance_new %}neue Vorauszahlung {{ row.advance_new | eur2 }} im Monat{% else %}{{ "zu Ihren Gunsten" if row.balance >= 0 else "zu zahlen" }}{% endif %}</p>
+  </div>
+</section>
+
+{% if costs or credits %}
+<section class="card mt-5">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Ihre Anteile</h2></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Kostenart</th><th class="num max-md:hidden">Gesamtkosten</th><th class="max-lg:hidden">Umlageschlüssel</th><th class="num max-lg:hidden">Gesamt</th><th class="num max-lg:hidden">Ihr Anteil</th><th class="num">Ihr Betrag</th></tr></thead>
+      <tbody>
+        {% for r in costs %}{{ line(r) }}{% endfor %}
+        {% if credits %}
+        {{ total("Betriebskosten", share.gross) }}
+        {% for r in credits %}{{ line(r) }}{% endfor %}
+        {% endif %}
+        {{ total("Summe Ihrer Kosten", share.costs) }}
+      </tbody>
+    </table>
+  </div>
+  {% if notes %}<div class="px-6 pt-3 pb-6 text-xs text-muted">{% for note in notes %}<p class="mt-1">{{ note }}</p>{% endfor %}</div>{% endif %}
+</section>
+{% endif %}
+
+<section class="mt-5 grid gap-5 xl:grid-cols-3">
+  <div class="card p-6 xl:col-span-2">
+    <h2 class="heading text-lg">Abrechnung</h2>
+    <dl class="facts mt-3">
+      {% if row.credits or row.surcharges %}
+      <div><dt>Ihre Betriebskosten</dt><dd>{{ gross | eur2 }}</dd></div>
+      {% if row.credits %}<div><dt>abzüglich Gutschriften und Abzüge</dt><dd>{{ row.credits | eur2 }}</dd></div>{% endif %}
+      {% if row.surcharges %}<div><dt>zuzüglich Zuschläge</dt><dd>{{ row.surcharges | eur2 }}</dd></div>{% endif %}
+      {% endif %}
+      <div><dt>Summe Ihrer Kosten</dt><dd>{{ row.costs | eur2 }}</dd></div>
+      <div><dt>abzüglich Ihrer Vorauszahlungen</dt><dd>{{ row.advances | eur2 }}</dd></div>
+      <div><dt class="font-semibold text-fg">{{ "Guthaben zu Ihren Gunsten" if row.balance >= 0 else "Nachzahlung" }}</dt><dd class="font-semibold {{ 'gain' if row.balance >= 0 else 'loss' }}">{{ (row.balance | abs) | eur2 }}</dd></div>
+      {% if row.advance_new %}<div><dt>Neue Vorauszahlung im Monat</dt><dd>{{ row.advance_new | eur2 }}</dd></div>{% endif %}
+    </dl>
+  </div>
+  <div class="card p-6">
+    <h2 class="heading text-lg">Zeitraum</h2>
+    <dl class="facts mt-3">
+      <div><dt>Abrechnungszeitraum</dt><dd>{{ head.period_start | day }} – {{ head.period_end | day }}</dd></div>
+      {% if share %}<div><dt>Ihr Nutzungszeitraum</dt><dd>{{ share.start | day }} – {{ share.end | day }}</dd></div>{% endif %}
+      <div><dt>Tage</dt><dd>{{ row.days }}</dd></div>
+      <div><dt>Haus</dt><dd>{{ head.house_name }}</dd></div>
+      <div><dt>Wohnung</dt><dd>{{ lease.unit_label }}</dd></div>
+    </dl>
+  </div>
+</section>
+{% endblock %}

@@ -103,7 +103,13 @@ ROUTE_MODULES = {
     "/dokumente": "dokumente",
     "/dokumente/{document_id}/datei": LINKED, "/dokumente/{document_id}/vorschau.jpg": LINKED,
     "/instandhaltung": "instandhaltung", "/taetigkeiten": "instandhaltung",
+    # Nachrichten der Mieter, Mitteilungen an sie und ihre Zugänge: gehören zu den Mietverhältnissen
+    "/mieterbereich": "objekt",
 }
+# Der Mieter-Bereich: Routen unter diesem Anfang hängen an need_tenant() (app/web/common.py) statt an need(). Sie
+# stehen nur Konten der Rolle Mieter offen und zeigen allein, was zum Mietverhältnis des Kontos gehört; jede Nummer
+# im Pfad bindet app/portal.py (PATHS) an dieses Mietverhältnis. Module und Häuser spielen dort keine Rolle.
+TENANT_AREA = "/mein"
 # Seiten (GET) aus Teilen mehrerer Module, mit dem, was welches Modul beiträgt. Sie stehen jedem offen; jeder Teil
 # erscheint nur mit seinem Modul, und eine Nummer in der Adresse gehört zum Modul ihrer Art (KIND_MODULE).
 MIXED = {
@@ -114,7 +120,7 @@ MIXED = {
 # Art eines Eintrags -> das Modul, zu dem er gehört
 KIND_MODULE = {"house": "objekt", "unit": "objekt", "lease": "objekt", "reminder": "objekt", "booking": "buchungen",
                "claim": "buchungen", "statement": "nebenkosten", "meter": "zaehler", "document": "dokumente",
-               "work": "instandhaltung"}
+               "work": "instandhaltung", "thread": "objekt", "notice": "objekt"}
 # Verweise auf Dokumente: (Tabelle, Spalte mit dem Dokument, Modul des Eintrags, Haus des Eintrags zur Zeile x).
 # Wer den Eintrag lesen darf, sieht das Dokument daran, wenn es zu einem Haus gehört, an dem er dieses Modul hat.
 # tests/test_haeuser_rechte.py verlangt, dass jede Spalte, die auf documents verweist, hier steht.
@@ -146,27 +152,32 @@ HOUSE_SQL = {
     "claim": "SELECT house_id FROM claims WHERE id = :id",
     "work": "SELECT house_id FROM works WHERE id = :id",
     "reminder": "SELECT house_id FROM reminders WHERE id = :id",
+    "thread": ("SELECT u.house_id FROM tenant_threads t JOIN leases l ON l.id = t.lease_id "
+               "JOIN units u ON u.id = l.unit_id WHERE t.id = :id"),
+    "notice": "SELECT house_id FROM notices WHERE id = :id",  # ohne Haus: an alle, nur für Unbeschränkte
 }
 
 # Pfadparameter -> Art. need() prüft jeden bei jeder Anfrage; tests/test_haeuser_rechte.py verlangt, dass jeder
 # Pfadparameter der Anwendung hier oder in PATH_FREE steht.
 PATH_KINDS = {"house_id": "house", "unit_id": "unit", "lease_id": "lease", "booking_id": "booking",
               "statement_id": "statement", "meter_id": "meter", "document_id": "document", "claim_id": "claim",
-              "work_id": "work", "reminder_id": "reminder"}
+              "work_id": "work", "reminder_id": "reminder", "thread_id": "thread", "notice_id": "notice"}
 # Pfadparameter ohne eigene Prüfung, mit Grund
 PATH_FREE = {
     "owner_id": "SQL bindet an das Haus aus dem Pfad (estate.save_owner, delete_owner)",
     "terms_id": "SQL bindet an das Mietverhältnis aus dem Pfad (estate.delete_terms)",
-    "reading_id": "SQL bindet an den Zähler aus dem Pfad (meters.delete_reading)",
+    "reading_id": "SQL bindet an den Zähler aus dem Pfad (meters.delete_reading, portal.delete_reading)",
+    "result_id": "nur im Mieter-Bereich: portal.PATHS bindet an das Mietverhältnis des Kontos",
+    "own_id": "nur im Mieter-Bereich: portal.PATHS bindet an das Mietverhältnis des Kontos",
     "cost_type_id": "Katalog ohne Haus; ändern dürfen ihn nur Unbeschränkte (access.unlimited)",
-    "user_id": "nur Administratoren",
+    "user_id": "nur Administratoren; beim Zugang eines Mieters bindet SQL an den Vertrag aus dem Pfad (portal.account)",
     "share_id": "nur Administratoren",
     "folder_id": "nur Administratoren",
 }
 # Adressparameter (?haus=7) -> Art; gilt auf jeder Seite, die den Namen kennt. „bearbeiten“ ist bei den Fristen ein
 # Termin, bei den Speicherorten ein Speicherort; dorthin kommen nur Administratoren, die nie beschränkt sind.
 QUERY_KINDS = {"haus": "house", "wohnung": "unit", "vertrag": "lease", "beleg": "document", "dokument": "document",
-               "d": "document", "forderung": "claim", "bearbeiten": "reminder"}
+               "d": "document", "forderung": "claim", "bearbeiten": "reminder", "mitteilung": "notice"}
 # Adressparameter ohne eigene Prüfung, mit Grund
 QUERY_FREE = {
     "ablesung": "die Seite nimmt nur eine Ablesung des Zählers aus dem Pfad",
@@ -175,7 +186,7 @@ QUERY_FREE = {
     "benutzer": "Protokoll, nur Administratoren",
     **dict.fromkeys(("alle", "art", "bis", "druck", "jahr", "jahre", "laden", "leistung", "monat", "ocr", "offen", "ohne",
                      "pfad", "q", "schritt", "seite", "sort", "stand", "stichtag", "tab", "von", "weiter", "zeitraum",
-                     "zurueck"), "Filter, Anzeige oder Suchtext, keine Nummer eines Eintrags"),
+                     "zurueck", "thema", "betreff"), "Filter, Anzeige oder Suchtext, keine Nummer eines Eintrags"),
 }
 # Routen, die nicht an need() hängen, mit Grund
 OPEN_ROUTES = {

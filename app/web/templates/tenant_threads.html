@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Nachrichten{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">Nachrichten</h1>
+    <p class="page-sub">{{ rows | length }} {{ "Anliegen" }}{% set fresh = rows | selectattr("unread") | list | length %}{% if fresh %} · {{ fresh }} mit neuer Antwort{% endif %}</p>
+  </div>
+  <a class="btn btn-primary" href="#neu">{{ icon("plus", "h-4 w-4") }}Neue Nachricht</a>
+</header>
+
+<section class="card mt-6">
+  <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Ihre Anliegen</h2></div>
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Betreff</th><th class="max-md:hidden">Thema</th><th class="num max-md:hidden">Nachrichten</th><th>Zuletzt</th><th>Stand</th></tr></thead>
+      <tbody>
+        {% for t in rows %}
+        <tr>
+          <td><a class="row-link {{ 'font-semibold' if t.unread }}" href="/mein/nachrichten/{{ t.id }}">{{ t.subject }}</a><span class="block max-w-xl truncate text-xs text-muted">{{ "Sie: " if t.last_from_tenant }}{{ t.preview }}</span></td>
+          <td class="text-muted max-md:hidden">{{ topics[t.topic] }}</td>
+          <td class="num max-md:hidden">{{ t.messages }}</td>
+          <td class="whitespace-nowrap text-muted">{{ t.updated_at | day }}</td>
+          <td>{% if t.unread %}<span class="badge badge-warn">neue Antwort</span>{% elif t.closed_at %}<span class="badge badge-off">erledigt</span>{% else %}<span class="badge badge-ok">offen</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty px-6 pb-6 text-sm">Noch keine Nachricht.</p>
+  {% endif %}
+</section>
+
+<form method="post" action="/mein/nachrichten" class="card mt-5 p-6" id="neu">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2 class="heading text-lg">Neue Nachricht an die Verwaltung</h2>
+  <div class="form-grid mt-4">
+    <div><label class="field-label" for="topic">Thema</label><select class="input" id="topic" name="topic">{% for key, label in topics.items() %}<option value="{{ key }}" {{ "selected" if key == topic }}>{{ label }}</option>{% endfor %}</select></div>
+    <div class="xl:col-span-3"><label class="field-label" for="subject">Betreff</label><input class="input" id="subject" name="subject" value="{{ subject }}" maxlength="{{ subject_max }}" required></div>
+    <div class="sm:col-span-2 xl:col-span-4"><label class="field-label" for="body">Nachricht</label><textarea class="input min-h-40" id="body" name="body" maxlength="{{ body_max }}" required></textarea></div>
+  </div>
+  <div class="form-actions"><button type="submit" class="btn btn-primary">Senden</button></div>
+</form>
+{% endblock %}

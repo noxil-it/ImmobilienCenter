@@ -20,10 +20,11 @@ import pytest
 from fastapi.routing import APIRoute
 from sqlalchemy import text
 
-from app import access, docs, hints, importer, ledger, nk, rents
+from app import access, docs, hints, importer, ledger, nk, portal, rents
+from app.auth.service import TENANT, create_user
 from app.main import create_app
 from app.web import common
-from tests.conftest import add_user, make_client, make_settings
+from tests.conftest import PASSWORD, add_user, make_client, make_settings
 from tests.test_seiten import PAGES, pdf_text
 from tools import beispieldaten
 
@@ -39,6 +40,10 @@ _POSITION = ("(SELECT s.house_id FROM nk_positions p JOIN nk_statements s ON s.i
              "WHERE p.id = t.position_id)")
 _DOCUMENT = "(SELECT d.house_id FROM documents d WHERE d.id = t.document_id)"
 _WORK = "(SELECT w.house_id FROM works w WHERE w.id = t.work_id)"
+_THREAD = ("(SELECT u.house_id FROM tenant_threads x JOIN leases l ON l.id = x.lease_id JOIN units u ON u.id = l.unit_id "
+           "WHERE x.id = t.thread_id)")
+_OWN_METER = ("(SELECT u.house_id FROM tenant_meters x JOIN leases l ON l.id = x.lease_id JOIN units u ON u.id = l.unit_id "
+              "WHERE x.id = t.meter_id)")
 # Tabelle -> (Haus der Zeile t, Spalten mit freiem Text). Jede Tabelle steht hier oder in GLOBAL.
 HOUSE_OF = {
     "houses": ("t.id", ("name", "street", "city", "notes", "land_register", "tax_ref", "heating", "purchase_note")),
@@ -74,20 +79,31 @@ HOUSE_OF = {
     "works": ("t.house_id", ("title", "note", "party")),
     "work_documents": (_WORK, ()),
     "work_folders": (_WORK, ("folder",)),
+    # Mieter-Bereich: Zugänge, Nachrichten und Mitteilungen gehören zum Haus des Mietverhältnisses; die eigenen Zähler
+    # des Mieters sieht die Verwaltung nie
+    "user_leases": (_LEASE, ()),
+    "tenant_threads": (_LEASE, ("subject",)),
+    "tenant_messages": (_THREAD, ("author", "body")),
+    "notices": ("t.house_id", ("title", "body")),
+    "notice_reads": (_LEASE, ()),
+    "tenant_meters": (_LEASE, ("label", "number")),
+    "tenant_meter_readings": (_OWN_METER, ("note",)),
 }
 GLOBAL = {"alembic_version", "users", "sessions", "settings", "cost_types", "shares", "audit_log", "user_houses"}
 KIND_TABLE = {"house": "houses", "unit": "units", "lease": "leases", "booking": "bookings", "statement": "nk_statements",
-              "meter": "meters", "document": "documents", "claim": "claims", "work": "works", "reminder": "reminders"}
+              "meter": "meters", "document": "documents", "claim": "claims", "work": "works", "reminder": "reminders",
+              "thread": "tenant_threads", "notice": "notices"}
 # Pfadparameter ohne eigene Prüfung: die Tabelle, aus der die Tests eine fremde Zeile nehmen
 FREE_TABLE = {"owner_id": "house_owners", "terms_id": "lease_terms", "reading_id": "meter_readings"}
 # Tabelle -> Modul, zu dem ihre Zeilen gehören. Jede Tabelle aus HOUSE_OF steht hier.
 TABLE_MODULE = {
     **dict.fromkeys(("houses", "units", "leases", "lease_terms", "lease_occupancy", "tenants", "house_owners",
-                     "reminders"), "objekt"),
+                     "reminders", "user_leases", "tenant_threads", "tenant_messages", "notices", "notice_reads"),
+                    "objekt"),
     **dict.fromkeys(("bookings", "booking_documents", "claims", "rent_unpaid"), "buchungen"),
     **dict.fromkeys(("nk_statements", "nk_positions", "nk_results", "nk_vacancy", "nk_values", "nk_position_units",
                      "nk_lease_values", "nk_vacancy_values", "nk_unit_deducts", "house_cost_keys"), "nebenkosten"),
-    **dict.fromkeys(("meters", "meter_readings"), "zaehler"),
+    **dict.fromkeys(("meters", "meter_readings", "tenant_meters", "tenant_meter_readings"), "zaehler"),
     **dict.fromkeys(("documents", "document_pages", "document_thumbs", "share_folders"), "dokumente"),
     **dict.fromkeys(("works", "work_documents", "work_folders"), "instandhaltung"),
 }
@@ -169,7 +185,7 @@ def test_jede_route_gehoert_zu_einem_modul_oder_steht_als_zusammengesetzt_da():
     problems, seen, mixed = [], set(), set()
     for route in api_routes():
         role = _role(route)
-        if role in (None, "admin"):
+        if role in (None, "admin", TENANT):  # die Routen der Mieter hängen am Mietverhältnis, nicht an einem Modul
             continue
         for method in route.methods - {"HEAD"}:
             module = access.module_of(route.path, method)
@@ -290,6 +306,8 @@ async def prepared(engine, tmp_path) -> dict:
             await conn.execute(text(
                 "INSERT INTO rent_unpaid (lease_id, month, note) VALUES (:l, :m, 'Mahnung') ON CONFLICT DO NOTHING"),
                 {"l": lease, "m": date(today.year - 1, 1, 1)})
+            await _portal_rows(conn, key, lease, house_id)
+        await conn.execute(text("INSERT INTO notices (house_id, title, body) VALUES (NULL, 'Betriebsferien', 'Büro zu')"))
         await conn.execute(text("INSERT INTO document_pages (document_id, page, body) SELECT id, 1, "
                                 "'Abrechnung über Trinkwasser und Heizung' FROM documents"))
         # Verweise aus dem eigenen Haus auf ein fremdes Dokument und auf eines ohne Haus
@@ -340,6 +358,34 @@ async def prepared(engine, tmp_path) -> dict:
     await limit(engine, "gast", (OWN,))
     assert all(found["own"].values()) and all(found["foreign"].values()) and all(found["free"].values()), found
     return found
+
+
+async def _portal_rows(conn, key: str, lease: int, house_id: int) -> None:
+    """Mieter-Bereich eines Mietverhältnisses: ein Zugang, ein Anliegen mit Antwort, eine Mitteilung (gelesen) und ein
+    eigener Zähler des Mieters mit einer Ablesung."""
+    user_id = await create_user(conn, username=f"mieter-{key}", display_name="Mieterin", email=None, role=TENANT,
+                                password=PASSWORD, must_change_password=False, settings=make_settings())
+    await conn.execute(text("UPDATE users SET all_houses = false WHERE id = :u"), {"u": user_id})
+    await conn.execute(text("INSERT INTO user_leases (user_id, lease_id) VALUES (:u, :l)"), {"u": user_id, "l": lease})
+    thread = (await conn.execute(text(
+        # von beiden Seiten gelesen: Das Öffnen eines Anliegens ändert sonst die Zahl der neuen in jeder Antwort
+        "INSERT INTO tenant_threads (lease_id, subject, topic, staff_seen_at, tenant_seen_at) VALUES (:l, 'Heizung kalt', "
+        "'schaden', now(), now()) RETURNING id"),
+        {"l": lease})).scalar_one()
+    await conn.execute(text(
+        "INSERT INTO tenant_messages (thread_id, from_tenant, user_id, author, body) VALUES "
+        "(:t, true, :u, 'Mieterin', 'Der Heizkörper bleibt kalt'), (:t, false, NULL, 'Verwaltung', 'Wir kommen vorbei')"),
+        {"t": thread, "u": user_id})
+    notice = (await conn.execute(text(
+        "INSERT INTO notices (house_id, title, body) VALUES (:h, 'Wasser abgestellt', 'Am Montag') RETURNING id"),
+        {"h": house_id})).scalar_one()
+    await conn.execute(text("INSERT INTO notice_reads (notice_id, lease_id) VALUES (:n, :l)"), {"n": notice, "l": lease})
+    meter = (await conn.execute(text(
+        "INSERT INTO tenant_meters (lease_id, kind, label, number, unit) VALUES (:l, 'strom', 'Stromzähler', 'E-77', 'kWh') "
+        "RETURNING id"), {"l": lease})).scalar_one()
+    await conn.execute(text(
+        "INSERT INTO tenant_meter_readings (meter_id, read_on, value, note) VALUES (:m, :d, 1234, 'abgelesen')"),
+        {"m": meter, "d": date.today() - timedelta(days=30)})
 
 
 async def fingerprint(engine) -> dict[str, str]:
@@ -478,6 +524,14 @@ async def test_antworten_haengen_nicht_an_fremden_daten(engine, tmp_path):
                 "('neu1.pdf', 'Rechnung neu.pdf', 'pdf', 'ok', :h, 'rechnung'), "
                 "('neu2.pdf', 'Rechnung neu.pdf', 'pdf', 'pending', NULL, 'rechnung')"), {"h": foreign["house"]})
             await conn.execute(text("UPDATE shares SET status = 'fehler', status_text = 'kaputt'"))
+            thread = (await conn.execute(text(
+                "INSERT INTO tenant_threads (lease_id, subject) VALUES (:l, 'Neu') RETURNING id"),
+                {"l": foreign["lease"]})).scalar_one()
+            await conn.execute(text(
+                "INSERT INTO tenant_messages (thread_id, from_tenant, author, body) VALUES (:t, true, 'Neu', 'Neu')"),
+                {"t": thread})
+            await conn.execute(text("INSERT INTO notices (house_id, title) VALUES (:h, 'Neu'), (NULL, 'Neu')"),
+                               {"h": foreign["house"]})
             await nk.create(conn, scope=access.ALL, house_id=foreign["house"], start=date(today.year - 3, 1, 1),
                             end=date(today.year - 3, 12, 31), user_id=None)
         changed = []
@@ -516,7 +570,7 @@ async def test_fremde_nummern_in_pfad_und_adresse_geben_404(engine, tmp_path):
             role = _role(route)
             if role is None:
                 continue
-            expected = 403 if role == "admin" else 404
+            expected = 403 if role in ("admin", TENANT) else 404  # der Mieter-Bereich ist für die Verwaltung zu
             method = "GET" if "GET" in route.methods else "POST"
             checked = [name for name in route.param_convertors if name in access.PATH_KINDS]
             targets = [route.path.format(**fill) for fill in _fills(route, found)] if checked else []
@@ -620,6 +674,10 @@ def _cases(own: dict, probe: dict, share: int) -> list[tuple[str, dict]]:
         (f"/instandhaltung/{own['work']}", {**work, "target": own_house, "document_ids": probe["document"]}),
         (f"/vertraege/{own['lease']}/miete", {"valid_from": today.isoformat(), "cold": "500", "nk": "100", "heat": "50",
                                                "document_id": probe["document"]}),
+        ("/mieterbereich/nachrichten", {"lease_id": probe["lease"], "subject": "Probe", "topic": "allgemein",
+                                        "body": "Probe"}),
+        ("/mieterbereich/mitteilungen", {"house_id": probe["house"], "title": "Probe"}),
+        (f"/mieterbereich/mitteilungen/{own['notice']}", {"house_id": probe["house"], "title": "Probe"}),
         ("/buchungen/import", {"kind": "liste", "r0_date": "01.03.2021", "r0_amount": "10,00", "r0_flow": "out",
                                "r0_target": f"h:{probe['house']}", "r0_category": "reparatur", "r0_label": "Probe",
                                "r0_pick": "1"}),
@@ -1263,6 +1321,8 @@ async def _grow(conn, found: dict, skip: str, step: int) -> None:
         await conn.execute(text("UPDATE house_owners SET note = note || ' Zusatz' WHERE house_id = :h"), {"h": OWN})
         await conn.execute(text("UPDATE leases SET phone = phone || ' 0', notes = notes || ' Zusatz' WHERE id = :l"),
                            {"l": own["lease"]})
+        await portal.start_thread(conn, own["lease"], subject=f"Zusatz {step}", topic="allgemein", body="Zusatz",
+                                  user=None, from_tenant=True)
 
 
 async def test_antworten_eines_moduls_haengen_nicht_an_den_anderen(engine, tmp_path):

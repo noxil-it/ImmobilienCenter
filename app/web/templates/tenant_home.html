@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Meine Wohnung{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1 class="page-title">{{ lease.house_name }} · {{ lease.unit_label }}</h1>
+    <p class="page-sub">{{ lease.street ~ ", " if lease.street }}{{ lease.zip }} {{ lease.city }}{% if lease.position %} · {{ lease.position }}{% endif %} · {{ lease.area | area }}{% if lease.rooms %} · {{ lease.rooms | num(1) | replace(",0", "") }} Zimmer{% endif %}</p>
+  </div>
+  <div class="flex flex-wrap items-center gap-3">
+    {% if lease.end_on and lease.end_on < today %}<span class="badge badge-off">Mietverhältnis beendet zum {{ lease.end_on | day }}</span>
+    {% elif lease.end_on %}<span class="badge badge-warn">Mietende {{ lease.end_on | day }}</span>{% endif %}
+    <a class="btn btn-primary" href="/mein/nachrichten#neu">{{ icon("messages", "h-4 w-4") }}Nachricht schreiben</a>
+  </div>
+</header>
+
+<section class="mt-6 grid gap-5 sm:grid-cols-2 xl:grid-cols-4" aria-label="Auf einen Blick">
+  <a class="card kpi hover:bg-accent-surface" href="/mein/vertrag">
+    <p class="label-quiet">Miete im Monat</p>
+    <p class="kpi-value">{{ rent.total | eur2 if rent else "–" }}</p>
+    <p class="kpi-note">{% if rent %}Kaltmiete {{ rent.cold | eur2 }} · fällig am {{ lease.pay_day }}.{% else %}noch nicht hinterlegt{% endif %}</p>
+  </a>
+  <a class="card kpi hover:bg-accent-surface" href="{{ '/mein/abrechnungen/' ~ result.id if result else '/mein/abrechnungen' }}">
+    <p class="label-quiet">Letzte Nebenkostenabrechnung</p>
+    {% if result %}
+    <p class="kpi-value {{ 'gain' if result.balance >= 0 else 'loss' }}">{{ (result.balance | abs) | eur2 }}</p>
+    <p class="kpi-note">{{ "Guthaben" if result.balance >= 0 else "Nachzahlung" }} · {{ result.period_start | day }} – {{ result.period_end | day }}</p>
+    {% else %}
+    <p class="kpi-value">–</p>
+    <p class="kpi-note">noch keine Abrechnung</p>
+    {% endif %}
+  </a>
+  <a class="card kpi hover:bg-accent-surface" href="/mein/nachrichten">
+    <p class="label-quiet">Nachrichten</p>
+    <p class="kpi-value">{{ nav.t_messages if nav else 0 }} <span class="text-lg font-medium text-muted">neu</span></p>
+    <p class="kpi-note">{{ threads | length }} {{ "Anliegen" }}{% if threads %} · zuletzt {{ threads[0].updated_at | day }}{% endif %}</p>
+  </a>
+  <a class="card kpi hover:bg-accent-surface" href="/mein/mitteilungen">
+    <p class="label-quiet">Mitteilungen</p>
+    <p class="kpi-value">{{ nav.t_notices if nav else 0 }} <span class="text-lg font-medium text-muted">neu</span></p>
+    <p class="kpi-note">{% if notices %}zuletzt {{ notices[0].published_on | day }}{% else %}keine Mitteilung{% endif %}</p>
+  </a>
+</section>
+
+<section class="mt-5 grid gap-5 xl:grid-cols-3">
+  <div class="card">
+    <div class="flex items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Zähler</h2><a class="link text-sm" href="/mein/zaehler">{{ "Stand melden" if running else "alle" }}</a></div>
+    {% if meters %}
+    <div class="table-wrap"><table class="data-table"><tbody>
+      {% for m in meters %}
+      <tr><td><a class="row-link" href="{{ m.href }}">{{ m.title }}</a>{% if m.own %}<span class="block text-xs text-muted">eigener Zähler</span>{% elif m.gone %}<span class="block text-xs text-muted">ausgebaut</span>{% endif %}</td>
+        <td class="num font-medium">{{ m.last.value | stand if m.last else "–" }}{% if m.last and m.unit %} {{ m.unit }}{% endif %}<span class="block text-xs font-normal text-muted">{{ m.last.read_on | day if m.last else "noch kein Stand" }}</span></td></tr>
+      {% endfor %}
+    </tbody></table></div>
+    {% else %}<p class="empty px-6 pb-6 text-sm">Noch kein Zähler.</p>{% endif %}
+  </div>
+  <div class="card">
+    <div class="flex items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Mitteilungen</h2><a class="link text-sm" href="/mein/mitteilungen">alle</a></div>
+    {% if notices %}
+    <ul class="px-3 pb-3">
+      {% for n in notices %}
+      <li><a class="hint-row" href="/mein/mitteilungen#m{{ n.id }}"><span class="dot {{ 'dot-bad' if n.important else ('dot-warn' if n.unread else 'dot-ok') }}"></span>
+        <span class="min-w-0"><span class="block truncate text-sm font-medium">{{ n.title }}</span><span class="block text-xs text-muted">{{ n.published_on | day }}{% if n.unread %} · neu{% endif %}</span></span></a></li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="empty px-6 pb-6 text-sm">Keine Mitteilung.</p>{% endif %}
+  </div>
+  <div class="card">
+    <div class="flex items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Nachrichten</h2><a class="link text-sm" href="/mein/nachrichten">alle</a></div>
+    {% if threads %}
+    <ul class="px-3 pb-3">
+      {% for t in threads %}
+      <li><a class="hint-row" href="/mein/nachrichten/{{ t.id }}"><span class="dot {{ 'dot-warn' if t.unread else 'dot-ok' }}"></span>
+        <span class="min-w-0"><span class="block truncate text-sm font-medium">{{ t.subject }}</span><span class="block text-xs text-muted">{{ t.updated_at | day }}{% if t.unread %} · neue Antwort{% elif t.closed_at %} · erledigt{% endif %}</span></span></a></li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="empty px-6 pb-6 text-sm">Noch keine Nachricht.</p>{% endif %}
+  </div>
+</section>
+
+<section class="mt-5 grid gap-5 xl:grid-cols-3">
+  <div class="card p-6">
+    <div class="flex items-baseline justify-between gap-3"><h2 class="heading text-lg">Mietverhältnis</h2><a class="link text-sm" href="/mein/vertrag">Einzelheiten</a></div>
+    <dl class="facts mt-3">
+      <div><dt>Mieter</dt><dd>{{ lease.tenant }}</dd></div>
+      <div><dt>Mietbeginn</dt><dd>{{ "–" if lease.start_unknown else lease.start_on | day }}</dd></div>
+      {% if rent %}
+      <div><dt>Kaltmiete</dt><dd>{{ rent.cold | eur2 }}</dd></div>
+      <div><dt>Vorauszahlungen</dt><dd>{{ (rent.nk + rent.heat) | eur2 }}</dd></div>
+      {% endif %}
+    </dl>
+  </div>
+  <div class="card p-6">
+    <h2 class="heading text-lg">Offene Posten</h2>
+    {% if claims %}
+    <dl class="facts mt-3">
+      {% for c in claims %}<div><dt>{{ c.kind }}{% if c.period %} {{ c.period.year }}{% endif %}{% if c.due_on %}<span class="block text-xs">fällig {{ c.due_on | day }}</span>{% endif %}</dt><dd class="loss">{{ c.rest | eur2 }}</dd></div>{% endfor %}
+    </dl>
+    {% else %}<p class="empty empty-done mt-5 text-sm">Nichts offen.</p>{% endif %}
+  </div>
+  <div class="card p-6">
+    <h2 class="heading text-lg">Ihre Verwaltung</h2>
+    {% if sender.name or sender.phone or sender.email %}
+    <dl class="facts mt-3">
+      {% if sender.name %}<div><dt>Name</dt><dd>{{ sender.name }}</dd></div>{% endif %}
+      {% if sender.street or sender.city %}<div><dt>Anschrift</dt><dd>{{ sender.street }}{{ ", " if sender.street and sender.city }}{{ sender.zip }} {{ sender.city }}</dd></div>{% endif %}
+      {% if sender.phone %}<div><dt>Telefon</dt><dd><a class="link" href="tel:{{ sender.phone | replace(' ', '') }}">{{ sender.phone }}</a></dd></div>{% endif %}
+      {% if sender.email %}<div><dt>E-Mail</dt><dd><a class="link" href="mailto:{{ sender.email }}">{{ sender.email }}</a></dd></div>{% endif %}
+    </dl>
+    {% else %}<p class="mt-4 text-sm text-muted">Am schnellsten über eine Nachricht.</p>{% endif %}
+  </div>
+</section>
+{% endblock %}

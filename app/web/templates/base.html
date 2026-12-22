@@ -1,4 +1,5 @@
 {% from "_macros.html" import icon, logo %}
+{% set home = "/mein" if is_tenant else "/" %}
 <!doctype html>
 <html lang="de">
 <head>
@@ -26,19 +27,23 @@
     {% if user %}
     {# Handybreite: schmale Leiste oben mit Suche und Hinweisen; das Menü öffnet „Mehr“ in der Leiste unten #}
     <header class="top-bar print:hidden md:hidden">
-      <a href="/" class="mr-auto flex min-w-0 items-center gap-2.5 rounded px-1 text-side-fg" aria-label="ImmobilienCenter, Übersicht">
+      <a href="{{ home }}" class="mr-auto flex min-w-0 items-center gap-2.5 rounded px-1 text-side-fg" aria-label="ImmobilienCenter, Übersicht">
         {{ logo("h-8 w-8") }}
         <span class="truncate font-brand text-lg font-bold">Immobilien<span class="font-normal text-side-muted">Center</span></span>
       </a>
+      {% if is_tenant %}
+      <a href="/mein/mitteilungen" class="top-btn" title="Mitteilungen" aria-label="Mitteilungen">{{ icon("bell") }}</a>
+      {% else %}
       <a href="/fristen" class="top-btn" title="Fristen und Hinweise" aria-label="Fristen und Hinweise">{{ icon("bell") }}</a>
       <button type="button" class="top-btn" data-quick-open title="Suche" aria-label="Suche">{{ icon("search") }}</button>
+      {% endif %}
     </header>
     {% endif %}
 
     {# Seitenleiste: hell im hellen, dunkel im dunklen Modus; auf Handybreite öffnet sie sich als Menü #}
     <aside class="side {{ 'side-drawer' if user }} flex flex-col gap-4 border-side-line bg-sidebar p-4 text-side-fg print:hidden md:sticky md:top-0 md:h-screen md:w-72 md:shrink-0 md:gap-5 md:border-r md:px-4 md:py-6" id="seitenleiste" {% if user %}:class="{ 'side-open': menu }"{% endif %}>
       <div class="side-head {{ 'hidden md:flex' if user else 'flex' }} items-center gap-1">
-        <a href="/" class="flex min-w-0 flex-1 items-center gap-3 rounded px-2" aria-label="ImmobilienCenter, Übersicht">
+        <a href="{{ home }}" class="flex min-w-0 flex-1 items-center gap-3 rounded px-2" aria-label="ImmobilienCenter, Übersicht">
           {{ logo() }}
           <span class="side-wide flex flex-col font-brand text-xl leading-[1.05]">
             <span class="font-bold">Immobilien</span>
@@ -56,11 +61,14 @@
           {% for key, href, label in items %}
           <a href="{{ href }}" {% if active == key %}aria-current="page"{% endif %}
              class="side-item flex min-h-11 shrink-0 items-center gap-3 rounded-xl border px-3.5 text-base md:min-h-10 md:text-[0.9375rem] {{ 'nav-on font-semibold text-side-fg' if active == key else 'border-transparent text-side-muted hover:bg-side-hover hover:text-side-fg' }}">
-            {% if active == key %}<span class="nav-pill" aria-hidden="true"></span>{% endif %}{{ icon(key) }}<span class="side-label min-w-0 truncate">{{ label }}</span>
+            {% if active == key %}<span class="nav-pill" aria-hidden="true"></span>{% endif %}{{ icon(nav_icons.get(key, key)) }}<span class="side-label min-w-0 truncate">{{ label }}</span>
             {% if nav %}
             {% if key == "houses" and nav.houses %}<span class="side-count side-badge">{{ nav.houses }}</span>
             {% elif key == "units" and nav.units %}<span class="side-count side-badge">{{ nav.units }}</span>
             {% elif key == "nk" and nav.nk_open %}<span class="side-count side-count-alert side-badge" aria-label="{{ nav.nk_open }} offen">{{ nav.nk_open }} offen</span>
+            {% elif key == "portal" and nav.portal_new %}<span class="side-count side-count-alert side-badge" aria-label="{{ nav.portal_new }} neu">{{ nav.portal_new }} neu</span>
+            {% elif key == "t-messages" and nav.t_messages %}<span class="side-count side-count-alert side-badge" aria-label="{{ nav.t_messages }} neu">{{ nav.t_messages }} neu</span>
+            {% elif key == "t-notices" and nav.t_notices %}<span class="side-count side-count-alert side-badge" aria-label="{{ nav.t_notices }} neu">{{ nav.t_notices }} neu</span>
             {% elif key == "shares" and nav.shares_failed %}<span class="side-count side-count-bad side-badge" aria-label="{{ nav.shares_failed }} mit Fehler">{{ nav.shares_failed }} Fehler</span>
             {% endif %}
             {% endif %}
@@ -119,6 +127,20 @@
         {% if user and not user.must_change_password %}
         {# Leiste über der Seite: Suche über alles, Hinweise, Neues anlegen #}
         <div class="page-bar">
+          {% if is_tenant %}
+          {# Mieter-Bereich: welche Wohnung; gehört der Zugang zu mehreren Mietverhältnissen, lässt sie sich wählen #}
+          {% if tenant %}
+          <p class="min-w-0 flex-1 truncate text-sm text-muted">{{ tenant.lease.house_name }} · {{ tenant.lease.unit_label }}</p>
+          {% if tenant.leases | length > 1 %}
+          <form method="post" action="/mein/wohnung" class="flex items-center gap-2">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label class="sr-only" for="lease-choice">Mietverhältnis</label>
+            <select class="input" id="lease-choice" name="lease" data-auto="submit">{% for item in tenant.leases %}<option value="{{ item.id }}" {{ "selected" if item.id == tenant.lease.id }}>{{ item.house_name }} · {{ item.unit_label }}{% if item.end_on and item.end_on < today %} (beendet){% endif %}</option>{% endfor %}</select>
+          </form>
+          {% endif %}
+          {% else %}<span class="flex-1"></span>{% endif %}
+          <button type="button" class="btn btn-quiet" data-print>{{ icon("printer", "h-4 w-4") }}Drucken</button>
+          {% else %}
           <button type="button" data-quick-open class="quick-open flex max-w-xl flex-1" title="Suche (Strg+K)">
             {{ icon("search") }}<span class="flex-1 truncate text-left">Volltextsuche – Dokumente, Mieter, Häuser …</span><kbd>Strg K</kbd>
           </button>
@@ -138,6 +160,7 @@
             </div>
           </div>
           {% endif %}
+          {% endif %}
         </div>
         {% endif %}
         {# nur auf Papier: Kopf des Berichts; die Zeile darunter füllt app.js mit dem, was gefiltert ist #}
@@ -154,15 +177,22 @@
   {% if user %}
   {# Leiste unten auf Handybreite #}
   <nav class="tab-bar" aria-label="Schnellwahl">
+    {% if is_tenant %}
+    <a href="/mein" {% if active == "t-home" %}aria-current="page"{% endif %}>{{ icon("overview") }}Übersicht</a>
+    <a href="/mein/zaehler" {% if active == "t-meters" %}aria-current="page"{% endif %}>{{ icon("meters") }}Zähler</a>
+    <a href="/mein/nachrichten" {% if active == "t-messages" %}aria-current="page"{% endif %}>{{ icon("messages") }}Nachrichten</a>
+    <a href="/mein/abrechnungen" {% if active == "t-nk" %}aria-current="page"{% endif %}>{{ icon("nk") }}Nebenkosten</a>
+    {% else %}
     <a href="/" {% if active == "overview" %}aria-current="page"{% endif %}>{{ icon("overview") }}Übersicht</a>
     {% if user.can("objekt") %}<a href="/haeuser" {% if active in ("houses", "units") %}aria-current="page"{% endif %}>{{ icon("houses") }}Objekte</a>{% endif %}
     <button type="button" data-quick-open>{{ icon("search") }}Suche</button>
     {% if user.can("nebenkosten") %}<a href="/nebenkosten" {% if active == "nk" %}aria-current="page"{% endif %}>{{ icon("nk") }}Nebenkosten</a>{% endif %}
+    {% endif %}
     <button type="button" @click="menu = !menu" :aria-expanded="menu.toString()" aria-expanded="false" aria-controls="seitenleiste">{{ icon("more") }}Mehr</button>
   </nav>
   {% endif %}
   </div>
-  {% if user %}
+  {% if user and not is_tenant %}
   {# Schnellzugriff (app.js): Punkte der Seitenleiste, dazu Treffer von /schnellzugriff #}
   <dialog class="quick" id="ic-quick" aria-label="Suche" data-search="{{ '/dokumente' if user.can('dokumente') }}">
     <p hidden><span data-quick-text="pages">Seiten</span><span data-quick-text="ask">In allen Dokumenten suchen</span><span data-quick-text="none">Nichts gefunden.</span><span data-quick-text="account">Mein Konto</span></p>

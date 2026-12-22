@@ -25,7 +25,10 @@ log = logging.getLogger("ic.auth")
 # Stufe am Konto, aufsteigend: jede darf, was die vorherige darf.
 # leser: alles ansehen · verwalter: Daten pflegen, abrechnen · admin: dazu Benutzer, Speicherorte, Einstellungen
 ROLES = ("leser", "verwalter", "admin")
-ROLE_LABELS = {"leser": "Nur lesen", "verwalter": "Verwalter", "admin": "Administrator"}
+# Mieter: keine Stufe dieser Reihe. Das Konto öffnet nur den Mieter-Bereich (/mein) und dort nur, was zu seinen
+# Mietverhältnissen gehört (user_leases, app/portal.py); has() ist für jede Stufe falsch, alle Rechte sind leer.
+TENANT = "mieter"
+ROLE_LABELS = {"leser": "Nur lesen", "verwalter": "Verwalter", "admin": "Administrator", TENANT: "Mieter"}
 # SQL-Bedingung für eine Zeile `u` aus users: Sie ist der letzte aktive Administrator.
 LAST_ADMIN_SQL = ("(u.role = 'admin' AND u.active AND NOT EXISTS (SELECT 1 FROM users o WHERE o.role = 'admin' "
                   "AND o.active AND o.id <> u.id))")
@@ -56,7 +59,12 @@ class User:
     rights: dict[str, tuple[frozenset[int], frozenset[int]]] | None = None
 
     def has(self, role: str) -> bool:
-        return ROLES.index(self.role) >= ROLES.index(role)
+        return self.role in ROLES and ROLES.index(self.role) >= ROLES.index(role)
+
+    @property
+    def tenant(self) -> bool:
+        """Konto eines Mieters: nur der Mieter-Bereich."""
+        return self.role == TENANT
 
     @property
     def scope(self) -> Scope:
@@ -196,9 +204,9 @@ class LoginThrottle:
 
 # rights: NULL für alle Häuser (Administratoren immer), sonst je Zeile aus user_houses [Haus, Modul, bearbeiten]
 _USER_COLUMNS = ("u.id, u.username, u.display_name, u.role, u.must_change_password, u.theme, "
-                 "CASE WHEN u.role = 'admin' OR u.all_houses THEN NULL ELSE (SELECT coalesce(json_agg("
-                 "json_build_array(h.house_id, h.module, h.write)), '[]'::json) FROM user_houses h "
-                 "WHERE h.user_id = u.id) END AS rights")
+                 "CASE WHEN u.role = 'admin' OR (u.all_houses AND u.role <> 'mieter') THEN NULL "
+                 "ELSE (SELECT coalesce(json_agg(json_build_array(h.house_id, h.module, h.write)), '[]'::json) "
+                 "FROM user_houses h WHERE h.user_id = u.id AND u.role <> 'mieter') END AS rights")
 
 
 def rights_from(rows, role: str) -> dict[str, tuple[frozenset[int], frozenset[int]]]:
@@ -214,7 +222,9 @@ def rights_from(rows, role: str) -> dict[str, tuple[frozenset[int], frozenset[in
 
 
 def user_from_row(row) -> User:
-    rights = None if row.rights is None else rights_from(row.rights, row.role)
+    # ein Mieter hat an keinem Haus ein Modul, gleich was in der Zeile steht
+    rights = rights_from((), row.role) if row.role == TENANT else (
+        None if row.rights is None else rights_from(row.rights, row.role))
     houses = None if rights is None else frozenset().union(*(read for read, _ in rights.values()))
     return User(row.id, row.username, row.display_name, row.role, row.must_change_password, row.theme or "",
                 houses, rights)
@@ -285,7 +295,7 @@ async def create_user(conn: AsyncConnection, *, username: str, display_name: str
     """Legt einen Benutzer an. Bei ungültigen Angaben ValueError mit einer Meldung für die Oberfläche."""
     username = username.strip().lower()
     problem = username_problem(username) or password_problem(password, settings)
-    if role not in ROLES:
+    if role not in ROLES and role != TENANT:
         problem = problem or "Unbekannte Rolle."
     if problem:
         raise ValueError(problem)
