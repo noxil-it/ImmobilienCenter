@@ -26,6 +26,36 @@
   }
 })();
 
+// Öffnen nach der Anmeldung: Die Oberfläche geht einmal als Kreis vom Logo her auf (html[data-open] in input.css).
+// Das Formular der Anmeldung merkt es beim Absenden vor (data-oeffnen, app.js). Nur die nächste Seite löst den Vermerk
+// ein, und nur, wenn dort jemand angemeldet ist (data-side): nicht nach einem falschen Kennwort, nicht beim nächsten
+// Aufruf der Startseite, nicht bei „Bewegung reduzieren“.
+// - „bild“: Der Browser blendet zwischen den Seiten über; der Kreis gibt die neue über der Anmeldung frei.
+// - „seite“: Er kann das nicht; der Kreis öffnet die Seite über ihrer Hintergrundfarbe.
+(function () {
+  var KEY = "ic-oeffnen";
+  var root = document.documentElement;
+  var inside = document.currentScript && "side" in document.currentScript.dataset;
+  var noted = 0;
+  try {
+    noted = +sessionStorage.getItem(KEY) || 0;
+    sessionStorage.removeItem(KEY);
+  } catch (e) {
+    /* ohne Speicher steht die Seite sofort da */
+  }
+  if (!inside || Date.now() - noted > 15000 || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  root.dataset.open = "seite";
+  window.addEventListener("pagereveal", function (event) {
+    if (event.viewTransition && root.dataset.open) root.dataset.open = "bild";
+  });
+  // später als das Ende von data-enter (unten), sonst kämen die Blöcke danach noch einmal herein
+  document.addEventListener("DOMContentLoaded", function () {
+    setTimeout(function () {
+      delete root.dataset.open;
+    }, 1300);
+  });
+})();
+
 // Danach: dem System folgen, solange „System“ gewählt ist, und eine neue Wahl speichern, im Browser für den
 // schnellen Start und, wenn jemand angemeldet ist, im Benutzerprofil, damit sie auf jedem Gerät gilt.
 (function () {

@@ -12,7 +12,7 @@ from sqlalchemy import text
 from app import access, docs, estate, fmt, ledger, rents, works
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
-from app.web.common import Admin, Manager, OptInt, Reader, csv_response, redirect, render
+from app.web.common import Admin, Manager, OptInt, PeriodKey, Reader, csv_response, redirect, render
 
 router = APIRouter(include_in_schema=False)
 ZERO = Decimal(0)
@@ -31,7 +31,7 @@ def _amount(form, name: str) -> Decimal | None:
 # --- Häuser ----------------------------------------------------------------------------------------------------------
 
 @router.get("/haeuser")
-async def houses(request: Request, session: Reader, zeitraum: str = "12m"):
+async def houses(request: Request, session: Reader, zeitraum: PeriodKey):
     today = date.today()
     async with request.app.state.engine.connect() as conn:
         money = session.user.scope_of("buchungen")  # Ergebnis je Haus: nur, wo er die Buchungen hat
@@ -136,7 +136,7 @@ async def house_delete(request: Request, session: Admin, house_id: int):
 
 
 @router.get("/haeuser/{house_id}")
-async def house_page(request: Request, session: Reader, house_id: int, zeitraum: str = "12m",
+async def house_page(request: Request, session: Reader, house_id: int, zeitraum: PeriodKey,
                      eigentuemer: OptInt = None):
     today, user = date.today(), session.user
     scope = user.scope_of("objekt")
@@ -312,7 +312,7 @@ async def unit_delete(request: Request, session: Admin, unit_id: int):
 
 
 @router.get("/wohnungen/{unit_id}")
-async def unit_page(request: Request, session: Reader, unit_id: int, tab: str = "ueberblick", zeitraum: str = "12m"):
+async def unit_page(request: Request, session: Reader, unit_id: int, zeitraum: PeriodKey, tab: str = "ueberblick"):
     today, user = date.today(), session.user
     async with request.app.state.engine.connect() as conn:
         unit = await estate.unit(conn, unit_id, today)
@@ -362,8 +362,8 @@ async def unit_page(request: Request, session: Reader, unit_id: int, tab: str = 
                             "booking_count": booking_count, "documents": documents, "document_count": document_count,
                             "paid": paid, "due": due, "timeline": _timeline(unit, terms.get(unit.lease_id, []), today)})
         elif tab == "zahlungen":
-            # ein gewähltes Jahr grenzt auch die Liste ein; sonst stehen alle Buchungen da
-            chosen = (start, end) if period.key.isdigit() else (None, None)
+            # ein gewähltes Jahr und eine Zeitspanne grenzen auch die Liste ein; sonst stehen alle Buchungen da
+            chosen = (start, end) if period.bounded else (None, None)
             bookings, booking_count, total = await ledger.listing(conn, scope=scope, unit_id=unit_id, limit=300,
                                                                   since=chosen[0], until=chosen[1])
             months = []

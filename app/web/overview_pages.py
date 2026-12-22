@@ -16,7 +16,7 @@ from sqlalchemy import text
 
 from app import access, charts, docs, estate, fmt, hints, ledger
 from app.auth.deps import csrf_protect
-from app.web.common import Manager, OptInt, Reader, _query, csv_response, redirect, render
+from app.web.common import Manager, OptInt, PeriodKey, Reader, _query, csv_response, redirect, render
 
 router = APIRouter(include_in_schema=False)
 ZERO = Decimal(0)
@@ -38,7 +38,7 @@ async def _trend(conn, own: access.Scope, period: ledger.Period, *, house_id=Non
         unit = "Monat"
     else:
         rows = await ledger.by_year(conn, scope=own, house_id=house_id, unit_id=unit_id, first=period.start.year,
-                                    last=period.end.year)
+                                    last=period.end.year, since=period.start, until=period.end)
         groups = [(str(year), str(year), [totals.income, totals.expenses], BOOKINGS + _query(place, jahr=year))
                   for year, totals in rows]
         unit = "Jahr"
@@ -51,7 +51,7 @@ def _label_only(row, **blank):
 
 
 @router.get("/")
-async def overview(request: Request, session: Reader, zeitraum: str = "12m"):
+async def overview(request: Request, session: Reader, zeitraum: PeriodKey):
     today, user = date.today(), session.user
     own, objects = user.scope_of("buchungen"), user.scope_of("objekt")  # Geld und Diagramm; Häuser und Belegung
     async with request.app.state.engine.connect() as conn:
@@ -157,14 +157,14 @@ async def _stats(conn, user, today: date, zeitraum: str, haus: int | None, wohnu
 
 
 @router.get("/statistiken")
-async def stats(request: Request, session: Reader, zeitraum: str = "12m", haus: OptInt = None, wohnung: OptInt = None):
+async def stats(request: Request, session: Reader, zeitraum: PeriodKey, haus: OptInt = None, wohnung: OptInt = None):
     async with request.app.state.engine.connect() as conn:
         context = await _stats(conn, session.user, date.today(), zeitraum, haus, wohnung)
     return await render(request, "stats.html", context, session=session, active="stats")
 
 
 @router.get("/statistiken/export")
-async def stats_export(request: Request, session: Reader, zeitraum: str = "12m", haus: OptInt = None,
+async def stats_export(request: Request, session: Reader, zeitraum: PeriodKey, haus: OptInt = None,
                        wohnung: OptInt = None):
     async with request.app.state.engine.connect() as conn:
         data = await _stats(conn, session.user, date.today(), zeitraum, haus, wohnung)

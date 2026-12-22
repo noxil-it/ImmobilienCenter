@@ -265,7 +265,7 @@
 </section>
 {% endif %}
 <section class="card mt-5">
-  <div class="flex flex-wrap items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Buchungen{% if period.key.isdigit() %} · {{ period.title }}{% endif %}</h2><span class="text-sm text-muted">{{ booking_count }} · Summe {{ total | signed(2) }}</span></div>
+  <div class="flex flex-wrap items-baseline justify-between gap-3 px-6 pt-6 pb-3"><h2 class="heading text-lg">Buchungen{% if period.bounded %} · {{ period.title }}{% endif %}</h2><span class="text-sm text-muted">{{ booking_count }} · Summe {{ total | signed(2) }}</span></div>
   {% if bookings %}
   <div class="table-wrap">
     <table class="data-table">

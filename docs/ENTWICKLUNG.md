@@ -257,9 +257,19 @@ eingeschleuster Text in eine Seite geraten. `tests/test_csp.py` hält die Regeln
   mehrere als JSON in `data-config="{{ {…} | tojson | forceescape }}"` am Element der Komponente (`withConfig` in
   `app.js` liest es), einzelne am Element, das den Ausdruck trägt (`data-key="{{ s.key }}"` und im Ausdruck
   `$el.dataset.key`; in einer Methode `this.$el.dataset…`). Werte aus `dataset` sind immer Text.
+- Datumsfelder einer Zeitspanne tragen `data-rand="anfang"` oder `"ende"`: Sie nehmen auch ein Jahr oder einen Monat
+  und setzen dessen ersten oder letzten Tag. Seiten mit dem Umschalter für den Zeitraum (`period_switch`) nehmen ihn als
+  `zeitraum: PeriodKey` entgegen (`app/web/common.py`); er darf nicht in einem anderen Formular stehen.
 - Stile: `style-src` erlaubt `'unsafe-inline'`, weil Diagramme und Balken ihre Lage als `style`-Attribut tragen.
 - Prüfen im Browser: Die Konsole zeigt jeden Verstoß („violates the following Content Security Policy directive“)
   und jeden Ausdruck, den der CSP-Build nicht versteht („Alpine Expression Error“).
+
+## Öffnen nach der Anmeldung
+
+Das Formular mit `data-oeffnen` merkt den Kreis vor (`app.js`), `theme.js` löst ihn auf der nächsten Seite ein und setzt
+`html[data-open]`, das Aussehen steht in `input.css` (`ic-open`). Der Kreis beginnt in der Mitte des Logos: `--ic-open`
+hat je einen festen Wert für Handy, Seitenleiste und eingeklappte Leiste. Wer Abstand oder Kopf der Leiste ändert, passt
+ihn an.
 
 ## Druck
 

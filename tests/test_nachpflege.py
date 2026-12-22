@@ -7,7 +7,8 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import text
 
-from app import access, audit, ledger, nk
+from app import access, audit, fmt, ledger, nk
+from app.web import overview_pages
 from tests.conftest import add_user, make_client
 from tests.test_ausbau import flash, house_with_units, lease, statement
 from tests.test_seiten import pdf_text
@@ -274,3 +275,89 @@ async def test_jahr_ueberall_waehlbar(engine, tmp_path):
         paid = (await client.get(f"/wohnungen/1?tab=zahlungen&zeitraum={old}")).text
         assert f"Mieten · {old}" in paid and f"Buchungen · {old}" in paid and "Dachrinne" in paid
         assert "Dachrinne" not in (await client.get(f"/wohnungen/1?tab=zahlungen&zeitraum={old + 1}")).text
+
+
+def test_freie_zeitspanne():
+    today, first = date(2026, 12, 22), date(2015, 1, 1)
+
+    def span(key: str, earliest: date | None = first):
+        found = ledger.period(key, today, earliest)
+        return found.key, found.start, found.end
+
+    years = ledger.period("2025-2026", today, first)
+    assert (years.start, years.end, years.title) == (date(2025, 1, 1), date(2026, 12, 31), "2025–2026")
+    assert years.before == (date(2023, 1, 1), date(2024, 12, 31)) and years.link == "?zeitraum=2025-2026"
+    assert years.custom and years.bounded and years.year is None
+    # dieselbe Spanne aus den Feldern Von und Bis, auch vertauscht; genau ein Jahr ist das Jahr
+    assert span("2025-01-01_2026-12-31") == span("2026-12-31_2025-01-01") == span("2026-2025") == span("2025-2026")
+    assert span("2025-01-01_2025-12-31") == span("2025-2025") == span("2025")
+    # ganze Monate vergleichen sich mit ebenso vielen Monaten, Tage mit ebenso vielen Tagen
+    months = ledger.period("2025-03-01_2025-05-31", today, first)
+    assert months.before == (date(2024, 12, 1), date(2025, 2, 28)) and months.title == "03.2025–05.2025"
+    days = ledger.period("2025-03-10_2025-03-19", today, first)
+    assert days.before == (date(2025, 2, 28), date(2025, 3, 9)) and days.title == "10.03.2025 – 19.03.2025"
+    # eine Seite offen
+    assert span("2024-05-01_")[1:] == (date(2024, 5, 1), date(2026, 12, 31))
+    assert span("_2020-06-30")[1:] == (first, date(2020, 6, 30))
+    assert span("_2026-06-30", None)[1:] == (date(2026, 1, 1), date(2026, 6, 30))
+    # Unlesbares und Jahre außerhalb: zwölf Monate; zu weite Spannen werden gekürzt
+    for key in ("_", "2025-02-30_2025-03-01", "abc_def", "2025-", "0001-0002", "9000-9999", "9000-01-01_9001-01-01"):
+        assert span(key)[0] == "12m", key
+    assert span("0001-01-01_9999-12-31")[1:] == (date(1900, 1, 1), date(2027, 12, 31))
+    assert not ledger.period("12m", today, first).custom and not ledger.period("gesamt", today, first).bounded
+
+
+async def test_zeitspanne_ueberall_waehlbar(engine, tmp_path):
+    await add_user(engine, "verwaltung", "verwalter")
+    this = date.today().year
+    old = this - 4
+    async with make_client(engine, tmp_path) as client:
+        await client.login("verwaltung")
+        await house_with_units(client, 1)
+        await lease(client, 1, "Erika Beispiel", date(old, 1, 1).isoformat())
+        async with engine.begin() as conn:
+            for day, amount, label in ((date(old, 2, 1), -1000, "Vorher"), (date(old, 6, 1), -200, "Dachrinne"),
+                                       (date(old + 1, 6, 1), -30, "Fenster"), (date(old + 3, 3, 1), -4, "Klingel"),
+                                       (date(old + 3, 11, 1), -5000, "Danach")):
+                await conn.execute(text(
+                    "INSERT INTO bookings (booked_on, house_id, unit_id, category, amount, label) "
+                    "VALUES (:d, 1, 1, 'reparatur', :a, :l)"), {"d": day, "a": amount, "l": label})
+        years, title = f"{old}-{old + 1}", f"{old}–{old + 1}"
+        for url in ("/", "/haeuser", "/haeuser/1", "/wohnungen/1", "/wohnungen/1?tab=zahlungen", "/statistiken",
+                    "/statistiken?haus=1", "/statistiken?wohnung=1"):
+            mark = "&" if "?" in url else "?"
+            for query in (f"zeitraum={years}", f"von={old}-01-01&bis={old + 1}-12-31"):
+                page = await client.get(f"{url}{mark}{query}")
+                assert page.status_code == 200 and title in page.text, (url, query)
+                assert f'name="von" value="{old}-01-01"' in page.text, (url, query)
+        assert f'href="/haeuser/1?zeitraum={years}"' in (await client.get(f"/haeuser?zeitraum={years}")).text
+        stats = (await client.get(f"/statistiken?haus=1&zeitraum={years}")).text
+        assert f'name="zeitraum" value="{years}"' in stats and "1.230" in stats  # bleibt beim Wechsel des Hauses
+        assert f"haus=1&amp;zeitraum={years}" in stats  # und im Export
+        export = await client.get(f"/statistiken/export?haus=1&zeitraum={years}")
+        assert export.status_code == 200 and "1.230" in export.text
+        paid = (await client.get(f"/wohnungen/1?tab=zahlungen&zeitraum={years}")).text
+        assert "Dachrinne" in paid and "Fenster" in paid and "Klingel" not in paid and f"Buchungen · {title}" in paid
+        # mehr als zwei Jahre: Säulen je Jahr, die angebrochenen Jahre am Rand nur mit ihrem Teil
+        part = await client.get(f"/statistiken?wohnung=1&von={old}-05-15&bis={old + 3}-04-30")
+        assert part.status_code == 200 and "Einnahmen und Ausgaben je Jahr" in part.text
+        async with engine.connect() as conn:
+            trend = await overview_pages._trend(
+                conn, access.ALL, ledger.period(f"{old}-05-15_{old + 3}-04-30", date.today(), None), unit_id=1)
+        spent = {group["label"]: group["bars"][1]["text"] for group in trend["groups"]}
+        assert trend["unit"] == "Jahr"
+        assert spent == {str(old + n): fmt.eur(Decimal(value)) for n, value in enumerate((200, 30, 0, 4))}
+        # beginnt die Spanne mitten im Monat, zählt dessen Miete auf beiden Seiten
+        unit = (await client.get(f"/wohnungen/1?von={old}-02-10&bis={old}-04-30")).text
+        assert "3 von 3" in unit
+
+
+async def test_oeffnen_nur_nach_der_anmeldung(engine, tmp_path):
+    """Nur das Formular der Anmeldung merkt das Öffnen vor; einlösen kann es nur eine Seite mit Anmeldung (data-side)."""
+    await add_user(engine, "verwaltung", "verwalter")
+    async with make_client(engine, tmp_path) as client:
+        page = (await client.get("/anmelden")).text
+        assert 'action="/anmelden" data-oeffnen' in page and " data-side>" not in page
+        await client.login("verwaltung")
+        home = (await client.get("/")).text
+        assert "data-oeffnen" not in home and " data-side>" in home

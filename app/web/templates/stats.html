@@ -10,15 +10,16 @@
   </div>
   <a class="btn btn-quiet" href="/statistiken/export{{ query(base, zeitraum=period.key) }}">{{ icon("download", "h-4 w-4") }}CSV</a>
 </header>
-<form method="get" class="mt-6 flex flex-wrap items-end gap-3">
+<div class="mt-6 flex flex-wrap items-end justify-between gap-3">
+<form method="get" class="flex flex-wrap items-end gap-3">
   <input type="hidden" name="zeitraum" value="{{ period.key }}">
   <div class="min-w-52"><label class="field-label" for="haus">Haus</label><select class="input" id="haus" name="haus" data-auto="submit"><option value="">Alle Häuser</option>{% for h in houses %}<option value="{{ h.id }}" {{ "selected" if house and house.id == h.id }}>{{ h.name }}</option>{% endfor %}</select></div>
   {% if house %}
   <div class="min-w-52"><label class="field-label" for="wohnung">Wohnung</label><select class="input" id="wohnung" name="wohnung" data-auto="submit"><option value="">Alle Wohnungen</option>{% for u in units %}<option value="{{ u.id }}" {{ "selected" if unit and unit.id == u.id }}>{{ u.label }}{% if u.tenant %} · {{ u.tenant }}{% endif %}</option>{% endfor %}</select></div>
   {% endif %}
-  <span class="flex-1"></span>
-  {{ period_switch(period, base) }}
 </form>
+{{ period_switch(period, base) }}
+</div>
 
 <section class="mt-5 grid gap-5 sm:grid-cols-2 xl:grid-cols-4" aria-label="Kennzahlen">
   <div class="card kpi"><p class="label-quiet">Einnahmen</p><p class="kpi-value">{{ totals.income | eur }}</p><p class="kpi-note">{{ delta(change.income) }}</p></div>

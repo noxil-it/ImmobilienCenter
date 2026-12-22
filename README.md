@@ -8,7 +8,7 @@ eigenen Server.
 
 | Bereich | Kurz |
 |---|---|
-| Übersicht | Einnahmen, Ausgaben und Ergebnis im gewählten Zeitraum (zwölf Monate, jedes Jahr seit dem ersten mit Daten oder gesamt; ebenso bei Häusern, Wohnungen und Statistiken), Belegung, Verlauf je Monat oder Jahr, Fristen und Hinweise |
+| Übersicht | Einnahmen, Ausgaben und Ergebnis im gewählten Zeitraum (zwölf Monate, jedes Jahr seit dem ersten mit Daten, gesamt oder eine freie Zeitspanne von – bis; ebenso bei Häusern, Wohnungen und Statistiken), Belegung, Verlauf je Monat oder Jahr, Fristen und Hinweise |
 | Häuser | Kennzahlen je Haus, Wohnungen mit Mieter, Miete je m², Mietdauer und Ergebnis; Gewinn und Verlust je Jahr; Stammdaten (Grundbuch, Grundsteuer, Energieausweis, Heizung), Eigentümer und Vermieter im Zeitverlauf |
 | Wohnungen & Mieter | Mietvertrag auf einen Blick (Miete mit weiteren Bestandteilen, Vorauszahlungen, Kaution, Kündigung, Rechtsstreit), Personen und Personenzahl im Verlauf, Mietanpassungen, Zahlungen, Abrechnungen und Dokumente der Wohnung; Garagen und Stellplätze als Nebenobjekt |
 | Instandhaltung | Verzeichnis der Arbeiten je Haus und Wohnung: Instandhaltungsübersicht (wann wurde was gemacht, mit zugeordneten Dokumenten und Verzeichnissen) und Tätigkeitsübersicht (Dauer, Stundensatz, Betrag; Fremdleistungen mit Rechnung, auf Wunsch gleich als Ausgabe gebucht), je Arbeit eine Seite mit ihren Unterlagen, Export als CSV |

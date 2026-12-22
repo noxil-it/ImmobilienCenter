@@ -1,5 +1,21 @@
 # ImmobilienCenter – Änderungen
 
+## 0.14.0 (22.12.2026)
+
+Freie Zeitspannen in den Auswertungen, freistehende Seitenleiste.
+
+- „Zeitraum“ neben „Gesamt“ öffnet die Felder Von und Bis. Sie nehmen ein Jahr (2025 bis 2026), einen Monat (03.2025)
+  oder einen Tag; bleibt eine Seite leer, reicht der Zeitraum vom Beginn der Daten bzw. bis zum laufenden Monat.
+  Das gilt für Übersicht, Häuser, Wohnungen und Statistiken samt CSV, und die Wahl geht beim Wechsel zu einem Haus oder
+  einer Wohnung mit
+- Verglichen wird mit dem gleich langen Zeitraum davor. In den Zahlungen einer Wohnung grenzt die Zeitspanne auch die
+  Liste der Buchungen ein
+- Diagramme je Jahr zählen angebrochene Jahre am Rand der Zeitspanne nur mit ihrem Teil
+- Die Seitenleiste steht frei auf der Fläche, mit etwas Abstand zum Rand und runden Ecken, auch eingeklappt. Farben
+  und Platz des Inhalts bleiben, ebenso das Menü am Handy
+- Nach der Anmeldung öffnet sich die Oberfläche einmal als Kreis vom Logo her. Sonst nie, und nicht bei „Bewegung
+  reduzieren“
+
 ## 0.13.0 (21.12.2026)
 
 Mieter-Bereich: Mieter melden sich mit einem eigenen Zugang an und sehen unter `/mein` ihre Wohnung – und nur sie.

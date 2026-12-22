@@ -738,6 +738,16 @@ document.addEventListener("DOMContentLoaded", () => {
     const year = m[3] ? (m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3])) : new Date().getFullYear();
     return make(year, Number(m[2]), Number(m[1]));
   }
+  // Felder einer Zeitspanne (data-rand="anfang" oder "ende") nehmen auch ein Jahr (2025) oder einen Monat (03.2025):
+  // gemeint ist dessen erster oder letzter Tag
+  function read(input) {
+    const edge = input.dataset.rand;
+    const m = edge ? /^(?:(\d{1,2})[./\-\s])?(\d{4})$/.exec(input.value.trim()) : null;
+    if (!m) return parseDate(input.value);
+    const month = m[1] ? Number(m[1]) : edge === "ende" ? 12 : 1;
+    if (month < 1 || month > 12) return null;
+    return make(Number(m[2]), month, edge === "ende" ? new Date(Number(m[2]), month, 0).getDate() : 1);
+  }
   // 7, 07, 7:30, 07.30, 730, 1930
   function parseTime(text) {
     const m = /^(\d{1,2})(?:[:.\s]?(\d{2}))?$/.exec(text.trim());
@@ -755,7 +765,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let message = "";
     let iso = "";
     if (text) {
-      const date = parseDate(text);
+      const date = read(input);
       const { min, max } = limits(input);
       if (!date) message = icText("Bitte ein Datum eingeben, z. B. 17.12.2026.");
       else if (min && date < min) message = `${icText("Frühestens")} ${show(min)}.`;
@@ -804,7 +814,7 @@ document.addEventListener("DOMContentLoaded", () => {
   };
 
   function render(focus) {
-    const chosen = parseDate(field.value);
+    const chosen = read(field);
     const now = today();
     const first = new Date(view.getFullYear(), view.getMonth(), 1);
     const offset = (first.getDay() + 6) % 7; // die Woche beginnt am Montag
@@ -872,7 +882,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (input.disabled || input.readOnly) return;
     if (field === input && !focus) return;
     field = input;
-    cursor = parseDate(input.value) || today();
+    cursor = read(input) || today();
     view = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
     const host = input.closest("dialog") || document.body; // ein offener Dialog liegt über allem anderen
     if (cal.parentNode !== host) host.append(cal);
@@ -963,7 +973,7 @@ document.addEventListener("DOMContentLoaded", () => {
     input.removeAttribute("name");
     input.type = "text";
     input.classList.add("date-input");
-    input.placeholder = icText("TT.MM.JJJJ");
+    input.placeholder ||= icText("TT.MM.JJJJ");
     input.maxLength = 10;
     input.size = 12;
     input.autocomplete = "off";
@@ -992,7 +1002,7 @@ document.addEventListener("DOMContentLoaded", () => {
     check(input, false);
     input.addEventListener("input", () => {
       check(input, false);
-      const typed = parseDate(input.value);
+      const typed = read(input);
       if (field === input && typed) {
         cursor = typed;
         view = new Date(typed.getFullYear(), typed.getMonth(), 1);
@@ -1044,6 +1054,19 @@ document.addEventListener("DOMContentLoaded", () => {
     }).observe(document.body, { childList: true, subtree: true });
   });
 })();
+
+// Anmeldung: beim Absenden vormerken, dass sich die Oberfläche auf der nächsten Seite vom Logo her öffnet (theme.js).
+// data-open nimmt den Teilen dieser Seite die Namen für den Seitenwechsel: Sie bleibt als ein Bild unter dem Kreis.
+document.addEventListener("submit", (event) => {
+  if (event.defaultPrevented || !event.target.matches("[data-oeffnen]")) return;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  try {
+    sessionStorage.setItem("ic-oeffnen", String(Date.now()));
+    document.documentElement.dataset.open = "start";
+  } catch {
+    // ohne Speicher wechselt die Seite wie jede andere
+  }
+});
 
 // Haken nach dem Bestätigen. Ein Formular mit data-haken merkt beim Absenden vor, dass auf der nächsten
 // Seite der Haken einmal gezeichnet wird: jeder .tick der Seite, dazu einer vor der Erfolgsmeldung. Ohne den Vermerk
@@ -1121,6 +1144,20 @@ document.addEventListener("alpine:init", () => {
 
   // Aufklappmenü („Neu“ über der Seite)
   Alpine.data("icMenu", () => ({ open: false }));
+
+  // Zeitraum von – bis: Der Kalender der Datumsfelder liegt am Ende der Seite, ein Klick darin schließt nichts
+  Alpine.data("icPeriod", () => ({
+    open: false,
+    left: false, // links ist kein Platz: Das Feld schließt mit der linken statt der rechten Kante des Knopfs ab
+    toggle() {
+      this.left = this.$el.getBoundingClientRect().right < 368;
+      this.open = !this.open;
+      if (this.open) this.$nextTick(() => this.$refs.von.focus());
+    },
+    leave(event) {
+      if (!event.target.closest("#ic-kalender")) this.open = false;
+    },
+  }));
 
   Alpine.data("icTheme", () => ({
     pref: window.icTheme.pref(),

@@ -10,7 +10,7 @@
   <p role="alert" class="notice notice-error mt-6" x-data="icPlainHttp" x-cloak x-show="plain">Die Anmeldung geht nur über HTTPS. Bitte die Adresse mit <span class="font-mono">https://</span> aufrufen.</p>
   {% endif %}
   {% if error %}<p role="alert" class="notice notice-error mt-6">{{ error }}</p>{% endif %}
-  <form method="post" action="/anmelden" class="card mt-6 space-y-5 p-6">
+  <form method="post" action="/anmelden" data-oeffnen class="card mt-6 space-y-5 p-6">
     <input type="hidden" name="login_token" value="{{ login_token }}">
     <input type="hidden" name="weiter" value="{{ target }}">
     <div>

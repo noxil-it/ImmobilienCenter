@@ -58,9 +58,10 @@
 </nav>
 {% endmacro %}
 
-{# Umschalter für den Zeitraum: period aus ledger.period, base = laufende Filter der Seite #}
+{# Umschalter für den Zeitraum: period aus ledger.period, base = laufende Filter der Seite. Er enthält ein eigenes
+   Formular (Von – Bis) und steht darum nie in einem anderen. #}
 {% macro period_switch(period, base={}) %}
-<nav aria-label="Zeitraum" class="flex flex-wrap gap-2">
+<nav aria-label="Zeitraum" class="relative flex flex-wrap gap-2">
   {% for key, label in period.options %}
   {% if key == "gesamt" and period.years | length > 2 %}
   {# jedes Jahr seit dem ersten mit Daten; das <select> klappt die eigene Liste auf (app.js) #}
@@ -71,6 +72,17 @@
   {% endif %}
   <a class="chip {{ 'chip-on' if key == period.key }}" href="{{ query(base, zeitraum=key) }}" {% if key == period.key %}aria-current="true"{% endif %}>{{ label }}</a>
   {% endfor %}
+  <div class="sm:relative" x-data="icPeriod" @keydown.escape="open = false" @click.outside="leave($event)">
+    <button type="button" class="chip gap-2 {{ 'chip-on' if period.custom }}" @click="toggle()" :aria-expanded="open.toString()" aria-expanded="false" aria-haspopup="true">{{ period.title if period.custom else "Zeitraum" }}{{ icon("down", "h-4 w-4 text-muted") }}</button>
+    <form method="get" class="menu period-menu pop" :class="left ? 'period-left' : ''" aria-label="Zeitraum wählen" x-show="open" x-cloak>
+      {% for name, value in base.items() if value %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+      <div class="grid grid-cols-2 gap-3">
+        <div><label class="field-label" for="zeitraum-von">Von</label><input class="input" type="date" id="zeitraum-von" name="von" value="{{ period.start.isoformat() if period.custom }}" placeholder="z. B. {{ period.years[0] - 1 }}" data-rand="anfang" x-ref="von"></div>
+        <div><label class="field-label" for="zeitraum-bis">Bis</label><input class="input" type="date" id="zeitraum-bis" name="bis" value="{{ period.end.isoformat() if period.custom }}" placeholder="z. B. {{ period.years[0] }}" data-rand="ende"></div>
+      </div>
+      <button class="btn btn-primary mt-4 w-full">Anwenden</button>
+    </form>
+  </div>
 </nav>
 {% endmacro %}
 

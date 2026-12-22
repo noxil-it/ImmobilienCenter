@@ -8,6 +8,7 @@ Umlagefähige Betriebskosten und die Vorauszahlungen der Mieter darauf laufen du
 Sie gleichen sich über die Nebenkostenabrechnung aus (Nachzahlung und Erstattung ebenso).
 """
 
+import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
@@ -132,10 +133,18 @@ async def by_month(conn: AsyncConnection, start: date, end: date, *, scope: Scop
 
 
 async def by_year(conn: AsyncConnection, *, scope: Scope, house_id: int | None = None, unit_id: int | None = None,
-                  first: int | None = None, last: int | None = None) -> list[tuple[int, Totals]]:
-    """Je Jahr eine Zeile, lückenlos vom ersten Jahr mit Buchung (oder first) bis last."""
+                  first: int | None = None, last: int | None = None, since: date | None = None,
+                  until: date | None = None) -> list[tuple[int, Totals]]:
+    """Je Jahr eine Zeile, lückenlos vom ersten Jahr mit Buchung (oder first) bis last. since und until schneiden
+    angebrochene Jahre am Rand ab."""
     params: dict = {}
     where = _scope(scope, house_id, unit_id, params)
+    if since is not None:
+        where += " AND b.booked_on >= :since"
+        params["since"] = since
+    if until is not None:
+        where += " AND b.booked_on <= :until"
+        params["until"] = until
     rows = await conn.execute(text(
         f"SELECT extract(year FROM b.booked_on)::int AS year, {SUMS} FROM bookings b WHERE true{where} GROUP BY 1"),
         params)
@@ -453,7 +462,7 @@ async def rent_months(conn: AsyncConnection, lease_id: int, start: date, end: da
         "SELECT l.start_on, l.end_on, l.pay_day, l.pay_day_from, (SELECT count(*) FROM bookings b "
         "WHERE b.category = 'miete' AND b.lease_id = l.id AND b.rent_month BETWEEN :start AND :end) AS paid "
         "FROM leases l WHERE l.id = :id"),
-        {"id": lease_id, "start": start, "end": end})).one_or_none()
+        {"id": lease_id, "start": fmt.month_start(start), "end": end})).one_or_none()
     if row is None:
         return 0, 0
     first, last = max(row.start_on, start), min(row.end_on or end, end)
@@ -486,16 +495,68 @@ class Period:
         """Das gewählte Jahr, wenn es nicht schon als eigener Knopf dasteht."""
         return int(self.key) if self.key.isdigit() and self.key not in {key for key, _ in self.options} else None
 
+    @property
+    def custom(self) -> bool:
+        """Eine frei gewählte Zeitspanne (Von – Bis), kein Knopf und kein einzelnes Jahr."""
+        return self.key not in ("12m", "gesamt") and not self.key.isdigit()
+
+    @property
+    def bounded(self) -> bool:
+        """Ein bestimmtes Jahr oder eine Zeitspanne: grenzt auch Listen ein."""
+        return self.key not in ("12m", "gesamt")
+
+
+def _span(key: str, today: date, earliest: date | None) -> tuple[date, date] | None:
+    """Beginn und Ende einer Zeitspanne: „2025-2026“ (ganze Jahre) oder „2025-03-01_2026-06-30“ (Tage). Fehlt bei
+    Tagen eine Seite, reicht sie bis zum Beginn der Daten bzw. zum laufenden Monat. Vertauschtes wird gedreht."""
+    if match := re.fullmatch(r"([0-9]{4})-([0-9]{4})", key):
+        low, high = sorted(map(int, match.groups()))
+        if low < 1900 or low > today.year + 1:
+            return None
+        return date(low, 1, 1), date(min(high, today.year + 1), 12, 31)
+    since, mark, until = key.partition("_")
+    if not mark or not (since or until):
+        return None
+    try:
+        start = date.fromisoformat(since) if since else earliest or date(today.year, 1, 1)
+        end = date.fromisoformat(until) if until else fmt.month_end(today)
+    except ValueError:
+        return None
+    start, end = sorted((start, end))
+    if end.year < 1900 or start.year > today.year + 1:
+        return None
+    return max(start, date(1900, 1, 1)), min(end, date(today.year + 1, 12, 31))
+
+
+def _span_before(start: date, end: date) -> tuple[date, date]:
+    """Der gleich lange Zeitraum davor: bei ganzen Monaten ebenso viele Monate, sonst ebenso viele Tage."""
+    last = start - timedelta(days=1)
+    if start.day == 1 and end == fmt.month_end(end):
+        return fmt.add_months(start, -len(fmt.months_in(start, end))), last
+    return last - (end - start), last
+
 
 def period(key: str, today: date, earliest: date | None) -> Period:
     """Zeitraum der Auswertungen: „12m“ (die letzten zwölf Monate bis Monatsende), ein Jahr oder „gesamt“.
 
     Als Knöpfe stehen das laufende und das vorige Jahr da; jedes Jahr seit dem ersten mit Daten (earliest) lässt
-    sich aus der Liste wählen. Mit dem Jahreswechsel rückt das neue Jahr von selbst nach."""
+    sich aus der Liste wählen. Mit dem Jahreswechsel rückt das neue Jahr von selbst nach. Dazu kommt die freie
+    Zeitspanne (_span); ihr Schlüssel wird vereinheitlicht: ein ganzes Jahr „2025“, ganze Jahre „2025-2026“, sonst
+    beide Tage."""
     options = [("12m", "12 Monate"), (str(today.year), str(today.year)), (str(today.year - 1), str(today.year - 1)),
                ("gesamt", "Gesamt")]
     first = min(earliest.year, today.year - 1) if earliest else today.year - 1
     years = list(range(today.year, max(first, 1900) - 1, -1))
+    if span := _span(key, today, earliest):
+        start, end = span
+        if (start.month, start.day, end.month, end.day) != (1, 1, 12, 31):
+            whole = start.day == 1 and end == fmt.month_end(end)  # ganze Monate: „03.2025–06.2026“
+            title = f"{start:%m.%Y}–{end:%m.%Y}" if whole else f"{fmt.day(start)} – {fmt.day(end)}"
+            return Period(f"{start}_{end}", title, title, start, end, _span_before(start, end), options, years)
+        if start.year != end.year:
+            title = f"{start.year}–{end.year}"
+            return Period(f"{start.year}-{end.year}", title, title, start, end, _span_before(start, end), options, years)
+        key = str(start.year)  # genau ein Jahr
     if key.isdigit() and 1900 <= int(key) <= today.year + 1:
         year = int(key)
         if year not in years:  # ein Jahr außerhalb der Daten, von Hand aufgerufen

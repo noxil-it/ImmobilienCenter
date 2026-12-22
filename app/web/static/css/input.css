@@ -1159,6 +1159,13 @@
   .menu {
     @apply absolute right-0 z-30 mt-2 w-60 rounded-xl border border-line bg-surface p-1 shadow-lg;
   }
+  /* Von – Bis am Umschalter für den Zeitraum; am Telefon so breit wie die Leiste, damit nichts herausragt */
+  .period-menu {
+    @apply left-0 w-auto max-w-88 p-4 sm:left-auto sm:w-88;
+  }
+  .period-menu.period-left {
+    @apply right-auto left-0;
+  }
   .menu-item {
     @apply flex min-h-10 items-center gap-3 rounded-lg px-3 text-sm text-fg hover:bg-accent-surface;
   }
@@ -1789,6 +1796,48 @@
 }
 ::view-transition-old(ic-tabs) {
   display: none;
+}
+
+/* Öffnen nach der Anmeldung: Die Oberfläche geht als Kreis vom Logo her auf, einmal (html[data-open], theme.js).
+   --ic-open ist die Mitte des Logos: in der Leiste oben (Handy), in der freistehenden Seitenleiste, eingeklappt. Solange
+   gehören alle Teile zum Bild der ganzen Seite, und die Blöcke kommen nicht noch einzeln herein: eine Bewegung. */
+:root {
+  --ic-open: 2rem 1.75rem;
+}
+@media (width >= 48rem) {
+  :root {
+    --ic-open: 3.4375rem 3.625rem;
+  }
+  :root[data-side="schmal"] {
+    --ic-open: 3rem 3.4375rem;
+  }
+}
+html[data-open] :is(.side, .side nav, .nav-pill, .top-bar, .tab-bar) {
+  view-transition-name: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html[data-open] :is(#inhalt > div > :not(:only-child), #inhalt > div > :only-child > *) {
+    animation: none;
+  }
+  html[data-open="seite"] body {
+    animation: ic-open 0.55s cubic-bezier(0.45, 0, 0.25, 1) backwards;
+  }
+  html[data-open="bild"]::view-transition-old(root) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+  html[data-open="bild"]::view-transition-new(root) {
+    animation: ic-open 0.55s cubic-bezier(0.45, 0, 0.25, 1) both;
+    mix-blend-mode: normal;
+  }
+}
+@keyframes ic-open {
+  from {
+    clip-path: circle(0 at var(--ic-open));
+  }
+  to {
+    clip-path: circle(142vmax at var(--ic-open));
+  }
 }
 
 /* Druck: Jede Seite ist ein Bericht. Querformat, damit die Tabellen mit allen Spalten stehen wie am Schreibtisch

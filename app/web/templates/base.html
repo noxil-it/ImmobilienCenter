@@ -40,8 +40,10 @@
     </header>
     {% endif %}
 
-    {# Seitenleiste: hell im hellen, dunkel im dunklen Modus; auf Handybreite öffnet sie sich als Menü #}
-    <aside class="side {{ 'side-drawer' if user }} flex flex-col gap-4 border-side-line bg-sidebar p-4 text-side-fg print:hidden md:sticky md:top-0 md:h-screen md:w-72 md:shrink-0 md:gap-5 md:border-r md:px-4 md:py-6" id="seitenleiste" {% if user %}:class="{ 'side-open': menu }"{% endif %}>
+    {# Seitenleiste: hell im hellen, dunkel im dunklen Modus; auf Handybreite öffnet sie sich als Menü.
+       Ab Tabletbreite steht sie frei: rundum 0,75rem Abstand, runde Ecken. Der Inhalt rückt dafür näher (main, pl-7) und
+       bleibt an seinem Platz. Wer Abstand oder Kopf ändert, ändert auch die Mitte des Logos (--ic-open in input.css) #}
+    <aside class="side {{ 'side-drawer' if user }} flex flex-col gap-4 border-side-line bg-sidebar p-4 text-side-fg print:hidden md:sticky md:top-3 md:my-3 md:ml-3 md:h-[calc(100vh-1.5rem)] md:w-72 md:shrink-0 md:gap-5 md:rounded-2xl md:border md:px-4 md:py-6" id="seitenleiste" {% if user %}:class="{ 'side-open': menu }"{% endif %}>
       <div class="side-head {{ 'hidden md:flex' if user else 'flex' }} items-center gap-1">
         <a href="{{ home }}" class="flex min-w-0 flex-1 items-center gap-3 rounded px-2" aria-label="ImmobilienCenter, Übersicht">
           {{ logo() }}
@@ -121,7 +123,7 @@
       {# Rollt die Leiste, bleibt sie beim Seitenwechsel stehen: theme.js (icNavScroll) stellt sie vor dem ersten Bild #}
     </aside>
 
-    <main id="inhalt" class="min-w-0 flex-1 px-4 pt-6 pb-24 md:px-10 md:py-8">
+    <main id="inhalt" class="min-w-0 flex-1 px-4 pt-6 pb-24 md:py-8 md:pr-10 md:pl-7">
       {# bis 1920 px die ganze Breite, darüber 90 %: breite Bildschirme werden genutzt, ohne randlos zu werden #}
       <div class="mx-auto max-w-[max(120rem,90%)]">
         {% if user and not user.must_change_password %}

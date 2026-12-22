@@ -31,6 +31,14 @@ def _blank_as(default):
 # schickt, zählt wie nicht angegeben statt als Fehler.
 OptInt = Annotated[int | None, _blank_as(None)]
 
+
+def _period_key(zeitraum: str = "12m", von: str = "", bis: str = "") -> str:
+    """Der gewählte Zeitraum als Schlüssel für ledger.period. Die Felder Von und Bis des Umschalters gehen vor."""
+    return f"{von.strip()}_{bis.strip()}" if von.strip() or bis.strip() else zeitraum
+
+
+PeriodKey = Annotated[str, Depends(_period_key)]
+
 WEB_DIR = Path(__file__).parent
 STATIC_DIR = WEB_DIR / "static"
 STATIC_VERSION = str(int(time.time()))  # hängt an den Asset-URLs, damit Browser nach einem Update neu laden
