@@ -1,5 +1,11 @@
 # ImmobilienCenter – Änderungen
 
+## 0.15.1 (23.12.2026)
+
+- Neues Zeichen: I und C als zwei Baukörper unter einem gemeinsamen Dach statt des Haus-Symbols – in der
+  Seitenleiste, in der Leiste oben am Handy, im Browser-Tab und als Symbol auf dem Startbildschirm. Wer die Anwendung
+  dort schon abgelegt hat, sieht das neue Symbol je nach Gerät erst nach erneutem Hinzufügen
+
 ## 0.15.0 (22.12.2026)
 
 Bedienung auf dem Handy. Ab Tabletbreite und auf Papier bleibt alles, wie es war.

@@ -47,9 +47,10 @@
 </svg>
 {%- endmacro %}
 
-{# Zeichen der Anwendung: Haus im Quadrat, in der Schriftfarbe #}
+{# Zeichen der Anwendung: I und C als zwei Baukörper unter einem Dach, im Quadrat, in der Schriftfarbe. Dieselbe Form in
+   static/img/favicon.svg, daraus die Symbole icon-*.png #}
 {% macro logo(cls="h-9 w-9") -%}
-<svg class="{{ cls }} shrink-0" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="9" fill="currentColor"/><path d="M9.500 17.200 18 10l8.500 7.200M12 15.800V25.500h12V15.800M16 25.500v-5h4v5" fill="none" stroke="var(--ic-sidebar)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<svg class="{{ cls }} shrink-0" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="9" fill="currentColor"/><path d="M8 11 13.500 8.500V27H8ZM15.500 8.500 27.750 14.075V19L20.500 15.700V22.250H27.750V27H15.500Z" fill="var(--ic-sidebar)"/></svg>
 {%- endmacro %}
 
 {# Reiter innerhalb einer Seite: items = [(Schlüssel, Adresse, Beschriftung)] #}
