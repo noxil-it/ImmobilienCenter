@@ -1,7 +1,7 @@
 """Übersicht, Statistiken, Fristen und der Schnellzugriff.
 
 Übersicht, Fristen und Schnellzugriff sind zusammengesetzt (access.MIXED): Geldzahlen und Diagramm gehören zu den
-Buchungen, „Vermietet“, Häuser, Wohnungen, Mieter und die eigenen Termine zum Objekt, Dokumente zu den Dokumenten,
+Buchungen, die Abrechnungen in der Tabelle der Nebenkosten zu den Nebenkosten, „Vermietet“, Häuser, Wohnungen, Mieter und die eigenen Termine zum Objekt, Dokumente zu den Dokumenten,
 jeder Hinweis zu seinem Modul (app/hints.py). Die Statistiken sind Modul buchungen; Fläche, Belegung und Mieter stehen
 dort nur mit dem Modul Objekt am Haus."""
 
@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from app import access, charts, docs, estate, fmt, hints, ledger
+from app import access, charts, docs, estate, fmt, hints, ledger, nk
 from app.auth.deps import csrf_protect
 from app.web.common import Manager, OptInt, PeriodKey, Reader, _query, csv_response, redirect, render
 
@@ -54,15 +54,18 @@ def _label_only(row, **blank):
 async def overview(request: Request, session: Reader, zeitraum: PeriodKey):
     today, user = date.today(), session.user
     own, objects = user.scope_of("buchungen"), user.scope_of("objekt")  # Geld und Diagramm; Häuser und Belegung
+    statements = user.scope_of("nebenkosten")
     async with request.app.state.engine.connect() as conn:
         period = ledger.period(zeitraum, today, await ledger.earliest(conn, scope=own))
         now = await ledger.totals(conn, period.start, period.end, scope=own)
         before = await ledger.totals(conn, *period.before, scope=own) if period.before else None
         counts = await estate.counts(conn, today, scope=objects)
         # die Tabelle der Häuser: jedes, an dem er Buchungen oder das Objekt hat; je Zeile nur, was dazugehört
-        houses = [house if objects.allows(house.id) else _label_only(house, units=0, occupied=0, cold=ZERO, zip="", city="")
-                  for house in await estate.houses(conn, today, scope=user.scope)
-                  if objects.allows(house.id) or own.allows(house.id)]
+        everything = [house if objects.allows(house.id)
+                      else _label_only(house, units=0, occupied=0, cold=ZERO, zip="", city="")
+                      for house in await estate.houses(conn, today, scope=user.scope)]
+        houses = [house for house in everything if objects.allows(house.id) or own.allows(house.id)]
+        costs = await nk.by_house(conn, period.start, period.end, scope=statements, money=own)
         per_house = await ledger.by_house(conn, period.start, period.end, scope=own)
         trend = await _trend(conn, own, period)
         notes = await hints.items(conn, today, scope=user.scope, of=user.scope_of)
@@ -74,6 +77,10 @@ async def overview(request: Request, session: Reader, zeitraum: PeriodKey):
         "change": {key: ledger.change(getattr(now, key), getattr(before, key)) if before else None
                   for key in ("income", "expenses", "result")},
         "houses": [(house, per_house.get(house.id, ledger.Totals())) for house in houses],
+        # Nebenkosten: jedes Haus, an dem er Buchungen oder Abrechnungen hat, sobald es zu einem davon etwas gibt
+        "nk_total": nk.overall(list(costs.values())),
+        "nk": [(house, costs.get(house.id, nk.Balance())) for house in everything
+               if own.allows(house.id) or statements.allows(house.id)] if costs else [],
         "cold_due": sum((house.cold for house in houses), ZERO),
         "hints": notes[:6], "hint_count": len(notes),
     }, session=session, active="overview")

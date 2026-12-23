@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, period_switch, delta, money %}
+{% from "_macros.html" import icon, period_switch, delta, money, nk_result, nk_state %}
 {% block title %}{{ house.name }}{% endblock %}
 {% block content %}
 {% set can = user.edits("objekt", house.id) %}
@@ -19,7 +19,7 @@
 {# am Telefon ist die Seite lang: Sprungmarken zu ihren Abschnitten #}
 <nav class="jump-bar mt-5" aria-label="Abschnitte">
   <a href="#wohnungen">Wohnungen</a><a href="#stammdaten">Stammdaten</a><a href="#eigentuemer">Eigentümer</a>
-  {% if has.buchungen %}<a href="#jahre">Jahre</a><a href="#buchungen">Buchungen</a>{% endif %}
+  {% if has.buchungen %}<a href="#jahre">Jahre</a>{% endif %}{% if nk_years %}<a href="#nebenkosten">Nebenkosten</a>{% endif %}{% if has.buchungen %}<a href="#buchungen">Buchungen</a>{% endif %}
   {% if has.instandhaltung %}<a href="#instandhaltung">Instandhaltung</a>{% endif %}
 </nav>
 <section class="mt-5 md:mt-6 kpi-grid" aria-label="Kennzahlen">
@@ -150,6 +150,43 @@
     </div>
     {% else %}<p class="empty px-6 pb-6 text-sm">Noch nichts gebucht.</p>{% endif %}
   </section>
+{% endif %}
+
+{% if nk_years %}
+<section class="mt-5 grid gap-5 {{ '2xl:grid-cols-2' if cost_rows }}" id="nebenkosten">
+  <div class="card">
+    <div class="flex flex-wrap items-baseline justify-between gap-3 px-6 pt-6 pb-3">
+      <h2 class="heading text-lg">Nebenkosten je Jahr</h2>
+      {% if has.nebenkosten %}<a class="link text-sm" href="/nebenkosten?haus={{ house.id }}">Abrechnungen</a>{% endif %}
+    </div>
+    <div class="table-wrap">
+      <table class="data-table cards">
+        <thead><tr><th>Jahr</th><th class="num">Vorauszahlungen</th><th class="num">Kosten</th><th class="num" title="Vorauszahlungen minus Kosten">Saldo</th>{% if has.nebenkosten %}<th>Abrechnung</th>{% endif %}</tr></thead>
+        <tbody>
+          {% for year, b in nk_years %}
+          <tr><td class="c-title">{{ year }}</td><td class="num" data-label="Vorauszahlungen">{{ b.advances | eur }}</td><td class="num" data-label="Kosten">{{ b.costs | eur }}{% if b.from_statement %}<span class="block text-xs text-muted">laut Abrechnung</span>{% endif %}</td><td class="c-value num font-semibold">{{ nk_result(b) }}</td>{% if has.nebenkosten %}<td class="{{ 'c-wide' if b.statement else 'c-off' }}">{{ nk_state(b.statement) }}</td>{% endif %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% if cost_rows %}
+  <div class="card">
+    <div class="px-6 pt-6 pb-3"><h2 class="heading text-lg">Umlagefähige Kosten nach Kostenart</h2></div>
+    <div class="table-wrap table-keep">
+      <table class="data-table">
+        <thead><tr><th>Kostenart</th>{% for year in cost_years %}<th class="num">{{ year }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for name, amounts in cost_rows %}
+          <tr><td>{{ name }}</td>{% for amount in amounts %}<td class="num">{{ amount | eur }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+        <tfoot><tr><td>Gesamt</td>{% for total in cost_totals %}<td class="num">{{ total | eur }}</td>{% endfor %}</tr></tfoot>
+      </table>
+    </div>
+  </div>
+  {% endif %}
+</section>
 {% endif %}
 
 <section class="mt-5 grid gap-5 xl:grid-cols-2">

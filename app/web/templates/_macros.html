@@ -102,6 +102,17 @@
 <span class="{{ 'gain' if value > 0 else ('loss' if value < 0 else '') }}">{{ value | signed(digits) }}</span>
 {%- endmacro %}
 
+{# Nebenkosten (nk.Balance): Saldo aus Vorauszahlungen und Kosten; ein Plus ist kein Gewinn, deshalb ohne Farbe #}
+{% macro nk_result(b) -%}{{ b.result | signed(0) if b.result is not none else "–" }}{%- endmacro %}
+
+{# Stand der Abrechnung mit Verweis, darunter ihr Ergebnis; label steht vor dem Stand (Jahr der Abrechnung) #}
+{% macro nk_state(s, label="") -%}
+{% if s %}<a class="link text-sm" href="/nebenkosten/{{ s.id }}">{{ label ~ " " if label }}{{ "nacherfasst" if s.manual else ("abgeschlossen" if s.status == "abgeschlossen" else "Entwurf") }}</a>
+{%- if s.owed or s.credit %}<span class="block text-xs text-muted">{% if s.owed %}{{ s.owed | eur }} Nachzahlung{% endif %}{{ " · " if s.owed and s.credit }}{% if s.credit %}{{ s.credit | eur }} Guthaben{% endif %}</span>
+{%- elif s.status == "entwurf" and not s.manual %}<span class="block text-xs text-muted">Schritt {{ s.step }} von 4</span>{% endif %}
+{%- else %}<span class="text-muted">–</span>{% endif %}
+{%- endmacro %}
+
 {# Balken „done von total“; der Text daneben bleibt, der Balken ist Schmuck #}
 {% macro meter(done, total) -%}
 <span class="meter{{ ' meter-full' if total and done >= total }}" aria-hidden="true"><span style="width: {{ ((100 * done / total) | round | int) if total else 0 }}%"></span></span>

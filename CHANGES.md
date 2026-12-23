@@ -1,5 +1,14 @@
 # ImmobilienCenter – Änderungen
 
+## 0.16.0 (23.12.2026)
+
+- Übersicht: unter den Häusern stehen die Nebenkosten je Haus im gewählten Zeitraum – Vorauszahlungen, umlagefähige
+  Kosten, Saldo und die letzte Abrechnung mit Stand und Ergebnis
+- Haus: neuer Abschnitt „Nebenkosten“ mit denselben Zahlen je Jahr und den umlagefähigen Kosten nach Kostenart für
+  die letzten drei Jahre
+- Vorauszahlungen zählen im Monat der Miete, Betriebskosten in ihrem Abrechnungsjahr. Sind für ein Jahr keine
+  Betriebskosten gebucht, stehen die Beträge der Abrechnung da („laut Abrechnung“)
+
 ## 0.15.1 (23.12.2026)
 
 - Neues Zeichen: I und C als zwei Baukörper unter einem gemeinsamen Dach statt des Haus-Symbols – in der

@@ -9,7 +9,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import text
 
-from app import access, docs, estate, fmt, ledger, rents, works
+from app import access, docs, estate, fmt, ledger, nk, rents, works
 from app.auth.deps import csrf_protect
 from app.estate import Invalid
 from app.web.common import Admin, Manager, OptInt, PeriodKey, Reader, csv_response, redirect, render
@@ -159,6 +159,9 @@ async def house_page(request: Request, session: Reader, house_id: int, zeitraum:
         # jedes Jahr seit dem ersten mit Daten (bzw. seit „Auswertung ab“)
         by_year = await ledger.by_year(conn, scope=money, house_id=house_id, first=first.year if first else None,
                                        last=today.year) if has["buchungen"] else []
+        nk_scopes = {"scope": user.scope_of("nebenkosten"), "money": money}
+        nk_years = await nk.by_year(conn, house_id, **nk_scopes)
+        cost_years, cost_rows = await nk.by_cost_type(conn, house_id, **nk_scopes)
         bookings, booking_count, _ = await ledger.listing(conn, scope=money, house_id=house_id, limit=8,
                                                           tenants=session.user.scope_of("objekt"))
         expenses = await ledger.largest_expenses(conn, period.start, period.end, scope=money, house_id=house_id,
@@ -176,6 +179,8 @@ async def house_page(request: Request, session: Reader, house_id: int, zeitraum:
                   for key in ("income", "expenses", "result")},
         "units": [(unit, per_unit.get(unit.id, ledger.Totals())) for unit in units], "shared": per_unit.get(None),
         "raises": raises,
+        "nk_years": nk_years, "cost_years": cost_years, "cost_rows": cost_rows,
+        "cost_totals": [sum((amounts[i] or ZERO for _, amounts in cost_rows), ZERO) for i in range(len(cost_years))],
         "by_year": list(reversed(by_year)), "bookings": bookings, "booking_count": booking_count,
         "expenses": expenses, "documents": documents, "folders": folders, "owners": owners, "today": today,
         "works": recent_works, "work_count": work_count,

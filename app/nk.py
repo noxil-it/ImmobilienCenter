@@ -857,6 +857,145 @@ async def compute(conn: AsyncConnection, row) -> Result:
     return result
 
 
+# --- Übersicht je Haus und Jahr ----------------------------------------------------------------------------------------
+
+# Der Tag, zu dem eine Buchung bei den Nebenkosten zählt: Vorauszahlungen im Monat der Miete, Betriebskosten mit
+# Abrechnungsjahr in diesem Jahr (wie in booked), sonst am Datum der Buchung
+COUNTS_ON = """CASE WHEN b.category = 'miete' THEN coalesce(b.rent_month, b.booked_on)
+    WHEN b.cost_year IS NOT NULL AND b.cost_year <> extract(year FROM b.booked_on) THEN make_date(b.cost_year, 12, 31)
+    ELSE b.booked_on END"""
+OVERVIEW_YEARS = 3  # so viele Jahre stehen in der Tabelle der Kostenarten nebeneinander
+
+
+@dataclass
+class Balance:
+    """Nebenkosten eines Hauses in einem Zeitraum. None: dazu gibt es nichts. Was gebucht ist, geht vor; für ein Jahr
+    ohne Buchungen stehen die Beträge der Abrechnung da (from_statement)."""
+    advances: Decimal | None = None  # Vorauszahlungen der Mieter
+    costs: Decimal | None = None  # umlagefähige Kosten
+    from_statement: bool = False  # die Kosten stammen (auch) aus einer Abrechnung
+    statement: object = None  # die letzte Abrechnung des Zeitraums
+    partial: bool = False  # Summe, in der einem Haus Kosten oder Vorauszahlungen fehlen
+
+    @property
+    def result(self) -> Decimal | None:
+        """Positiv: Die Mieter haben mehr vorausgezahlt, als angefallen ist."""
+        return None if self.partial or self.advances is None or self.costs is None else self.advances - self.costs
+
+    def add(self, advances: Decimal | None, costs: Decimal | None) -> None:
+        if advances is not None:
+            self.advances = (self.advances or ZERO) + advances
+        if costs is not None:
+            self.costs = (self.costs or ZERO) + costs
+
+
+def overall(balances: list[Balance]) -> Balance:
+    """Summe über mehrere Häuser. Einen Saldo gibt es nur, wenn keinem Haus eine der beiden Seiten fehlt."""
+    total = Balance()
+    for balance in balances:
+        total.add(balance.advances, balance.costs)
+    total.partial = any((balance.advances is None) != (balance.costs is None) for balance in balances)
+    return total
+
+
+async def _booked_years(conn: AsyncConnection, *, scope: Scope, house_id: int | None, start: date, end: date) -> list:
+    """Je Haus und Jahr, was zwischen start und end zählt; has_…, ob es in dem Jahr überhaupt etwas gibt."""
+    params = {"start": start, "end": end, "h": house_id}
+    return (await conn.execute(text(f"""
+        SELECT d.house_id, extract(year FROM d.day)::int AS year,
+               sum(d.advance) FILTER (WHERE d.category = 'miete' AND d.day BETWEEN :start AND :end) AS advances,
+               -sum(d.amount) FILTER (WHERE d.category = 'betriebskosten' AND d.day BETWEEN :start AND :end) AS costs,
+               bool_or(d.category = 'miete') AS has_advances, bool_or(d.category = 'betriebskosten') AS has_costs
+        FROM (SELECT b.house_id, b.category, b.amount, coalesce(b.rent_nk, 0) + coalesce(b.rent_heat, 0) AS advance,
+                     {COUNTS_ON} AS day
+              FROM bookings b WHERE (b.category = 'betriebskosten' OR (b.category = 'miete'
+                  AND coalesce(b.rent_nk, 0) + coalesce(b.rent_heat, 0) <> 0))
+              AND (CAST(:h AS bigint) IS NULL OR b.house_id = :h) AND {scope.where("b.house_id", params)}) d
+        GROUP BY 1, 2"""), params)).all()
+
+
+async def _outcomes(conn: AsyncConnection, *, scope: Scope, house_id: int | None) -> list:
+    """Die Abrechnungen mit Kosten, Vorauszahlungen und Ergebnis (Nachzahlungen und Guthaben der Mieter), älteste
+    zuerst. Kosten und Vorauszahlungen fehlen (None), solange nichts eingetragen ist."""
+    params: dict = {"h": house_id}
+    return (await conn.execute(text(f"""
+        SELECT s.id, s.house_id, s.period_start, s.period_end, s.status, s.step, s.manual,
+               coalesce(nullif(p.total, 0), nullif(r.costs, 0)) AS costs, r.advances,
+               coalesce(r.owed, 0) AS owed, coalesce(r.credit, 0) AS credit
+        FROM nk_statements s
+        LEFT JOIN LATERAL (SELECT sum(x.amount) AS total FROM nk_positions x
+                           WHERE x.statement_id = s.id AND x.allocable) p ON true
+        LEFT JOIN LATERAL (SELECT sum(x.costs) AS costs, sum(x.advances) AS advances,
+                                  -sum(x.balance) FILTER (WHERE x.balance < 0) AS owed,
+                                  sum(x.balance) FILTER (WHERE x.balance > 0) AS credit
+                           FROM nk_results x WHERE x.statement_id = s.id) r ON true
+        WHERE (CAST(:h AS bigint) IS NULL OR s.house_id = :h) AND {scope.where("s.house_id", params)}
+        ORDER BY s.period_end, s.id"""), params)).all()
+
+
+def _combine(booked_rows: list, outcomes: list, start: date, end: date, key) -> dict:
+    """Buchungen und Abrechnungen zusammenführen; key(Haus, Jahr) bestimmt die Zeile."""
+    rows: dict = {}
+    for row in booked_rows:
+        if row.advances is not None or row.costs is not None:
+            rows.setdefault(key(row.house_id, row.year), Balance()).add(row.advances, row.costs)
+    paid = {(row.house_id, row.year) for row in booked_rows if row.has_advances}
+    spent = {(row.house_id, row.year) for row in booked_rows if row.has_costs}
+    for item in outcomes:
+        if not start <= item.period_end <= end:
+            continue
+        year = (item.house_id, item.period_end.year)
+        balance = rows.setdefault(key(*year), Balance())
+        costs = item.costs if year not in spent else None
+        balance.add(item.advances if year not in paid else None, costs)
+        balance.from_statement = balance.from_statement or costs is not None
+        balance.statement = item
+    return rows
+
+
+async def by_house(conn: AsyncConnection, start: date, end: date, *, scope: Scope, money: Scope) -> dict[int, Balance]:
+    """Nebenkosten je Haus im Zeitraum. scope: Häuser mit dem Modul Nebenkosten (Abrechnungen), money: mit dem Modul
+    Buchungen (Gebuchtes)."""
+    return _combine(await _booked_years(conn, scope=money, house_id=None, start=start, end=end),
+                    await _outcomes(conn, scope=scope, house_id=None), start, end, lambda house, year: house)
+
+
+async def by_year(conn: AsyncConnection, house_id: int, *, scope: Scope, money: Scope) -> list[tuple[int, Balance]]:
+    """Nebenkosten eines Hauses je Jahr, das neueste zuerst; nur Jahre, zu denen es etwas gibt."""
+    start, end = date.min, date.max
+    rows = _combine(await _booked_years(conn, scope=money, house_id=house_id, start=start, end=end),
+                    await _outcomes(conn, scope=scope, house_id=house_id), start, end, lambda house, year: year)
+    return sorted(rows.items(), reverse=True)
+
+
+async def by_cost_type(conn: AsyncConnection, house_id: int, *, scope: Scope,
+                       money: Scope) -> tuple[list[int], list[tuple[str, list[Decimal | None]]]]:
+    """Umlagefähige Kosten eines Hauses nach Kostenart für die letzten Jahre mit Kosten: (Jahre, [(Name, Beträge)]).
+    Ein Jahr ohne gebuchte Betriebskosten kommt aus den Positionen seiner Abrechnung."""
+    params: dict = {"h": house_id}
+    found = [(row.year, row.sort, row.name, row.total) for row in await conn.execute(text(
+        f"SELECT extract(year FROM {COUNTS_ON})::int AS year, coalesce(c.sort, 100000) AS sort, "
+        "coalesce(c.name, 'Ohne Kostenart') AS name, -sum(b.amount) AS total FROM bookings b "
+        "LEFT JOIN cost_types c ON c.id = b.cost_type_id WHERE b.house_id = :h AND b.category = 'betriebskosten' "
+        f"AND {money.where('b.house_id', params)} GROUP BY 1, 2, 3"), params)]
+    booked_years = {year for year, *_ in found}
+    params = {"h": house_id}
+    found += [(row.year, row.sort, row.name, row.total) for row in await conn.execute(text(
+        "SELECT extract(year FROM s.period_end)::int AS year, min(coalesce(c.sort, p.sort)) AS sort, p.name, "
+        "sum(p.amount) AS total FROM nk_positions p JOIN nk_statements s ON s.id = p.statement_id "
+        "LEFT JOIN cost_types c ON c.id = p.cost_type_id WHERE s.house_id = :h AND p.allocable AND p.amount <> 0 "
+        f"AND {scope.where('s.house_id', params)} GROUP BY 1, 3"), params) if row.year not in booked_years]
+    years = sorted({year for year, *_ in found})[-OVERVIEW_YEARS:]
+    names: dict[str, int] = {}
+    amounts: dict[tuple[str, int], Decimal] = {}
+    for year, sort, name, total in found:
+        if year in years:
+            names[name] = min(sort, names.get(name, sort))
+            amounts[name, year] = amounts.get((name, year), ZERO) + total
+    return years, [(name, [amounts.get((name, year)) for year in years])
+                   for name in sorted(names, key=lambda name: (names[name], name))]
+
+
 # --- Nacherfassen ------------------------------------------------------------------------------------------------
 
 @dataclass

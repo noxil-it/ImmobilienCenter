@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, period_switch, delta, money, bar_chart, meter %}
+{% from "_macros.html" import icon, period_switch, delta, money, bar_chart, meter, nk_result, nk_state %}
 {% block title %}Übersicht{% endblock %}
 {% block content %}
 {% set cash = user.can("buchungen") %}
@@ -103,6 +103,35 @@
       </tbody>
       {% if houses | length > 1 %}
       <tfoot><tr><td class="c-title">Gesamt</td><td class="c-off whitespace-nowrap">{% if user.can("objekt") %}{{ counts.occupied }} / {{ counts.units }}{% else %}–{% endif %}</td><td class="num" data-label="Einnahmen">{{ now.income | eur }}</td><td class="c-off num">{{ now.instandhaltung | eur }}</td><td class="c-off num">{{ now.modernisierung | eur }}</td><td class="c-off num">{{ now.reparatur | eur }}</td><td class="c-off num">{{ now.verwaltung | eur }}</td><td class="c-value num">{{ money(now.result) }}</td></tr></tfoot>
+      {% endif %}
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% if nk %}
+{% set statements = user.can("nebenkosten") %}
+<section class="card mt-5" id="nebenkosten">
+  <div class="flex flex-wrap items-baseline justify-between gap-3 px-6 pt-6 pb-3">
+    <h2 class="heading text-lg">Nebenkosten · {{ period.title }}</h2>
+    {% if statements %}<a class="link text-sm" href="/nebenkosten">Abrechnungen</a>{% endif %}
+  </div>
+  <div class="table-wrap">
+    <table class="data-table cards">
+      <thead><tr><th>Haus</th><th class="num">Vorauszahlungen</th><th class="num">Umlagefähige Kosten</th><th class="num" title="Vorauszahlungen minus Kosten">Saldo</th>{% if statements %}<th>Abrechnung</th>{% endif %}</tr></thead>
+      <tbody>
+        {% for house, b in nk %}
+        <tr>
+          <td class="c-title"><a class="row-link row-go" {{ place(house.id, none, "#nebenkosten") }}>{{ house.name }}</a></td>
+          <td class="num" data-label="Vorauszahlungen">{{ b.advances | eur }}</td>
+          <td class="num" data-label="Kosten">{{ b.costs | eur }}{% if b.from_statement %}<span class="block text-xs font-normal text-muted">laut Abrechnung</span>{% endif %}</td>
+          <td class="c-value num font-semibold">{{ nk_result(b) }}</td>
+          {% if statements %}<td class="{{ 'c-wide' if b.statement else 'c-off' }}">{{ nk_state(b.statement, b.statement.period_end.year if b.statement) }}</td>{% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+      {% if nk | length > 1 %}
+      <tfoot><tr><td class="c-title">Gesamt</td><td class="num" data-label="Vorauszahlungen">{{ nk_total.advances | eur }}</td><td class="num" data-label="Kosten">{{ nk_total.costs | eur }}</td><td class="c-value num">{{ nk_result(nk_total) }}</td>{% if statements %}<td class="c-off"></td>{% endif %}</tr></tfoot>
       {% endif %}
     </table>
   </div>

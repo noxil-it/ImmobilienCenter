@@ -1500,7 +1500,7 @@ def test_abfragen_ohne_filter_fallen_auf():
         works: ("listing", "summary", "get", "years", "attachments", "documents_by_id", "folder_choices", "recent",
                 "save", "set_invoice", "set_documents", "add_documents", "set_folders", "book"),
         meters: ("summary", "save", "swap_document", "due", "readings"),
-        nk: ("statements", "positions", "create", "save_positions"),
+        nk: ("statements", "positions", "create", "save_positions", "by_house", "by_year", "by_cost_type"),
         hints: ("nav", "items"),
         importer: ("catalog", "assess", "book"),
     }

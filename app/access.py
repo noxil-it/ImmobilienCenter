@@ -113,7 +113,8 @@ TENANT_AREA = "/mein"
 # Seiten (GET) aus Teilen mehrerer Module, mit dem, was welches Modul beiträgt. Sie stehen jedem offen; jeder Teil
 # erscheint nur mit seinem Modul, und eine Nummer in der Adresse gehört zum Modul ihrer Art (KIND_MODULE).
 MIXED = {
-    "/": "Kennzahlen und Diagramm: buchungen; „Vermietet“: objekt; Hinweise: je nach Art (app/hints.py)",
+    "/": "Kennzahlen und Diagramm: buchungen; „Vermietet“: objekt; Nebenkosten: gebucht buchungen, Abrechnung nebenkosten; "
+         "Hinweise: je nach Art (app/hints.py)",
     "/fristen": "Hinweise: je nach Art; Termine und ihr Formular: objekt; Auswahl eines Dokuments: dokumente",
     "/schnellzugriff": "Häuser, Wohnungen und Mieter: objekt; Dokumente: dokumente",
 }
